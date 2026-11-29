@@ -108,7 +108,8 @@ void BevMapper::build_live_grid(
   int roi_bottom,
   const GroundProjector & projector,
   std::array<uint8_t, kBevCells> & out_grid,
-  std::vector<BevRedOverlayBox> & out_red_boxes)
+  std::vector<BevRedOverlayBox> & out_red_boxes,
+  const std::vector<cv::Rect> & digit_exempt_rects)
 {
   out_grid.fill(BEV_UNKNOWN);
   out_red_boxes.clear();
@@ -174,6 +175,21 @@ void BevMapper::build_live_grid(
   // Morphological open removes isolated 1-2px blue chromatic noise specks inside white road
   const cv::Mat k_blue_open = cv::getStructuringElement(cv::MORPH_RECT, cv::Size(3, 3));
   cv::morphologyEx(blue_mask, blue_mask, cv::MORPH_OPEN, k_blue_open);
+
+  // Exempt validated YOLO digit sticker boxes from blue_mask so dark-blue digits near
+  // the bottom FOV wedge edge never create phantom WALL_BLUE dots right ahead of the bumper.
+  for (const auto & rect : digit_exempt_rects) {
+    if (rect.width <= 6 || rect.height <= 6 || rect.width > static_cast<int>(0.35 * img_w)) {
+      continue;
+    }
+    const int x1 = std::clamp(rect.x + 2, 0, img_w);
+    const int x2 = std::clamp(rect.x + rect.width - 2, 0, img_w);
+    const int y1 = std::clamp(rect.y - r_top + 2, 0, full_roi_h);
+    const int y2 = std::clamp(rect.y + rect.height - r_top - 2, 0, full_roi_h);
+    if (x2 > x1 && y2 > y1) {
+      blue_mask(cv::Rect(x1, y1, x2 - x1, y2 - y1)).setTo(0);
+    }
+  }
 
   // Fill non-blue dark digit cards inside horizontal white road spans (including bottom-edge digits!)
   cv::Mat road_span(full_roi_h, img_w, CV_8UC1, cv::Scalar(0));
@@ -419,7 +435,7 @@ void BevMapper::build_live_grid(
           if (projector.pixel_to_ground(static_cast<double>(px), vf, dm, ym) &&
             dm >= 0.02 && dm <= 1.22 && std::abs(ym) <= 0.75)
           {
-            stamp_bev_circle(out_grid, dm, ym, 0.016, BEV_OBS_NO_ENTRY);
+            stamp_bev_circle(out_grid, dm, ym, 0.010, BEV_OBS_NO_ENTRY);
             stamped++;
           }
         }

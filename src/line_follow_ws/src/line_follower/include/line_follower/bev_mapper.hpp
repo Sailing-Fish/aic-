@@ -66,7 +66,8 @@ public:
     int roi_bottom,
     const GroundProjector & projector,
     std::array<uint8_t, kBevCells> & out_grid,
-    std::vector<BevRedOverlayBox> & out_red_boxes);
+    std::vector<BevRedOverlayBox> & out_red_boxes,
+    const std::vector<cv::Rect> & digit_exempt_rects = {});
 
   // Physical pixel & ground-size sanity gate for YOLO digit detections
   bool validate_yolo_digit(

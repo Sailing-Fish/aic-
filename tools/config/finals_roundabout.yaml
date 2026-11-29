@@ -16,20 +16,15 @@ line_follower_node:
     voltage_topic: /PowerVoltage
 
     # ================================
-    # 决赛核心解耦开关（默认启用第一性原理 BEV + 拓扑指南针 + 阿克曼 DWA；支持一键回退 legacy）
+    # 决赛核心开关（第一性原理 2D BEV + 拓扑指南针 + 两段式阿克曼状态栅格）
     # ================================
-    bev_planner_mode: bev_dwa
     # 车道视觉分割模式：relative_border（抗光照/抗老化，推荐）/ hybrid / legacy_hsv（极端应急）
     lane_seg_mode: relative_border
     # 黄线检测模式：geometric_cv / yolo_cv_hybrid
     yellow_detect_mode: geometric_cv
     enable_semantic_hole_fill: true
-    enable_obstacle_memory: true
     allow_dual_digit_cover: false
-    # Tier 1 开关（DCBF 安全盾默认 false 供实车 A/B 对比测试）
-    enable_cbf_shield: false
     enable_brake_adaptation: true
-    enable_risk_aware_decision: true
 
     # B10：白道 CV 红障兜底（YOLO || CV，8类直替阶段主要靠它实时检测红锥与红禁行区）
     enable_cv_red_fallback: true
@@ -47,13 +42,10 @@ line_follower_node:
     max_speed: 0.80
     min_speed: 0.0
     max_yaw_rate: 1.8
-    speed_gain_damping: 0.55
     enable_clear_path_speed: false
     clear_straight_speed: 0.56
-    clear_preview_dist_m: 0.95
     max_accel_mps2: 0.90
     max_decel_mps2: 2.00
-    active_decel_kp: 0.0
     bev_wheelbase_m: 0.1395
     bev_kappa_max_left: 2.38
     bev_kappa_max_right: 2.80
@@ -61,12 +53,9 @@ line_follower_node:
     bev_imu_yaw_kp: 0.35
     bev_steer_launch_v_floor: 0.16
     bev_max_lat_accel_mps2: 0.26
-    bev_memory_ttl_sec: 0.45
+    bev_memory_ttl_sec: 1.50
+    bev_centerline_bias: 0.60
     bev_rollout_horizon_m: 0.85
-    bev_lookahead_min_m: 0.28
-    bev_lookahead_time_s: 0.65
-    bev_curv_ff_gain: 0.55
-    bev_stanley_k_y: 1.20
     enable_anti_stall_escape: true
     roi_top_ratio: 0.68
     roi_bottom_ratio: 0.22
@@ -184,48 +173,22 @@ line_follower_node:
     front_overhang_m: 0.06
 
     # ================================
-    # ObstacleMemory & CorridorPlanner（环岛左右对称：fork_outer_branch=0，B3/B5）
+    # 车体物理尺寸、软净空偏好与环岛策略（左右对称：fork_outer_branch=0）
     # ================================
-    obstacle_merge_radius_m: 0.16
-    obstacle_memory_ttl_sec: 1.8
     car_length_m: 0.280
     rear_axle_to_bumper_m: 0.18
-    obstacle_rear_keep_margin_m: 0.15
     car_width_m: 0.191
     default_lane_width_m: 0.430
     border_margin_m: 0.020
     cone_margin_m: 0.025
     no_entry_margin_m: 0.035
-    obstacle_lookahead_m: 1.10
-    obstacle_rear_keep_m: 0.20
-    obstacle_steer_horizon_m: 0.65
-    obstacle_curve_min_horizon_m: 0.45
-    obstacle_stagger_gap_m: 0.25
     obstacle_speed_mps: 0.26
     no_entry_speed_mps: 0.22
-    blocked_creep_speed_mps: 0.12
     fork_outer_branch: 0
     fork_outer_time_penalty_s: 0.0
     fork_min_votes: 2
-    fork_commit_dist_m: 1.10
     digit_min_conf: 0.35
-    digit_min_frames: 2
-    digit_lookahead_max_m: 1.15
     max_digit_lateral_shift_m: 0.12
-    digit_approach_speed_mps: 0.30
-    corridor_kp_y: 3.8
-    corridor_heading_gain: 0.85
-
-    # ================================
-    # Tier 1: Ackermann 3-圆盘 DCBF 安全盾 & CRC 框底像素外扩（默认安全中性值）
-    # ================================
-    cbf_wheelbase_m: 0.142
-    cbf_max_steer_deg: 35.0
-    cbf_horizon_steps: 6
-    cbf_step_dt_sec: 0.06
-    cbf_gamma: 0.60
-    crc_no_entry_pad_y_px: 0.0
-    crc_cone_pad_y_px: 0.0
     crc_yellow_pad_y_px: 0.0
 
     # 丢线安全减速

@@ -597,7 +597,7 @@ def run_closed_loop_sim(
             step_cone_clr = 1.0
             step_ne_clr = 1.0
             out_of_map = False
-            for off_b in (0.0, -0.10, -0.22):
+            for off_b in (-0.04, -0.12, -0.20):
                 bx = bumper_x + off_b * ct
                 by = bumper_y + off_b * st
                 px = int(round(bx * inv_m_per_px))

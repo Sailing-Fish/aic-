@@ -1,11 +1,8 @@
-#include "line_follower/ackermann_cbf_shield.hpp"
 #include "line_follower/bev_dwa_planner.hpp"
-#include "line_follower/corridor_planner.hpp"
 #include "line_follower/finals_types.hpp"
 #include "line_follower/finish_guard.hpp"
 #include "line_follower/ground_projector.hpp"
 #include "line_follower/motion_controller.hpp"
-#include "line_follower/obstacle_memory.hpp"
 #include "line_follower/track_state_machine.hpp"
 
 #include <cmath>
@@ -27,14 +24,8 @@
 namespace
 {
 
-using line_follower::AckermannCbfConfig;
-using line_follower::AckermannCbfShield;
 using line_follower::AdaptiveSpeedResult;
-using line_follower::CbfShieldResult;
 using line_follower::ClearPathInput;
-using line_follower::CorridorPlan;
-using line_follower::CorridorPlanner;
-using line_follower::CorridorPlannerConfig;
 using line_follower::CurveAssistState;
 using line_follower::FinishGuard;
 using line_follower::FinishGuardConfig;
@@ -46,8 +37,6 @@ using line_follower::MotionCommand;
 using line_follower::MotionController;
 using line_follower::MotionControllerConfig;
 using line_follower::MotionState;
-using line_follower::ObstacleMemory;
-using line_follower::ObstacleMemoryConfig;
 using line_follower::RedDetectionSource;
 using line_follower::SemanticObjectType;
 using line_follower::TrackState;
@@ -127,189 +116,6 @@ void test_ground_projector_pinhole_and_homography()
   CHECK(!fallback_proj.using_homography());
   CHECK(fallback_proj.pixel_to_ground(320.0, 440.0, d_near, y_near));
   CHECK(d_near > 0.0);
-}
-
-void test_obstacle_memory_rear_wheel_retention_and_merge()
-{
-  ObstacleMemoryConfig cfg{};
-  cfg.merge_radius_m = 0.16;
-  cfg.memory_ttl_sec = 1.8;
-  cfg.car_length_m = 0.28;
-  cfg.rear_keep_margin_m = 0.15;  // keep until rear edge < -0.43m
-  ObstacleMemory mem(cfg);
-
-  // Car at world (0, 0, yaw=0), sees a red no-entry 0.35m ahead on the right (y=-0.14m)
-  VehiclePose2D pose0{true, 0.0, 0.0, 0.0, 0.3, 0.0, 10.0};
-  GroundDetection det1{};
-  det1.type = SemanticObjectType::RED_NO_ENTRY;
-  det1.confidence = 0.90;
-  det1.d_bumper_m = 0.35;
-  det1.y_lat_m = -0.14;
-  det1.half_len_m = 0.12;
-  det1.half_wid_m = 0.065;
-
-  mem.update({det1}, pose0, 10.0);
-  CHECK(mem.size() == 1);
-
-  // Second observation slightly shifted merges into same tracked obstacle
-  GroundDetection det2 = det1;
-  det2.d_bumper_m = 0.36;
-  det2.y_lat_m = -0.13;
-  mem.update({det2}, pose0, 10.05);
-  CHECK(mem.size() == 1);
-
-  // Car moves forward 0.55m -> obstacle is now in camera blind zone beside chassis/rear wheels!
-  // d_bumper ~ 0.355 - 0.55 = -0.195m (in [-0.30m, 0.0m]) -> MUST still be retained!
-  VehiclePose2D pose1{true, 0.55, 0.0, 0.0, 0.3, 0.0, 10.8};
-  mem.update({}, pose1, 10.8);
-  const auto local1 = mem.get_local_obstacles(pose1, 10.8);
-  CHECK(local1.size() == 1);
-  CHECK(local1[0].type == SemanticObjectType::RED_NO_ENTRY);
-  CHECK(local1[0].d_bumper_m < 0.0 && local1[0].d_bumper_m > -0.25);
-  CHECK(local1[0].y_lat_m < -0.10);
-
-  // Car moves far past obstacle (x = 1.2m -> d_max = 0.355 + 0.12 - 1.2 = -0.725 < -0.43) -> pruned!
-  VehiclePose2D pose2{true, 1.20, 0.0, 0.0, 0.3, 0.0, 11.2};
-  mem.update({}, pose2, 11.2);
-  CHECK(mem.size() == 0);
-
-  // TTL expiration check
-  mem.update({det1}, pose0, 20.0);
-  CHECK(mem.size() == 1);
-  mem.update({}, pose0, 22.0);  // dt = 2.0s > 1.8s
-  CHECK(mem.size() == 0);
-}
-
-void test_corridor_planner_tight_obstacles_and_rear_cutin()
-{
-  CorridorPlannerConfig cfg{};
-  cfg.car_width_m = 0.191;
-  cfg.car_length_m = 0.280;
-  cfg.default_lane_width_m = 0.430;
-  cfg.border_margin_m = 0.025;
-  cfg.cone_margin_m = 0.025;
-  cfg.no_entry_margin_m = 0.030;
-  cfg.obstacle_lookahead_m = 1.10;
-  cfg.obstacle_rear_keep_m = 0.28;
-  cfg.cruise_speed_mps = 0.50;
-  cfg.obstacle_speed_mps = 0.26;
-  cfg.no_entry_speed_mps = 0.22;
-  CorridorPlanner planner(cfg);
-
-  // 1. Clean straight lane (±0.215m), car drifted slightly right (lane_mid = +0.04m in bumper frame)
-  const CorridorPlan cruise = planner.plan(+0.255, -0.175, 0.0, {}, {}, false, 1.0, 1.0);
-  CHECK(!cruise.has_blocking_obstacle);
-  CHECK(std::abs(cruise.target_y_m - 0.04) < 1e-4);
-  CHECK(std::abs(cruise.speed_cap_mps - 0.50) < 1e-6);
-
-  // 2. Red cone (13.5cm base) on right side of 43cm lane: y in [-0.215, -0.080]
-  LocalObstacle cone{};
-  cone.type = SemanticObjectType::RED_CONE;
-  cone.d_bumper_m = 0.55;
-  cone.d_min_m = 0.48;
-  cone.d_max_m = 0.62;
-  cone.y_lat_m = -0.1475;
-  cone.y_min_m = -0.215;
-  cone.y_max_m = -0.080;
-
-  const CorridorPlan avoid_cone = planner.plan(+0.215, -0.215, 0.0, {cone}, {}, false, 2.0, 2.0);
-  CHECK(!avoid_cone.has_blocking_obstacle);
-  CHECK(avoid_cone.active_mode_tag == "avoid_cone");
-  CHECK(avoid_cone.speed_cap_mps <= cfg.obstacle_speed_mps + 1e-6);
-  // Car center must stay strictly clear of cone right edge AND left black border
-  CHECK(avoid_cone.target_y_m - 0.5 * cfg.car_width_m > cone.y_max_m);
-  CHECK(avoid_cone.target_y_m + 0.5 * cfg.car_width_m < +0.215);
-
-  // 3. Red no-entry (24x13cm) beside rear wheels (d_bumper = -0.18m, d_max = -0.06m) on LEFT side!
-  LocalObstacle no_entry_rear{};
-  no_entry_rear.type = SemanticObjectType::RED_NO_ENTRY;
-  no_entry_rear.d_bumper_m = -0.18;
-  no_entry_rear.d_min_m = -0.30;
-  no_entry_rear.d_max_m = -0.06;
-  no_entry_rear.y_lat_m = +0.150;
-  no_entry_rear.y_min_m = +0.085;
-  no_entry_rear.y_max_m = +0.215;
-
-  const CorridorPlan avoid_rear =
-    planner.plan(+0.215, -0.215, 0.0, {no_entry_rear}, {}, false, 2.5, 2.5);
-  CHECK(!avoid_rear.has_blocking_obstacle);
-  CHECK(avoid_rear.active_mode_tag == "avoid_no_entry");
-  CHECK(avoid_rear.speed_cap_mps <= cfg.no_entry_speed_mps + 1e-6);
-  // Must keep car shifted right so rear wheel doesn't clip +30s no-entry corner!
-  CHECK(avoid_rear.target_y_m + 0.5 * cfg.car_width_m < no_entry_rear.y_min_m);
-  CHECK(avoid_rear.target_y_m - 0.5 * cfg.car_width_m > -0.215);
-}
-
-void test_corridor_planner_fork_voting_and_straight_digits()
-{
-  CorridorPlannerConfig cfg{};
-  cfg.track_mode = "fork";
-  cfg.fork_outer_branch = -1;       // left is outer (+3s time penalty)
-  cfg.fork_outer_time_penalty_s = 3.0;
-  cfg.bonus_score_weight_s = 5.0;
-  cfg.fork_min_votes = 3;
-  cfg.fork_commit_dist_m = 1.10;
-  cfg.digit_min_conf = 0.55;
-  cfg.digit_min_frames = 2;
-  cfg.allow_dual_digit_cover = false;
-  CorridorPlanner planner(cfg);
-
-  // Scenario A: Fork outer digit=6 vs inner digit=5 -> J_L = 3 - 30 = -27 < J_R = 0 - 25 = -25 -> LEFT (-1)
-  GroundDetection dl{SemanticObjectType::BONUS_DIGIT, 6, 0.88, 0.80, +0.10, 0.05, 0.05, 1, 1.0};
-  GroundDetection dr{SemanticObjectType::BONUS_DIGIT, 5, 0.90, 0.80, -0.10, 0.05, 0.05, 2, 1.0};
-  for (int i = 0; i < 4; ++i) {
-    planner.update_fork_static_votes({dl, dr}, 1.0 + i * 0.05);
-  }
-  CHECK(planner.finalize_fork_decision(3.0) == -1);
-  CHECK(planner.committed_branch(3.5) == -1);
-  CHECK(planner.committed_branch(4.2) == 0);  // expired past 1.10m commit dist
-
-  // Scenario B: Fork outer digit=5 vs inner digit=5 -> J_L = -22 > J_R = -25 -> RIGHT (+1, inner)
-  planner.reset_fork_votes();
-  dl.digit = 5;
-  dr.digit = 5;
-  for (int i = 0; i < 4; ++i) {
-    planner.update_fork_static_votes({dl, dr}, 2.0 + i * 0.05);
-  }
-  CHECK(planner.finalize_fork_decision(5.0) == +1);
-
-  // Scenario C: Outer has digit=8 (-40s) BUT ALSO RED_NO_ENTRY (+30s hard ban) -> MUST pick RIGHT (+1)!
-  planner.reset_fork_votes();
-  dl.digit = 8;
-  dr.digit = 1;
-  GroundDetection no_entry_l{SemanticObjectType::RED_NO_ENTRY, 0, 0.85, 1.10, +0.12, 0.12, 0.065, 3, 3.0};
-  for (int i = 0; i < 4; ++i) {
-    planner.update_fork_static_votes({dl, dr, no_entry_l}, 3.0 + i * 0.05);
-  }
-  CHECK(planner.finalize_fork_decision(6.5) == +1);
-  planner.clear_fork_commit();
-
-  // Scenario D: Straight dual handwritten digits (10cm apart: digit 2 @ +0.05, digit 7 @ -0.05)
-  // Must cleanly target LARGER digit 7 and stay inside safe corridor
-  GroundDetection sd2{SemanticObjectType::BONUS_DIGIT, 2, 0.85, 0.65, +0.05, 0.04, 0.04, 10, 10.0};
-  GroundDetection sd7{SemanticObjectType::BONUS_DIGIT, 7, 0.82, 0.65, -0.05, 0.04, 0.04, 11, 10.0};
-  planner.plan(+0.215, -0.215, 0.0, {}, {sd2, sd7}, false, 2.0, 10.0);
-  const CorridorPlan dplan = planner.plan(+0.215, -0.215, 0.0, {}, {sd2, sd7}, false, 2.0, 10.05);
-  CHECK(dplan.digit_target_active && dplan.target_digit == 7);
-  CHECK(dplan.target_y_m <= -0.05);  // biased cleanly onto/away from smaller sibling
-  CHECK(dplan.target_y_m >= dplan.safe_y_min_m && dplan.target_y_m <= dplan.safe_y_max_m);
-  CHECK(dplan.speed_cap_mps <= cfg.digit_approach_speed_mps + 1e-6);
-
-  // Scenario E: Obstacle blocking digit 7 -> must abort digit 7 and safely fall back to digit 2!
-  LocalObstacle cone_on_7{};
-  cone_on_7.type = SemanticObjectType::RED_CONE;
-  cone_on_7.d_bumper_m = 0.70;
-  cone_on_7.d_min_m = 0.63;
-  cone_on_7.d_max_m = 0.77;
-  cone_on_7.y_lat_m = -0.145;
-  cone_on_7.y_min_m = -0.212;
-  cone_on_7.y_max_m = -0.078;
-
-  const CorridorPlan dplan_obs =
-    planner.plan(+0.215, -0.215, 0.0, {cone_on_7}, {sd2, sd7}, false, 2.1, 10.10);
-  CHECK(!dplan_obs.has_blocking_obstacle);
-  CHECK(dplan_obs.target_y_m > 0.03);  // strictly clear of cone on right
-  CHECK(dplan_obs.target_digit != 7);  // never steers into cone for digit 7!
 }
 
 void test_finish_guard_random_yellow_rejection_and_two_stage_stop()
@@ -560,67 +366,19 @@ void test_motion_controller_edge_heading_guard_and_curve_preservation()
   }
 }
 
-void test_fork_signed_odom_and_dual_digit_no_late_swerve()
+void test_fork_signed_odom_guard()
 {
-  // 1. TrackStateMachine preserves signed odom_linear_x for reverse-brake zero-crossing guard
-  {
-    TrackStateConfig tcfg{};
-    tcfg.odom_still_threshold = 0.02;
-    TrackStateMachine sm(tcfg);
-    sm.update_odom(-0.15, 1.0);
-    CHECK(sm.state().odom_linear_x < -0.14);
-    CHECK(std::abs(sm.state().odom_speed - 0.15) < 1e-9);
-    CHECK(!sm.state().odom_still_valid);
-    sm.update_odom(+0.005, 1.1);
-    CHECK(std::abs(sm.state().odom_linear_x - 0.005) < 1e-9);
-    CHECK(sm.state().odom_still_valid);
-  }
-
-  // 2. Exact fork #86-#91 dual-digit wobble reproduction (5 on left, 2 on right):
-  //    Once car commits to 5 and 5 exits FOV, planner MUST NOT swerve right into smaller sibling 2 (or 3)!
-  {
-    CorridorPlannerConfig cfg{};
-    cfg.digit_min_conf = 0.55;
-    cfg.digit_min_frames = 2;
-    cfg.max_digit_lateral_shift_m = 0.12;
-    CorridorPlanner planner(cfg);
-
-    GroundDetection d5{SemanticObjectType::BONUS_DIGIT, 5, 0.75, 0.22, +0.07, 0.04, 0.04, 1, 10.0};
-    GroundDetection d2{SemanticObjectType::BONUS_DIGIT, 2, 0.79, 0.21, -0.12, 0.04, 0.04, 2, 10.0};
-    planner.plan(+0.215, -0.215, 0.0, {}, {d5, d2}, false, 1.80, 10.00);
-    const CorridorPlan p_pick5 = planner.plan(+0.215, -0.215, 0.0, {}, {d5, d2}, false, 1.86, 10.07);
-    CHECK(p_pick5.digit_target_active && p_pick5.target_digit == 5);
-    CHECK(p_pick5.target_y_m > +0.05);
-
-    // 5 leaves FOV at t=10.14 while 2 stays visible at d=0.14m:
-    //   - At t=10.14 (5 still within 0.25s TTL): keeps holding 5, never jumps to 2
-    //   - At t=10.35 (5 TTL expired, 2 still alive from t=10.14): sibling lock MUST reject 2!
-    d2.d_bumper_m = 0.14;
-    const CorridorPlan p_hold5 = planner.plan(+0.215, -0.215, 0.0, {}, {d2}, false, 1.94, 10.14);
-    CHECK(p_hold5.digit_target_active && p_hold5.target_digit == 5);
-    CHECK(p_hold5.target_y_m > +0.05);
-
-    const CorridorPlan p_after = planner.plan(+0.215, -0.215, 0.0, {}, {}, false, 2.00, 10.35);
-    CHECK(!p_after.digit_target_active);
-    CHECK(std::abs(p_after.target_y_m) < 0.01);
-
-    GroundDetection d3_close{SemanticObjectType::BONUS_DIGIT, 3, 0.81, 0.08, -0.10, 0.04, 0.04, 3, 10.36};
-    const CorridorPlan p_close = planner.plan(+0.215, -0.215, 0.0, {}, {d3_close}, false, 2.01, 10.36);
-    CHECK(!p_close.digit_target_active);
-    CHECK(std::abs(p_close.target_y_m) < 0.01);
-
-    // Anti-regression: upgrading UP to a strictly larger digit (e.g. 1 -> 7 at d=0.28m) MUST still work!
-    planner.reset();
-    GroundDetection d1{SemanticObjectType::BONUS_DIGIT, 1, 0.78, 0.32, -0.05, 0.04, 0.04, 10, 20.0};
-    GroundDetection d7{SemanticObjectType::BONUS_DIGIT, 7, 0.88, 0.28, +0.08, 0.04, 0.04, 11, 20.1};
-    planner.plan(+0.215, -0.215, 0.0, {}, {d1}, false, 2.00, 20.00);
-    const CorridorPlan p_pick1 = planner.plan(+0.215, -0.215, 0.0, {}, {d1}, false, 2.05, 20.07);
-    CHECK(p_pick1.digit_target_active && p_pick1.target_digit == 1);
-    planner.plan(+0.215, -0.215, 0.0, {}, {d1, d7}, false, 2.10, 20.14);
-    const CorridorPlan p_upgrade7 = planner.plan(+0.215, -0.215, 0.0, {}, {d1, d7}, false, 2.15, 20.21);
-    CHECK(p_upgrade7.digit_target_active && p_upgrade7.target_digit == 7);
-    CHECK(p_upgrade7.target_y_m > +0.05);
-  }
+  // TrackStateMachine preserves signed odom_linear_x for reverse-brake zero-crossing guard
+  TrackStateConfig tcfg{};
+  tcfg.odom_still_threshold = 0.02;
+  TrackStateMachine sm(tcfg);
+  sm.update_odom(-0.15, 1.0);
+  CHECK(sm.state().odom_linear_x < -0.14);
+  CHECK(std::abs(sm.state().odom_speed - 0.15) < 1e-9);
+  CHECK(!sm.state().odom_still_valid);
+  sm.update_odom(+0.005, 1.1);
+  CHECK(std::abs(sm.state().odom_linear_x - 0.005) < 1e-9);
+  CHECK(sm.state().odom_still_valid);
 }
 
 void test_red_obstacle_or_fusion_and_attribution()
@@ -682,331 +440,6 @@ void test_red_obstacle_or_fusion_and_attribution()
     const auto r = fuse_red_obstacles_or({}, {});
     CHECK(r.overall_source == RedDetectionSource::NONE);
     CHECK(r.fused_red_detections.empty());
-  }
-}
-
-void test_corridor_two_zone_staggered_and_curve_horizon()
-{
-  CorridorPlannerConfig cfg{};
-  cfg.car_width_m = 0.191;
-  cfg.default_lane_width_m = 0.430;
-  cfg.obstacle_lookahead_m = 1.10;
-  cfg.obstacle_steer_horizon_m = 0.65;
-  cfg.obstacle_curve_min_horizon_m = 0.45;
-  cfg.obstacle_stagger_gap_m = 0.25;
-  cfg.cruise_speed_mps = 0.45;
-  cfg.obstacle_speed_mps = 0.26;
-  cfg.no_entry_speed_mps = 0.22;
-
-  CorridorPlanner planner(cfg);
-
-  // Staggered S-slalom: no-entry on LEFT at 0.28..0.40m, cone on RIGHT at 0.85..0.98m
-  // Must steer RIGHT around near no-entry first (NOT deadlocked as blocked!)
-  LocalObstacle near_left{};
-  near_left.type = SemanticObjectType::RED_NO_ENTRY;
-  near_left.d_bumper_m = 0.34;
-  near_left.d_min_m = 0.28;
-  near_left.d_max_m = 0.40;
-  near_left.y_lat_m = +0.13;
-  near_left.y_min_m = +0.065;
-  near_left.y_max_m = +0.195;
-
-  LocalObstacle far_right{};
-  far_right.type = SemanticObjectType::RED_CONE;
-  far_right.d_bumper_m = 0.90;
-  far_right.d_min_m = 0.84;
-  far_right.d_max_m = 0.96;
-  far_right.y_lat_m = -0.13;
-  far_right.y_min_m = -0.195;
-  far_right.y_max_m = -0.065;
-
-  const CorridorPlan slalom = planner.plan(
-    +0.215, -0.215, 0.0, {near_left, far_right}, {}, false, 1.0, 10.0, 0.0);
-  CHECK(!slalom.has_blocking_obstacle);
-  CHECK(slalom.target_y_m < -0.04);  // Steers right around near_left
-  CHECK(slalom.near_obstacle_count == 1 && slalom.far_obstacle_count == 1);
-  CHECK(slalom.speed_cap_mps <= cfg.no_entry_speed_mps + 1e-6);
-
-  // Curve far-view interference: cone at 0.58m on a sharp curve (curve_level=0.8 -> horizon=0.49m)
-  // Must slow down (far_obs_slow) WITHOUT steering sideways prematurely!
-  LocalObstacle curve_far{};
-  curve_far.type = SemanticObjectType::RED_CONE;
-  curve_far.d_bumper_m = 0.64;
-  curve_far.d_min_m = 0.58;
-  curve_far.d_max_m = 0.70;
-  curve_far.y_lat_m = +0.12;
-  curve_far.y_min_m = +0.055;
-  curve_far.y_max_m = +0.185;
-
-  const CorridorPlan curve_plan = planner.plan(
-    +0.215, -0.215, 0.0, {curve_far}, {}, false, 2.0, 11.0, 0.8);
-  CHECK(!curve_plan.has_blocking_obstacle);
-  CHECK(curve_plan.near_obstacle_count == 0 && curve_plan.far_obstacle_count == 1);
-  CHECK(curve_plan.active_mode_tag == "far_obs_slow");
-  CHECK(std::abs(curve_plan.target_y_m) < 0.01);  // stays on lane center
-  CHECK(curve_plan.speed_cap_mps <= cfg.obstacle_speed_mps + 1e-6);
-}
-
-void test_b3_rear_axle_rotation_pivot()
-{
-  ObstacleMemoryConfig cfg{};
-  cfg.rear_axle_to_bumper_m = 0.18;
-  cfg.car_length_m = 0.28;
-  cfg.rear_keep_margin_m = 0.15;
-  ObstacleMemory mem(cfg);
-
-  // Car rear axle at world (0, 0), facing +X (yaw = 0).
-  // Obstacle at d_bumper = -0.08m (0.10m ahead of rear axle), y_lat = +0.16m (left of rear axle).
-  const VehiclePose2D pose0{true, 0.0, 0.0, 0.0, 0.3, 0.0, 1.0};
-  double wx = 0.0, wy = 0.0;
-  ObstacleMemory::bumper_to_world(pose0, -0.08, +0.16, wx, wy, cfg.rear_axle_to_bumper_m);
-  CHECK(std::abs(wx - 0.10) < 1e-9);
-  CHECK(std::abs(wy - 0.16) < 1e-9);
-
-  // Car pivots 90 deg CCW around rear axle (0, 0) -> now facing +Y world.
-  constexpr double kHalfPi = 1.5707963267948966;
-  const VehiclePose2D pose_rot{true, 0.0, 0.0, kHalfPi, 0.3, 0.5, 1.2};
-  double d_rot = 0.0, y_rot = 0.0;
-  ObstacleMemory::world_to_bumper(pose_rot, wx, wy, d_rot, y_rot, cfg.rear_axle_to_bumper_m);
-  // World (0.10, 0.16) relative to +Y heading: +0.16m ahead of rear axle (d_bumper = -0.02),
-  // and +0.10m to the RIGHT (y_lat = -0.10).
-  CHECK(std::abs(d_rot - (-0.02)) < 1e-6);
-  CHECK(std::abs(y_rot - (-0.10)) < 1e-6);
-
-  // Full ObstacleMemory update & query preserves exact rear-axle transform
-  GroundDetection det{};
-  det.type = SemanticObjectType::RED_NO_ENTRY;
-  det.confidence = 0.9;
-  det.d_bumper_m = -0.08;
-  det.y_lat_m = +0.16;
-  det.half_len_m = 0.065;
-  det.half_wid_m = 0.065;
-  mem.update({det}, pose0, 1.0);
-  const auto locs = mem.get_local_obstacles(pose_rot, 1.2);
-  CHECK(locs.size() == 1);
-  CHECK(std::abs(locs[0].d_bumper_m - (-0.02)) < 1e-6);
-  CHECK(std::abs(locs[0].y_lat_m - (-0.10)) < 1e-6);
-}
-
-void test_b7_reverse_motion_never_adds_arc_length()
-{
-  FinishGuardConfig cfg{};
-  cfg.odom_scale_factor = 1.0;
-  cfg.finish_min_dist_m = 8.5;
-  FinishGuard guard(cfg);
-
-  guard.update_motion(2.5, 0.2);
-  CHECK(std::abs(guard.total_arc_m() - 2.5) < 1e-9);
-
-  guard.mark_yellow_stop_triggered();
-  CHECK(std::abs(guard.dist_since_last_yellow_m()) < 1e-9);
-
-  // Reverse braking / pushback (ds_fwd_m < 0) MUST NOT accumulate forward mileage or rearm!
-  guard.update_motion(-0.40, 0.01);
-  guard.update_motion(-0.10, 0.01);
-  CHECK(std::abs(guard.total_arc_m() - 2.5) < 1e-9);
-  CHECK(std::abs(guard.dist_since_last_yellow_m()) < 1e-9);
-  CHECK(!guard.is_yellow_rearmed());
-}
-
-void test_b9_same_digit_vector_tracks_and_horizon_clamping()
-{
-  CorridorPlannerConfig cfg{};
-  cfg.obstacle_lookahead_m = 1.00;
-  cfg.obstacle_steer_horizon_m = 5.0;      // invalid > lookahead -> clamped to 1.00
-  cfg.obstacle_curve_min_horizon_m = 2.0;  // invalid > steer_horizon -> clamped to 1.00
-  cfg.obstacle_stagger_gap_m = 0.0;        // invalid < 0.05 -> clamped to 0.05
-  cfg.digit_min_conf = 0.55;
-  cfg.digit_min_frames = 2;
-  cfg.allow_dual_digit_cover = true;
-  cfg.max_digit_lateral_shift_m = 0.15;
-
-  CorridorPlanner planner(cfg);
-  CHECK(std::abs(planner.config().obstacle_steer_horizon_m - 1.00) < 1e-9);
-  CHECK(std::abs(planner.config().obstacle_curve_min_horizon_m - 1.00) < 1e-9);
-  CHECK(std::abs(planner.config().obstacle_stagger_gap_m - 0.05) < 1e-9);
-
-  // Guard: obstacle_lookahead_m < 0.25 must clamp up to 0.25 before std::clamp(steer_horizon, 0.25, lookahead)
-  CorridorPlannerConfig small_cfg = cfg;
-  small_cfg.obstacle_lookahead_m = 0.10;
-  small_cfg.obstacle_steer_horizon_m = 0.20;
-  small_cfg.obstacle_curve_min_horizon_m = 0.10;
-  CorridorPlanner small_planner(small_cfg);
-  CHECK(std::abs(small_planner.config().obstacle_lookahead_m - 0.25) < 1e-9);
-  CHECK(std::abs(small_planner.config().obstacle_steer_horizon_m - 0.25) < 1e-9);
-  CHECK(std::abs(small_planner.config().obstacle_curve_min_horizon_m - 0.20) < 1e-9);
-
-  // Two IDENTICAL digits (both digit=5) 10cm apart on a straight, with distinct track_ids
-  GroundDetection d5_left{SemanticObjectType::BONUS_DIGIT, 5, 0.90, 0.65, +0.05, 0.04, 0.04, 21, 10.0};
-  GroundDetection d5_right{SemanticObjectType::BONUS_DIGIT, 5, 0.88, 0.65, -0.05, 0.04, 0.04, 22, 10.0};
-  planner.plan(+0.215, -0.215, 0.0, {}, {d5_left, d5_right}, false, 2.0, 10.0);
-  const CorridorPlan dual_plan =
-    planner.plan(+0.215, -0.215, 0.0, {}, {d5_left, d5_right}, false, 2.0, 10.05);
-  CHECK(dual_plan.digit_target_active && dual_plan.target_digit == 5);
-  // Both tracks preserved -> dual_digit_cover centers midpoint at ~0.0 (instead of clobbering to +0.05 or -0.05)
-  CHECK(std::abs(dual_plan.target_y_m) < 0.015);
-
-  // Same test WITHOUT track_ids (track_id = -1), spatial nearest-neighbor must also preserve both tracks!
-  planner.reset();
-  GroundDetection d6_l{SemanticObjectType::BONUS_DIGIT, 6, 0.90, 0.65, +0.06, 0.04, 0.04, -1, 12.0};
-  GroundDetection d6_r{SemanticObjectType::BONUS_DIGIT, 6, 0.85, 0.65, -0.06, 0.04, 0.04, -1, 12.0};
-  planner.plan(+0.215, -0.215, 0.0, {}, {d6_l, d6_r}, false, 2.5, 12.0);
-  const CorridorPlan spatial_plan =
-    planner.plan(+0.215, -0.215, 0.0, {}, {d6_l, d6_r}, false, 2.5, 12.05);
-  CHECK(spatial_plan.digit_target_active && spatial_plan.target_digit == 6);
-  CHECK(std::abs(spatial_plan.target_y_m) < 0.015);
-}
-
-void test_tier1_obb_yaw_and_ackermann_cbf_shield()
-{
-  constexpr double kHalfPi = 1.5707963267948966;
-
-  // 1. ObstacleMemory OBB yaw recording & relative rotation
-  {
-    ObstacleMemoryConfig mcfg{};
-    mcfg.rear_axle_to_bumper_m = 0.18;
-    mcfg.car_length_m = 0.28;
-    mcfg.rear_keep_margin_m = 0.15;
-    ObstacleMemory mem(mcfg);
-
-    const VehiclePose2D pose0{true, 0.0, 0.0, 0.25, 0.3, 0.0, 1.0};
-    GroundDetection det{};
-    det.type = SemanticObjectType::RED_NO_ENTRY;
-    det.confidence = 0.92;
-    det.d_bumper_m = 0.40;
-    det.y_lat_m = 0.10;
-    det.half_len_m = 0.12;
-    det.half_wid_m = 0.065;
-    mem.update({det}, pose0, 1.0);
-    CHECK(mem.size() == 1);
-    CHECK(std::abs(mem.entries()[0].obs_yaw_rad - 0.25) < 1e-6);
-
-    // Car turns +90 deg CCW -> relative OBB yaw must be -pi/2
-    const VehiclePose2D pose1{true, 0.0, 0.0, 0.25 + kHalfPi, 0.3, 0.5, 1.2};
-    const auto locs = mem.get_local_obstacles(pose1, 1.2);
-    CHECK(locs.size() == 1);
-    CHECK(std::abs(locs[0].rel_yaw_rad - (-kHalfPi)) < 1e-6);
-
-    // Re-observing the same obstacle at rotated pose preserves original obs_yaw_rad
-    GroundDetection det_rot = det;
-    det_rot.d_bumper_m = locs[0].d_bumper_m;
-    det_rot.y_lat_m = locs[0].y_lat_m;
-    mem.update({det_rot}, pose1, 1.25);
-    CHECK(mem.size() == 1);
-    CHECK(std::abs(mem.entries()[0].obs_yaw_rad - 0.25) < 1e-6);
-  }
-
-  // 2. Analytical OBB SDF & 3-disc geometry check
-  {
-    // Unrotated 24x13cm box: hl=0.12, hw=0.065
-    CHECK(std::abs(AckermannCbfShield::point_to_obb_sdf(0.22, 0.0, 0.0, 0.0, 0.12, 0.065, 0.0) - 0.10) < 1e-6);
-    CHECK(std::abs(AckermannCbfShield::point_to_obb_sdf(0.0, 0.165, 0.0, 0.0, 0.12, 0.065, 0.0) - 0.10) < 1e-6);
-    // Rotated 90 deg: hl=0.12 now aligns with Y, hw=0.065 aligns with X
-    CHECK(std::abs(AckermannCbfShield::point_to_obb_sdf(0.165, 0.0, 0.0, 0.0, 0.12, 0.065, kHalfPi) - 0.10) < 1e-6);
-    CHECK(std::abs(AckermannCbfShield::point_to_obb_sdf(0.0, 0.22, 0.0, 0.0, 0.12, 0.065, kHalfPi) - 0.10) < 1e-6);
-    // Inside center
-    CHECK(std::abs(AckermannCbfShield::point_to_obb_sdf(0.0, 0.0, 0.0, 0.0, 0.12, 0.065, kHalfPi) - (-0.065)) < 1e-6);
-
-    AckermannCbfConfig cfg{};
-    const auto offsets = AckermannCbfShield::compute_disc_offsets(cfg);
-    const double r = 0.5 * cfg.car_width_m;
-    // Rear disc rear edge = rear_axle_to_bumper - car_length = -0.10; front disc front edge = +0.18
-    CHECK(std::abs((offsets[0] - r) - (cfg.rear_axle_to_bumper_m - cfg.car_length_m)) < 1e-6);
-    CHECK(std::abs((offsets[2] + r) - cfg.rear_axle_to_bumper_m) < 1e-6);
-  }
-
-  // 3. 3-disc DCBF: clean cruise, rear-wheel cut-in protection, lane border hard limit, speed ladder
-  {
-    AckermannCbfConfig cfg{};
-    cfg.car_length_m = 0.280;
-    cfg.car_width_m = 0.191;
-    cfg.rear_axle_to_bumper_m = 0.180;
-    cfg.wheelbase_m = 0.142;
-    cfg.max_steer_rad = 35.0 * (3.14159265358979323846 / 180.0);
-    cfg.max_yaw_rate = 1.6;
-    cfg.border_margin_m = 0.025;
-    cfg.cone_margin_m = 0.025;
-    cfg.no_entry_margin_m = 0.030;
-    cfg.horizon_steps = 6;
-    cfg.step_dt_sec = 0.06;
-    cfg.cbf_gamma = 0.60;
-    AckermannCbfShield shield(cfg);
-
-    // 3a) Clean lane, straight nominal -> no intervention
-    const CbfShieldResult clean = shield.filter(0.44, 0.0, +0.215, -0.215, {});
-    CHECK(!clean.intervened);
-    CHECK(std::abs(clean.linear_speed - 0.44) < 1e-6);
-    CHECK(std::abs(clean.yaw_rate) < 1e-6);
-    CHECK(clean.min_clearance_m > 0.08);
-
-    // 3b) Red no-entry (24x13cm) beside LEFT rear/mid chassis; nominal turns LEFT (+1.0) into it!
-    LocalObstacle rear_left_ne{};
-    rear_left_ne.type = SemanticObjectType::RED_NO_ENTRY;
-    rear_left_ne.d_bumper_m = -0.05;
-    rear_left_ne.d_min_m = -0.17;
-    rear_left_ne.d_max_m = +0.07;
-    rear_left_ne.y_lat_m = +0.205;
-    rear_left_ne.y_min_m = +0.140;
-    rear_left_ne.y_max_m = +0.270;
-    rear_left_ne.rel_yaw_rad = 0.0;
-
-    const CbfShieldResult guard_rear =
-      shield.filter(0.24, +1.0, +0.215, -0.215, {rear_left_ne});
-    CHECK(guard_rear.intervened);
-    CHECK(guard_rear.yaw_rate < +0.6);  // stops cutting left into rear-side no-entry
-    CHECK(guard_rear.min_clearance_m >= -1e-6);
-
-    // 3c) Lane boundary hard constraint: aggressive left turn near left white border must NOT push car out
-    const CbfShieldResult guard_lane =
-      shield.filter(0.30, +1.4, +0.150, -0.280, {});
-    CHECK(guard_lane.intervened);
-    CHECK(guard_lane.limiting_source == "lane_left");
-    CHECK(guard_lane.yaw_rate < 1.0);
-    CHECK(guard_lane.min_clearance_m >= -1e-6);
-
-    // 3d) Rotated OBB (90 deg): 24cm long axis protrudes laterally into path ahead-left
-    LocalObstacle rot_ne{};
-    rot_ne.type = SemanticObjectType::RED_NO_ENTRY;
-    rot_ne.d_bumper_m = 0.14;
-    rot_ne.d_min_m = 0.02;   // half_len = 0.12
-    rot_ne.d_max_m = 0.26;
-    rot_ne.y_lat_m = +0.19;
-    rot_ne.y_min_m = +0.125; // half_wid = 0.065
-    rot_ne.y_max_m = +0.255;
-    rot_ne.rel_yaw_rad = 0.0;
-    const CbfShieldResult unrot_res = shield.filter(0.26, 0.0, +0.215, -0.215, {rot_ne});
-    rot_ne.rel_yaw_rad = kHalfPi;  // now extends laterally down to y = +0.19 - 0.12 = +0.07!
-    const CbfShieldResult rot_res = shield.filter(0.26, 0.0, +0.215, -0.215, {rot_ne});
-    // Unrotated is clear at y=0 (gap = 0.125 - 0.0955 - 0.030 ~ 0); rotated protrudes 5.5cm deeper into lane!
-    CHECK(rot_res.intervened);
-    CHECK(rot_res.limiting_source == "red_no_entry");
-    CHECK(rot_res.yaw_rate < unrot_res.yaw_rate - 0.05 || rot_res.linear_speed < unrot_res.linear_speed);
-
-    // 3e) Completely blocked corridor dead ahead -> speed ladder drops safely to 0.0
-    LocalObstacle wall_ne{};
-    wall_ne.type = SemanticObjectType::RED_NO_ENTRY;
-    wall_ne.d_bumper_m = 0.07;
-    wall_ne.d_min_m = 0.01;
-    wall_ne.d_max_m = 0.13;
-    wall_ne.y_lat_m = 0.0;
-    wall_ne.y_min_m = -0.22;
-    wall_ne.y_max_m = +0.22;
-    wall_ne.rel_yaw_rad = 0.0;
-
-    const CbfShieldResult blocked = shield.filter(0.30, 0.0, +0.215, -0.215, {wall_ne});
-    CHECK(blocked.intervened);
-    CHECK(std::abs(blocked.linear_speed) < 1e-6);
-    CHECK(std::abs(blocked.yaw_rate) < 1e-6);
-    CHECK(blocked.limiting_source == "red_no_entry");
-
-    // 3f) Non-finite (NaN) command and lane bounds fail-safe check
-    const double qnan = std::numeric_limits<double>::quiet_NaN();
-    const CbfShieldResult nan_cmd = shield.filter(qnan, 0.2, qnan, qnan, {});
-    CHECK(nan_cmd.intervened);
-    CHECK(std::abs(nan_cmd.linear_speed) < 1e-9 && std::abs(nan_cmd.yaw_rate) < 1e-9);
-    CHECK(nan_cmd.limiting_source == "invalid_cmd");
-    const CbfShieldResult nan_lane = shield.filter(0.30, 0.0, qnan, qnan, {});
-    CHECK(!nan_lane.intervened && nan_lane.min_clearance_m > 0.08);
   }
 }
 
@@ -1087,74 +520,25 @@ void test_tier1_finish_guard_ramp_voltage_and_adaptation()
   CHECK(std::abs(guard.effective_brake_decel_mps2(130.0) - 1.8) < 1e-6);
 }
 
-void test_tier1_corridor_risk_aware_fork_and_straight_digits()
+void test_b7_reverse_motion_never_adds_arc_length()
 {
-  // 1. Fork voting: noisy flickering high digit discounted by confidence & consistency
-  CorridorPlannerConfig cfg{};
-  cfg.track_mode = "fork";
-  cfg.fork_outer_branch = -1;
-  cfg.fork_outer_time_penalty_s = 3.0;
-  cfg.bonus_score_weight_s = 5.0;
-  cfg.fork_min_votes = 3;
-  cfg.digit_min_conf = 0.55;
-  cfg.digit_min_frames = 2;
-  cfg.max_digit_lateral_shift_m = 0.12;
-  cfg.enable_risk_aware_decision = true;
+  FinishGuardConfig cfg{};
+  cfg.odom_scale_factor = 1.0;
+  cfg.finish_min_dist_m = 8.5;
+  FinishGuard guard(cfg);
 
-  CorridorPlanner risk_planner(cfg);
+  guard.update_motion(2.5, 0.2);
+  CHECK(std::abs(guard.total_arc_m() - 2.5) < 1e-9);
 
-  // Left outer flickers between 6 (3 votes @ 0.60) and 3 (3 votes @ 0.57) -> p_conf_eff = 0.30
-  // Right inner is rock-solid 5 (6 votes @ 0.92) -> p_conf_eff = 0.92
-  GroundDetection l6{SemanticObjectType::BONUS_DIGIT, 6, 0.60, 0.80, +0.10, 0.05, 0.05, 1, 1.0};
-  GroundDetection l3{SemanticObjectType::BONUS_DIGIT, 3, 0.57, 0.80, +0.10, 0.05, 0.05, 1, 1.0};
-  GroundDetection r5{SemanticObjectType::BONUS_DIGIT, 5, 0.92, 0.80, -0.10, 0.05, 0.05, 2, 1.0};
-  for (int i = 0; i < 3; ++i) {
-    risk_planner.update_fork_static_votes({l6, r5}, 1.0 + i * 0.05);
-    risk_planner.update_fork_static_votes({l3, r5}, 1.2 + i * 0.05);
-  }
-  const auto fsum = risk_planner.fork_summary();
-  CHECK(fsum.left_digit == 6 && fsum.right_digit == 5);
-  CHECK(fsum.left_conf_eff < 0.35 && fsum.right_conf_eff > 0.85);
-  CHECK(risk_planner.finalize_fork_decision(2.0) == +1);  // Picks confident inner right (+1)
+  guard.mark_yellow_stop_triggered();
+  CHECK(std::abs(guard.dist_since_last_yellow_m()) < 1e-9);
 
-  // With legacy switch disabled, mechanical -5*d picks noisy outer left (-1)
-  cfg.enable_risk_aware_decision = false;
-  CorridorPlanner legacy_planner(cfg);
-  for (int i = 0; i < 3; ++i) {
-    legacy_planner.update_fork_static_votes({l6, r5}, 1.0 + i * 0.05);
-    legacy_planner.update_fork_static_votes({l3, r5}, 1.2 + i * 0.05);
-  }
-  CHECK(legacy_planner.finalize_fork_decision(2.0) == -1);
-
-  // 2. Straight multi-digit scoring: safe centered 5 beats edge-hugging low-conf 7
-  cfg.enable_risk_aware_decision = true;
-  CorridorPlanner straight_risk(cfg);
-  // Safe corridor for lane [-0.215, +0.215] is [-0.0945, +0.0945].
-  // Digit 7 sits at +0.090 (edge_clear = 0.0045m < 0.04m, large shift, conf=0.58)
-  // Digit 5 sits at -0.010 (edge_clear = 0.0845m >= 0.04m, centered, conf=0.94)
-  GroundDetection edge7{SemanticObjectType::BONUS_DIGIT, 7, 0.58, 0.65, +0.090, 0.04, 0.04, 31, 5.0};
-  GroundDetection safe5{SemanticObjectType::BONUS_DIGIT, 5, 0.94, 0.65, -0.010, 0.04, 0.04, 32, 5.0};
-  straight_risk.plan(+0.215, -0.215, 0.0, {}, {edge7, safe5}, false, 1.0, 5.0);
-  const CorridorPlan rplan =
-    straight_risk.plan(+0.215, -0.215, 0.0, {}, {edge7, safe5}, false, 1.0, 5.05);
-  CHECK(rplan.digit_target_active && rplan.target_digit == 5);
-  CHECK(rplan.target_y_m >= rplan.safe_y_min_m && rplan.target_y_m <= rplan.safe_y_max_m);
-
-  // Legacy planner mechanically chases digit 7
-  cfg.enable_risk_aware_decision = false;
-  CorridorPlanner straight_legacy(cfg);
-  straight_legacy.plan(+0.215, -0.215, 0.0, {}, {edge7, safe5}, false, 1.0, 5.0);
-  const CorridorPlan lplan =
-    straight_legacy.plan(+0.215, -0.215, 0.0, {}, {edge7, safe5}, false, 1.0, 5.05);
-  CHECK(lplan.digit_target_active && lplan.target_digit == 7);
-
-  // Hard corridor rule still rejects any digit outside safe corridor
-  GroundDetection out8{SemanticObjectType::BONUS_DIGIT, 8, 0.99, 0.65, +0.160, 0.04, 0.04, 33, 6.0};
-  straight_risk.reset();
-  straight_risk.plan(+0.215, -0.215, 0.0, {}, {out8}, false, 1.5, 6.0);
-  const CorridorPlan oplan =
-    straight_risk.plan(+0.215, -0.215, 0.0, {}, {out8}, false, 1.5, 6.05);
-  CHECK(!oplan.digit_target_active);
+  // Reverse braking / pushback (ds_fwd_m < 0) MUST NOT accumulate forward mileage or rearm!
+  guard.update_motion(-0.40, 0.01);
+  guard.update_motion(-0.10, 0.01);
+  CHECK(std::abs(guard.total_arc_m() - 2.5) < 1e-9);
+  CHECK(std::abs(guard.dist_since_last_yellow_m()) < 1e-9);
+  CHECK(!guard.is_yellow_rearmed());
 }
 
 void test_dual_layer_brake_and_safe_speed_ceiling()
@@ -1374,47 +758,6 @@ void test_clear_path_adaptive_speed_and_asymmetric_slew()
     0.0, 0.0, 0.0, 0.0, 0.95, 0.85, curve, motion, cp_acc);
   CHECK(std::abs(r_off.clear_path_score) < 1e-9);
   CHECK(std::abs(r_off.command.linear_speed - cfg_off.target_speed) < 1e-6);
-}
-
-void test_corridor_ackermann_curve_offtracking_compensation()
-{
-  CorridorPlannerConfig cfg{};
-  cfg.car_width_m = 0.191;
-  cfg.default_lane_width_m = 0.430;
-  cfg.border_margin_m = 0.025;
-  CorridorPlanner planner(cfg);
-
-  // Deadband on straights (|hdg| <= 0.15) -> zero shift
-  CHECK(std::abs(CorridorPlanner::compute_curve_offtracking_offset(0.0)) < 1e-12);
-  CHECK(std::abs(CorridorPlanner::compute_curve_offtracking_offset(+0.15)) < 1e-12);
-  CHECK(std::abs(CorridorPlanner::compute_curve_offtracking_offset(-0.15)) < 1e-12);
-
-  // Sharp right curve (+0.55) shifts target OUTSIDE (LEFT, +y) inside safe corridor,
-  // bounded by Ackermann wheelbase off-tracking (<= 0.05m) so yaw authority is preserved.
-  const CorridorPlan right_turn = planner.plan(
-    +0.215, -0.215, 0.0, {}, {}, false, 1.0, 1.0, 0.55, +0.55);
-  CHECK(right_turn.target_y_m > 0.030 && right_turn.target_y_m <= 0.050);
-  CHECK(right_turn.target_y_m <= right_turn.safe_y_max_m);
-
-  // Mirror: sharp left curve (-0.55) shifts target OUTSIDE (RIGHT, -y) inside safe corridor
-  const CorridorPlan left_turn = planner.plan(
-    +0.215, -0.215, 0.0, {}, {}, false, 1.0, 1.1, 0.55, -0.55);
-  CHECK(left_turn.target_y_m < -0.030 && left_turn.target_y_m >= -0.050);
-  CHECK(left_turn.target_y_m >= left_turn.safe_y_min_m);
-  CHECK(std::abs(right_turn.target_y_m + left_turn.target_y_m) < 1e-9);
-
-  // Never pushes into an obstacle on the outside of the curve!
-  LocalObstacle outer_cone{};
-  outer_cone.type = SemanticObjectType::RED_CONE;
-  outer_cone.d_bumper_m = 0.45;
-  outer_cone.d_min_m = 0.38;
-  outer_cone.d_max_m = 0.52;
-  outer_cone.y_lat_m = +0.14;
-  outer_cone.y_min_m = +0.0725;
-  outer_cone.y_max_m = +0.2075;
-  const CorridorPlan right_with_obs = planner.plan(
-    +0.215, -0.215, 0.0, {outer_cone}, {}, false, 1.0, 1.2, 0.55, +0.55);
-  CHECK(right_with_obs.target_y_m + 0.5 * cfg.car_width_m < outer_cone.y_min_m);
 }
 
 void test_bev_dwa_first_principles_and_execution()
@@ -1736,8 +1079,34 @@ void test_bev_dwa_first_principles_and_execution()
       curve_cone, VehiclePose2D{true, 0.05, 0.0, 0.0, 0.25, 0.0, 0.1}, {}, false, false, 0.0, 1e9, false, 0.1);
     CHECK(cc_res.has_near_obstacle);
     CHECK(cc_res.has_feasible_arc);
-    CHECK(cc_res.chosen_kappa < -0.10);  // Carves S-bend RIGHT around cone!
-    CHECK(cc_res.chosen_kappa2 > 0.30);  // Counter-steers back LEFT along curving lane!
+    CHECK(cc_res.chosen_kappa <= 0.05);   // Refuses to cut LEFT into inner cone along +1.32 curve!
+    CHECK(cc_res.chosen_kappa2 > 0.30);   // Counter-steers back LEFT along curving lane!
+    CHECK(cc_res.min_wall_clearance_m >= 0.015);
+    CHECK(cc_res.min_obs_clearance_m >= 0.015);
+
+    // Deeper intrusive inner-left cone (y >= yc + 0.02, blocking y=0 while leaving 235mm right gap)
+    planner.reset(0.0, VehiclePose2D{true, 0.0, 0.0, 0.0, 0.25, 0.0, 0.0});
+    std::array<uint8_t, kBevCells> deep_curve_cone{};
+    deep_curve_cone.fill(BEV_WALL_BLUE);
+    for (int r = 0; r < kBevRows; ++r) {
+      for (int c = 0; c < kBevCols; ++c) {
+        double d = 0.0, y = 0.0;
+        BevDwaPlanner::cell_to_metric(r, c, d, y);
+        const double yc = 0.25 * std::max(0.0, d) * std::max(0.0, d);
+        if (d >= -0.30 && d <= 1.00 && std::abs(y - yc) <= 0.215) {
+          deep_curve_cone[static_cast<size_t>(r * kBevCols + c)] = BEV_FREE;
+        }
+        if (d >= 0.40 && d <= 0.52 && y >= yc + 0.02 && y <= yc + 0.14) {
+          deep_curve_cone[static_cast<size_t>(r * kBevCols + c)] = BEV_OBS_CONE;
+        }
+      }
+    }
+    const BevDwaPlanResult cc_deep = planner.step(
+      deep_curve_cone, VehiclePose2D{true, 0.05, 0.0, 0.0, 0.25, 0.0, 0.1}, {}, false, false, 0.0, 1e9, false, 0.1);
+    CHECK(cc_deep.has_near_obstacle);
+    CHECK(cc_deep.has_feasible_arc);
+    CHECK(cc_deep.chosen_kappa < -0.10);  // Must actively carve RIGHT around intrusive cone!
+    CHECK(cc_deep.chosen_kappa2 > 0.30);  // Counter-steers back LEFT along curving lane!
 
     // (7b) Sharp right bend curve-arc curvature feedforward
     planner.reset(0.0, VehiclePose2D{true, 0.0, 0.0, 0.0, 0.35, 0.0, 0.0});
@@ -1877,6 +1246,132 @@ void test_bev_dwa_first_principles_and_execution()
       straight_rb, VehiclePose2D{true, 1.90, 0.0, 0.0, 0.35, 0.0, 1.8}, {}, false, false, 0.0, 1e9, false, 1.8);
     CHECK(std::abs(rb_exit.chosen_kappa) < 0.45);  // Cleanly exits straight without compass fight!
   }
+
+  // 9) Root-logic geometry + blind-zone memory + belly ghost guard + centerline preference:
+  {
+    using line_follower::BEV_UNKNOWN;
+
+    // (9a) 240mm Narrow Squeeze Feasibility + Priority (+30s NE > blue wall, NEVER feas=0):
+    //      Even if user tunes border_margin_m = 0.035m on panel, 240mm gap (49mm physical slack)
+    //      stays feasible and biases smoothly away from +30s no_entry!
+    BevDwaConfig ncfg{};
+    ncfg.border_margin_m = 0.035;
+    ncfg.no_entry_margin_m = 0.035;
+    auto np_ptr = std::make_unique<BevDwaPlanner>(ncfg);
+    BevDwaPlanner & np = *np_ptr;
+    np.reset(0.0, VehiclePose2D{true, 0.0, 0.0, 0.0, 0.22, 0.0, 0.0});
+    auto narrow_g = make_straight_grid(0.215);
+    for (int r = 0; r < kBevRows; ++r) {
+      for (int c = 0; c < kBevCols; ++c) {
+        double d = 0.0, y = 0.0;
+        BevDwaPlanner::cell_to_metric(r, c, d, y);
+        // Left +30s no_entry down to y = +0.025 -> gap between [-0.215, +0.025] = 240mm!
+        if (d >= 0.35 && d <= 0.60 && y >= 0.025 && y <= 0.215) {
+          narrow_g[static_cast<size_t>(r * kBevCols + c)] = BEV_OBS_NO_ENTRY;
+        }
+      }
+    }
+    const BevDwaPlanResult n_res = np.step(
+      narrow_g, VehiclePose2D{true, 0.02, 0.0, 0.0, 0.22, 0.0, 0.1}, {}, false, false, 0.0, 1e9, false, 0.1);
+    CHECK(n_res.has_feasible_arc);
+    CHECK(n_res.feasible_arc_count > 0);
+    CHECK(n_res.chosen_kappa <= 0.05);  // Biases away from left +30s no_entry!
+
+    // (9b) Blind-Zone Rear-Wheel Blue Wall Memory + Live Erasure:
+    //      Move forward 0.50m over 0.8s while side/rear blind zone (d <= 0.10) has BEV_UNKNOWN live input;
+    //      blue walls at y = +-0.215 MUST stay memorized at d = -0.18 (rear axle), then erase on live BEV_FREE!
+    BevDwaConfig mcfg{};
+    mcfg.bev_memory_ttl_sec = 1.50;
+    auto mp_ptr = std::make_unique<BevDwaPlanner>(mcfg);
+    BevDwaPlanner & mp = *mp_ptr;
+    mp.reset(0.0, VehiclePose2D{true, 0.0, 0.0, 0.0, 0.40, 0.0, 0.0});
+    mp.step(make_straight_grid(0.215), VehiclePose2D{true, 0.0, 0.0, 0.0, 0.40, 0.0, 0.0},
+      {}, false, false, 0.0, 1e9, false, 0.0);
+
+    std::array<uint8_t, kBevCells> wedge_only{};
+    wedge_only.fill(BEV_UNKNOWN);
+    for (int r = 0; r < kBevRows; ++r) {
+      for (int c = 0; c < kBevCols; ++c) {
+        double d = 0.0, y = 0.0;
+        BevDwaPlanner::cell_to_metric(r, c, d, y);
+        if (d >= 0.15 && d <= 1.20 && std::abs(y) <= 0.60) {
+          wedge_only[static_cast<size_t>(r * kBevCols + c)] =
+            (std::abs(y) <= 0.215) ? BEV_FREE : BEV_WALL_BLUE;
+        }
+      }
+    }
+    for (int k = 1; k <= 8; ++k) {
+      mp.step(wedge_only, VehiclePose2D{true, 0.05 * k, 0.0, 0.0, 0.40, 0.0, 0.1 * k},
+        {}, false, false, 0.0, 1e9, false, 0.1 * k);
+    }
+    int mr = 0, mc = 0;
+    CHECK(BevDwaPlanner::metric_to_cell(-0.18, 0.26, mr, mc));
+    CHECK(mp.fused_grid()[static_cast<size_t>(mr * kBevCols + mc)] == BEV_WALL_BLUE);
+    // Live BEV_FREE immediately erases stale memory cell
+    auto full_free = make_straight_grid(0.35);
+    mp.step(full_free, VehiclePose2D{true, 0.42, 0.0, 0.0, 0.40, 0.0, 0.85},
+      {}, false, false, 0.0, 1e9, false, 0.85);
+    CHECK(mp.fused_grid()[static_cast<size_t>(mr * kBevCols + mc)] == BEV_FREE);
+
+    // (9c) Zero Ghost Blue Wall Under Car Belly:
+    //      Live grid has FREE only in d >= 0.04 (BEV_UNKNOWN under bumper d in [-0.30, +0.03]);
+    //      warped belly cells MUST remain BEV_FREE (never turned into solid WALL_BLUE!), feas > 0!
+    BevDwaConfig gcfg{};
+    auto gp_ptr = std::make_unique<BevDwaPlanner>(gcfg);
+    BevDwaPlanner & gp = *gp_ptr;
+    gp.reset(0.0, VehiclePose2D{true, 0.0, 0.0, 0.0, 0.35, 0.0, 0.0});
+    gp.step(make_straight_grid(0.215), VehiclePose2D{true, 0.0, 0.0, 0.0, 0.35, 0.0, 0.0},
+      {}, false, false, 0.0, 1e9, false, 0.0);
+    std::array<uint8_t, kBevCells> seam_live{};
+    seam_live.fill(BEV_UNKNOWN);
+    for (int r = 0; r < kBevRows; ++r) {
+      for (int c = 0; c < kBevCols; ++c) {
+        double d = 0.0, y = 0.0;
+        BevDwaPlanner::cell_to_metric(r, c, d, y);
+        if (d >= 0.04 && d <= 1.20) {
+          seam_live[static_cast<size_t>(r * kBevCols + c)] =
+            (std::abs(y) <= 0.215) ? BEV_FREE : BEV_WALL_BLUE;
+        }
+      }
+    }
+    const BevDwaPlanResult belly_res = gp.step(
+      seam_live, VehiclePose2D{true, 0.07, 0.0, 0.0, 0.35, 0.0, 0.08},
+      {}, false, false, 0.0, 1e9, false, 0.08);
+    CHECK(belly_res.has_feasible_arc);
+    CHECK(belly_res.chosen_safe_len_m >= 0.65);
+    int br = 0, bc = 0;
+    CHECK(BevDwaPlanner::metric_to_cell(-0.02, 0.0, br, bc));
+    CHECK(gp.fused_grid()[static_cast<size_t>(br * kBevCols + bc)] != BEV_WALL_BLUE);
+
+    // (9d) Open Curve Centerline Preference (centerline_bias = 0.60 vs 0.0):
+    std::array<uint8_t, kBevCells> open_curve{};
+    open_curve.fill(BEV_WALL_BLUE);
+    for (int r = 0; r < kBevRows; ++r) {
+      for (int c = 0; c < kBevCols; ++c) {
+        double d = 0.0, y = 0.0;
+        BevDwaPlanner::cell_to_metric(r, c, d, y);
+        const double yc = 0.55 * std::max(0.0, d) * std::max(0.0, d);
+        if (d >= -0.30 && d <= 1.00 && std::abs(y - yc) <= 0.215) {
+          open_curve[static_cast<size_t>(r * kBevCols + c)] = BEV_FREE;
+        }
+      }
+    }
+    BevDwaConfig c0_cfg{};
+    c0_cfg.centerline_bias = 0.0;
+    auto c0_ptr = std::make_unique<BevDwaPlanner>(c0_cfg);
+    c0_ptr->reset(0.0, VehiclePose2D{true, 0.0, 0.0, 0.0, 0.30, 0.0, 0.0});
+    const BevDwaPlanResult r0 = c0_ptr->step(
+      open_curve, VehiclePose2D{true, 0.04, 0.0, 0.0, 0.30, 0.0, 0.05}, {}, false, false, 0.0, 1e9, false, 0.05);
+
+    BevDwaConfig c1_cfg{};
+    c1_cfg.centerline_bias = 0.60;
+    auto c1_ptr = std::make_unique<BevDwaPlanner>(c1_cfg);
+    c1_ptr->reset(0.0, VehiclePose2D{true, 0.0, 0.0, 0.0, 0.30, 0.0, 0.0});
+    const BevDwaPlanResult r1 = c1_ptr->step(
+      open_curve, VehiclePose2D{true, 0.04, 0.0, 0.0, 0.30, 0.0, 0.05}, {}, false, false, 0.0, 1e9, false, 0.05);
+    CHECK(r0.has_feasible_arc && r1.has_feasible_arc);
+    CHECK(r1.min_wall_clearance_m >= r0.min_wall_clearance_m - 1e-4);
+  }
 }
 
 }  // namespace
@@ -1884,25 +1379,16 @@ void test_bev_dwa_first_principles_and_execution()
 int main()
 {
   test_ground_projector_pinhole_and_homography();
-  test_obstacle_memory_rear_wheel_retention_and_merge();
-  test_corridor_planner_tight_obstacles_and_rear_cutin();
-  test_corridor_planner_fork_voting_and_straight_digits();
   test_finish_guard_random_yellow_rejection_and_two_stage_stop();
   test_track_state_machine_odom_freshness_and_finals_mode();
   test_motion_controller_corridor_and_safe_lost();
   test_motion_controller_edge_heading_guard_and_curve_preservation();
-  test_fork_signed_odom_and_dual_digit_no_late_swerve();
+  test_fork_signed_odom_guard();
   test_red_obstacle_or_fusion_and_attribution();
-  test_corridor_two_zone_staggered_and_curve_horizon();
-  test_b3_rear_axle_rotation_pivot();
   test_b7_reverse_motion_never_adds_arc_length();
-  test_b9_same_digit_vector_tracks_and_horizon_clamping();
-  test_tier1_obb_yaw_and_ackermann_cbf_shield();
   test_tier1_finish_guard_ramp_voltage_and_adaptation();
-  test_tier1_corridor_risk_aware_fork_and_straight_digits();
   test_dual_layer_brake_and_safe_speed_ceiling();
   test_clear_path_adaptive_speed_and_asymmetric_slew();
-  test_corridor_ackermann_curve_offtracking_compensation();
   test_bev_dwa_first_principles_and_execution();
   std::cout << "ALL_FINALS_CPP_TESTS_PASSED" << std::endl;
   return 0;

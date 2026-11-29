@@ -46,8 +46,6 @@ LineFollowerNode::LineFollowerNode()
   curve_assist_ = CurveAssistState{};
   motion_state_ = MotionState{};
   motion_controller_.reset();
-  obstacle_memory_.reset();
-  corridor_planner_.reset();
   finish_guard_.reset();
   bev_dwa_planner_.reset(now_sec);
   bev_dwa_planner_.reset_preflight();
@@ -145,18 +143,14 @@ void LineFollowerNode::declare_parameters()
   this->declare_parameter("voltage_topic", "/PowerVoltage");
 
   // ============================================================
-  // Finals mode switches (bev_planner_mode supports bev_dwa | legacy)
+  // Finals mode switches (BEV + Topology Compass + 2-Stage Lattice)
   // ============================================================
-  this->declare_parameter("bev_planner_mode", "bev_dwa");
   this->declare_parameter("track_mode", "fork");
   this->declare_parameter("lane_seg_mode", "relative_border");
   this->declare_parameter("yellow_detect_mode", "geometric_cv");
   this->declare_parameter("enable_semantic_hole_fill", true);
-  this->declare_parameter("enable_obstacle_memory", true);
   this->declare_parameter("enable_cv_red_fallback", true);
   this->declare_parameter("allow_dual_digit_cover", false);
-  this->declare_parameter("enable_cbf_shield", false);
-  this->declare_parameter("enable_risk_aware_decision", true);
   this->declare_parameter("enable_brake_adaptation", true);
 
   // ============================================================
@@ -166,13 +160,10 @@ void LineFollowerNode::declare_parameters()
   this->declare_parameter("max_speed", 0.85);
   this->declare_parameter("min_speed", 0.0);
   this->declare_parameter("max_yaw_rate", 1.6);
-  this->declare_parameter("speed_gain_damping", 0.45);
-  this->declare_parameter("enable_clear_path_speed", true);
+  this->declare_parameter("enable_clear_path_speed", false);
   this->declare_parameter("clear_straight_speed", 0.62);
-  this->declare_parameter("clear_preview_dist_m", 0.95);
   this->declare_parameter("max_accel_mps2", 0.90);
   this->declare_parameter("max_decel_mps2", 2.20);
-  this->declare_parameter("active_decel_kp", 0.45);
   this->declare_parameter("roi_top_ratio", 0.68);
   this->declare_parameter("roi_bottom_ratio", 0.18);
   this->declare_parameter("yellow_roi_bottom_ratio", 0.0);
@@ -306,61 +297,31 @@ void LineFollowerNode::declare_parameters()
   this->declare_parameter("front_overhang_m", 0.06);
 
   // ============================================================
-  // ObstacleMemory parameters (including B3 rear_axle_to_bumper_m)
+  // Vehicle geometry, soft safety margins & fork/digit strategy
   // ============================================================
-  this->declare_parameter("obstacle_merge_radius_m", 0.16);
-  this->declare_parameter("obstacle_memory_ttl_sec", 1.8);
   this->declare_parameter("car_length_m", 0.280);
   this->declare_parameter("rear_axle_to_bumper_m", 0.18);
-  this->declare_parameter("obstacle_rear_keep_margin_m", 0.15);
-
-  // ============================================================
-  // CorridorPlanner parameters (including B5 two-zone & stagger params)
-  // ============================================================
   this->declare_parameter("car_width_m", 0.191);
   this->declare_parameter("default_lane_width_m", 0.430);
-  this->declare_parameter("border_margin_m", 0.025);
+  this->declare_parameter("border_margin_m", 0.020);
   this->declare_parameter("cone_margin_m", 0.025);
   this->declare_parameter("no_entry_margin_m", 0.035);
-  this->declare_parameter("obstacle_lookahead_m", 1.10);
-  this->declare_parameter("obstacle_steer_horizon_m", 0.65);
-  this->declare_parameter("obstacle_curve_min_horizon_m", 0.45);
-  this->declare_parameter("obstacle_stagger_gap_m", 0.25);
-  this->declare_parameter("obstacle_rear_keep_m", 0.28);
   this->declare_parameter("obstacle_speed_mps", 0.26);
   this->declare_parameter("no_entry_speed_mps", 0.22);
-  this->declare_parameter("blocked_creep_speed_mps", 0.12);
   this->declare_parameter("fork_outer_branch", -1);
   this->declare_parameter("fork_outer_time_penalty_s", 3.0);
   this->declare_parameter("fork_min_votes", 2);
-  this->declare_parameter("fork_commit_dist_m", 1.10);
   this->declare_parameter("digit_min_conf", 0.35);
-  this->declare_parameter("digit_min_frames", 2);
-  this->declare_parameter("digit_lookahead_max_m", 1.15);
   this->declare_parameter("max_digit_lateral_shift_m", 0.12);
-  this->declare_parameter("digit_approach_speed_mps", 0.30);
-  this->declare_parameter("corridor_kp_y", 3.8);
-  this->declare_parameter("corridor_heading_gain", 0.85);
-
-  // ============================================================
-  // Tier 1: Ackermann 3-disc DCBF shield & CRC bottom-edge padding
-  // ============================================================
-  this->declare_parameter("cbf_wheelbase_m", 0.142);
-  this->declare_parameter("cbf_max_steer_deg", 35.0);
-  this->declare_parameter("cbf_horizon_steps", 6);
-  this->declare_parameter("cbf_step_dt_sec", 0.06);
-  this->declare_parameter("cbf_gamma", 0.60);
-  this->declare_parameter("crc_no_entry_pad_y_px", 0.0);
-  this->declare_parameter("crc_cone_pad_y_px", 0.0);
   this->declare_parameter("crc_yellow_pad_y_px", 0.0);
 
   // ============================================================
   // FinishGuard & two-stage yellow stop parameters
   // ============================================================
   this->declare_parameter("odom_scale_factor", 1.0);
-  this->declare_parameter("finish_min_dist_m", 8.5);
+  this->declare_parameter("finish_min_dist_m", 6.5);
   this->declare_parameter("finish_force_dist_m", 11.5);
-  this->declare_parameter("finish_min_cum_yaw_rad", 0.0);
+  this->declare_parameter("finish_min_cum_yaw_rad", 2.2);
   this->declare_parameter("yellow_pre_brake_dist_m", 0.70);
   this->declare_parameter("yellow_creep_speed_mps", 0.24);
   this->declare_parameter("yellow_final_ramp_dist_m", 0.35);
@@ -377,7 +338,7 @@ void LineFollowerNode::declare_parameters()
   this->declare_parameter("brake_zero_cutoff_mps", 0.025);
 
   // ============================================================
-  // First-Principles BEV Safe Corridor + Curve-Arc Pure Pursuit parameters
+  // First-Principles BEV + Topology Compass + 2-Stage Lattice parameters
   // (Calibrated to measured Wheeltec mini_akm: +18.0 deg left / -21.4 deg right)
   // ============================================================
   this->declare_parameter("bev_wheelbase_m", 0.1395);
@@ -386,13 +347,10 @@ void LineFollowerNode::declare_parameters()
   this->declare_parameter("bev_control_latency_s", 0.15);
   this->declare_parameter("bev_imu_yaw_kp", 0.35);
   this->declare_parameter("bev_steer_launch_v_floor", 0.16);
-  this->declare_parameter("bev_max_lat_accel_mps2", 0.42);
-  this->declare_parameter("bev_memory_ttl_sec", 0.45);
+  this->declare_parameter("bev_max_lat_accel_mps2", 0.26);
+  this->declare_parameter("bev_memory_ttl_sec", 1.50);
+  this->declare_parameter("bev_centerline_bias", 0.60);
   this->declare_parameter("bev_rollout_horizon_m", 0.85);
-  this->declare_parameter("bev_lookahead_min_m", 0.28);
-  this->declare_parameter("bev_lookahead_time_s", 0.65);
-  this->declare_parameter("bev_curv_ff_gain", 0.55);
-  this->declare_parameter("bev_stanley_k_y", 1.20);
   this->declare_parameter("enable_anti_stall_escape", true);
 
   image_topic_ = this->get_parameter("image_topic").as_string();
@@ -410,15 +368,6 @@ void LineFollowerNode::declare_parameters()
 
 void LineFollowerNode::sync_runtime_parameters()
 {
-  planner_mode_ = this->get_parameter("bev_planner_mode").as_string();
-  if (planner_mode_ != "bev_dwa") {
-    RCLCPP_WARN(
-      this->get_logger(),
-      "[DEC] param bev_planner_mode='%s' disabled; forcing bev_dwa",
-      planner_mode_.c_str());
-    planner_mode_ = "bev_dwa";
-  }
-
   track_mode_ = this->get_parameter("track_mode").as_string();
   if (track_mode_ != "fork" && track_mode_ != "roundabout") {
     RCLCPP_WARN(
@@ -431,13 +380,8 @@ void LineFollowerNode::sync_runtime_parameters()
   lane_seg_mode_ = this->get_parameter("lane_seg_mode").as_string();
   yellow_detect_mode_ = this->get_parameter("yellow_detect_mode").as_string();
   enable_semantic_hole_fill_ = this->get_parameter("enable_semantic_hole_fill").as_bool();
-  enable_obstacle_memory_ = this->get_parameter("enable_obstacle_memory").as_bool();
   enable_cv_red_fallback_ = this->get_parameter("enable_cv_red_fallback").as_bool();
   allow_dual_digit_cover_ = this->get_parameter("allow_dual_digit_cover").as_bool();
-  enable_cbf_shield_ = this->get_parameter("enable_cbf_shield").as_bool();
-  enable_risk_aware_decision_ = this->get_parameter("enable_risk_aware_decision").as_bool();
-  crc_no_entry_pad_y_px_ = std::max(0.0, this->get_parameter("crc_no_entry_pad_y_px").as_double());
-  crc_cone_pad_y_px_ = std::max(0.0, this->get_parameter("crc_cone_pad_y_px").as_double());
   crc_yellow_pad_y_px_ = std::max(0.0, this->get_parameter("crc_yellow_pad_y_px").as_double());
   detection_timeout_sec_ = std::max(0.05, this->get_parameter("detection_timeout_sec").as_double());
 
@@ -445,7 +389,6 @@ void LineFollowerNode::sync_runtime_parameters()
   max_speed_ = std::max(0.0, this->get_parameter("max_speed").as_double());
   min_speed_ = std::max(0.0, this->get_parameter("min_speed").as_double());
   max_yaw_rate_ = std::max(0.0, this->get_parameter("max_yaw_rate").as_double());
-  speed_gain_damping_ = std::max(0.0, this->get_parameter("speed_gain_damping").as_double());
 
   roi_top_ratio_ = clamp(this->get_parameter("roi_top_ratio").as_double(), 0.0, 1.0);
   roi_bottom_ratio_ = clamp(this->get_parameter("roi_bottom_ratio").as_double(), 0.0, 0.5);
@@ -683,7 +626,6 @@ void LineFollowerNode::sync_runtime_parameters()
   motion_cfg.max_speed = max_speed_;
   motion_cfg.min_speed = min_speed_;
   motion_cfg.max_yaw_rate = max_yaw_rate_;
-  motion_cfg.speed_gain_damping = speed_gain_damping_;
   motion_cfg.low_confidence_threshold =
     this->get_parameter("low_confidence_threshold").as_double();
   motion_cfg.low_confidence_speed =
@@ -701,80 +643,13 @@ void LineFollowerNode::sync_runtime_parameters()
     this->get_parameter("lost_line_safe_speed").as_double();
   motion_cfg.lost_line_safe_stop_time =
     this->get_parameter("lost_line_safe_stop_time").as_double();
-  motion_cfg.corridor_kp_y = this->get_parameter("corridor_kp_y").as_double();
-  motion_cfg.corridor_heading_gain = this->get_parameter("corridor_heading_gain").as_double();
   motion_cfg.enable_clear_path_speed =
     this->get_parameter("enable_clear_path_speed").as_bool();
   motion_cfg.clear_straight_speed =
     this->get_parameter("clear_straight_speed").as_double();
-  motion_cfg.clear_preview_dist_m =
-    this->get_parameter("clear_preview_dist_m").as_double();
   motion_cfg.max_accel_mps2 = this->get_parameter("max_accel_mps2").as_double();
   motion_cfg.max_decel_mps2 = this->get_parameter("max_decel_mps2").as_double();
-  motion_cfg.active_decel_kp = this->get_parameter("active_decel_kp").as_double();
   motion_controller_.set_config(motion_cfg);
-
-  // Sync ObstacleMemory (including B3 rear_axle_to_bumper_m)
-  ObstacleMemoryConfig mem_cfg{};
-  mem_cfg.merge_radius_m = this->get_parameter("obstacle_merge_radius_m").as_double();
-  mem_cfg.memory_ttl_sec = this->get_parameter("obstacle_memory_ttl_sec").as_double();
-  mem_cfg.car_length_m = this->get_parameter("car_length_m").as_double();
-  mem_cfg.rear_axle_to_bumper_m = this->get_parameter("rear_axle_to_bumper_m").as_double();
-  mem_cfg.rear_keep_margin_m = this->get_parameter("obstacle_rear_keep_margin_m").as_double();
-  obstacle_memory_.set_config(mem_cfg);
-
-  // Sync CorridorPlanner (including B5 horizon & stagger params)
-  CorridorPlannerConfig cor_cfg{};
-  cor_cfg.car_width_m = this->get_parameter("car_width_m").as_double();
-  cor_cfg.car_length_m = mem_cfg.car_length_m;
-  cor_cfg.default_lane_width_m = this->get_parameter("default_lane_width_m").as_double();
-  cor_cfg.border_margin_m = this->get_parameter("border_margin_m").as_double();
-  cor_cfg.cone_margin_m = this->get_parameter("cone_margin_m").as_double();
-  cor_cfg.no_entry_margin_m = this->get_parameter("no_entry_margin_m").as_double();
-  cor_cfg.obstacle_lookahead_m = this->get_parameter("obstacle_lookahead_m").as_double();
-  cor_cfg.obstacle_steer_horizon_m =
-    this->get_parameter("obstacle_steer_horizon_m").as_double();
-  cor_cfg.obstacle_curve_min_horizon_m =
-    this->get_parameter("obstacle_curve_min_horizon_m").as_double();
-  cor_cfg.obstacle_stagger_gap_m = this->get_parameter("obstacle_stagger_gap_m").as_double();
-  cor_cfg.obstacle_rear_keep_m = this->get_parameter("obstacle_rear_keep_m").as_double();
-  cor_cfg.cruise_speed_mps = target_speed_;
-  cor_cfg.obstacle_speed_mps = this->get_parameter("obstacle_speed_mps").as_double();
-  cor_cfg.no_entry_speed_mps = this->get_parameter("no_entry_speed_mps").as_double();
-  cor_cfg.blocked_creep_speed_mps = this->get_parameter("blocked_creep_speed_mps").as_double();
-  cor_cfg.track_mode = track_mode_;
-  cor_cfg.fork_outer_branch = static_cast<int>(this->get_parameter("fork_outer_branch").as_int());
-  cor_cfg.fork_outer_time_penalty_s =
-    this->get_parameter("fork_outer_time_penalty_s").as_double();
-  cor_cfg.fork_min_votes = static_cast<int>(this->get_parameter("fork_min_votes").as_int());
-  cor_cfg.fork_commit_dist_m = this->get_parameter("fork_commit_dist_m").as_double();
-  cor_cfg.digit_min_conf = this->get_parameter("digit_min_conf").as_double();
-  cor_cfg.digit_min_frames = static_cast<int>(this->get_parameter("digit_min_frames").as_int());
-  cor_cfg.digit_lookahead_max_m = this->get_parameter("digit_lookahead_max_m").as_double();
-  cor_cfg.max_digit_lateral_shift_m =
-    this->get_parameter("max_digit_lateral_shift_m").as_double();
-  cor_cfg.digit_approach_speed_mps =
-    this->get_parameter("digit_approach_speed_mps").as_double();
-  cor_cfg.allow_dual_digit_cover = allow_dual_digit_cover_;
-  cor_cfg.enable_risk_aware_decision = enable_risk_aware_decision_;
-  corridor_planner_.set_config(cor_cfg);
-
-  // Sync AckermannCbfShield (Tier 1 3-disc multi-step DCBF safety shield)
-  AckermannCbfConfig cbf_cfg{};
-  cbf_cfg.car_length_m = mem_cfg.car_length_m;
-  cbf_cfg.car_width_m = cor_cfg.car_width_m;
-  cbf_cfg.rear_axle_to_bumper_m = mem_cfg.rear_axle_to_bumper_m;
-  cbf_cfg.wheelbase_m = this->get_parameter("cbf_wheelbase_m").as_double();
-  cbf_cfg.max_steer_rad = this->get_parameter("cbf_max_steer_deg").as_double() * (kPi / 180.0);
-  cbf_cfg.max_yaw_rate = max_yaw_rate_;
-  cbf_cfg.default_lane_width_m = cor_cfg.default_lane_width_m;
-  cbf_cfg.border_margin_m = cor_cfg.border_margin_m;
-  cbf_cfg.cone_margin_m = cor_cfg.cone_margin_m;
-  cbf_cfg.no_entry_margin_m = cor_cfg.no_entry_margin_m;
-  cbf_cfg.horizon_steps = static_cast<int>(this->get_parameter("cbf_horizon_steps").as_int());
-  cbf_cfg.step_dt_sec = this->get_parameter("cbf_step_dt_sec").as_double();
-  cbf_cfg.cbf_gamma = this->get_parameter("cbf_gamma").as_double();
-  cbf_shield_.set_config(cbf_cfg);
 
   // Sync FinishGuard
   FinishGuardConfig fg_cfg{};
@@ -802,26 +677,22 @@ void LineFollowerNode::sync_runtime_parameters()
   fg_cfg.brake_zero_cutoff_mps = this->get_parameter("brake_zero_cutoff_mps").as_double();
   finish_guard_.set_config(fg_cfg);
 
-  // Sync First-Principles BEV + Topology Compass + Ackermann DWA planner & mapper
+  // Sync First-Principles BEV + Topology Compass + 2-Stage Lattice planner & mapper
   BevDwaConfig bev_cfg{};
   bev_cfg.track_mode = track_mode_;
   bev_cfg.wheelbase_m = this->get_parameter("bev_wheelbase_m").as_double();
-  bev_cfg.car_width_m = cor_cfg.car_width_m;
-  bev_cfg.car_length_m = mem_cfg.car_length_m;
-  bev_cfg.rear_axle_to_bumper_m = mem_cfg.rear_axle_to_bumper_m;
+  bev_cfg.car_width_m = this->get_parameter("car_width_m").as_double();
+  bev_cfg.car_length_m = this->get_parameter("car_length_m").as_double();
+  bev_cfg.rear_axle_to_bumper_m = this->get_parameter("rear_axle_to_bumper_m").as_double();
   bev_cfg.kappa_max_left = this->get_parameter("bev_kappa_max_left").as_double();
   bev_cfg.kappa_max_right = this->get_parameter("bev_kappa_max_right").as_double();
   bev_cfg.max_yaw_rate = max_yaw_rate_;
   bev_cfg.control_latency_s = this->get_parameter("bev_control_latency_s").as_double();
   bev_cfg.imu_yaw_kp = this->get_parameter("bev_imu_yaw_kp").as_double();
   bev_cfg.steer_launch_v_floor = this->get_parameter("bev_steer_launch_v_floor").as_double();
-  bev_cfg.lookahead_min_m = this->get_parameter("bev_lookahead_min_m").as_double();
-  bev_cfg.lookahead_time_s = this->get_parameter("bev_lookahead_time_s").as_double();
-  bev_cfg.curv_ff_gain = this->get_parameter("bev_curv_ff_gain").as_double();
-  bev_cfg.stanley_k_y = this->get_parameter("bev_stanley_k_y").as_double();
-  bev_cfg.border_margin_m = cor_cfg.border_margin_m;
-  bev_cfg.cone_margin_m = cor_cfg.cone_margin_m;
-  bev_cfg.no_entry_margin_m = cor_cfg.no_entry_margin_m;
+  bev_cfg.border_margin_m = this->get_parameter("border_margin_m").as_double();
+  bev_cfg.cone_margin_m = this->get_parameter("cone_margin_m").as_double();
+  bev_cfg.no_entry_margin_m = this->get_parameter("no_entry_margin_m").as_double();
   bev_cfg.cruise_speed_mps = target_speed_;
   bev_cfg.clear_straight_speed_mps = motion_cfg.clear_straight_speed;
   bev_cfg.enable_clear_straight_boost = motion_cfg.enable_clear_path_speed;
@@ -830,22 +701,24 @@ void LineFollowerNode::sync_runtime_parameters()
   bev_cfg.max_lat_accel_mps2 = this->get_parameter("bev_max_lat_accel_mps2").as_double();
   bev_cfg.max_accel_mps2 = motion_cfg.max_accel_mps2;
   bev_cfg.max_decel_mps2 = motion_cfg.max_decel_mps2;
-  bev_cfg.obstacle_speed_mps = cor_cfg.obstacle_speed_mps;
-  bev_cfg.no_entry_speed_mps = cor_cfg.no_entry_speed_mps;
+  bev_cfg.obstacle_speed_mps = this->get_parameter("obstacle_speed_mps").as_double();
+  bev_cfg.no_entry_speed_mps = this->get_parameter("no_entry_speed_mps").as_double();
   bev_cfg.bev_memory_ttl_sec = this->get_parameter("bev_memory_ttl_sec").as_double();
+  bev_cfg.centerline_bias = this->get_parameter("bev_centerline_bias").as_double();
   bev_cfg.rollout_horizon_m = this->get_parameter("bev_rollout_horizon_m").as_double();
-  bev_cfg.fork_outer_branch = cor_cfg.fork_outer_branch;
-  bev_cfg.fork_outer_time_penalty_s = cor_cfg.fork_outer_time_penalty_s;
-  bev_cfg.fork_min_votes = std::max(1, cor_cfg.fork_min_votes);
-  bev_cfg.digit_min_conf = cor_cfg.digit_min_conf;
+  bev_cfg.fork_outer_branch = static_cast<int>(this->get_parameter("fork_outer_branch").as_int());
+  bev_cfg.fork_outer_time_penalty_s =
+    this->get_parameter("fork_outer_time_penalty_s").as_double();
+  bev_cfg.fork_min_votes = std::max(1, static_cast<int>(this->get_parameter("fork_min_votes").as_int()));
+  bev_cfg.digit_min_conf = this->get_parameter("digit_min_conf").as_double();
   bev_cfg.allow_dual_digit_cover = allow_dual_digit_cover_;
-  bev_cfg.max_digit_lateral_shift_m = cor_cfg.max_digit_lateral_shift_m;
+  bev_cfg.max_digit_lateral_shift_m = this->get_parameter("max_digit_lateral_shift_m").as_double();
   bev_cfg.finish_min_cum_yaw_rad =
     (fg_cfg.min_cumulative_abs_yaw_rad > 0.1) ? fg_cfg.min_cumulative_abs_yaw_rad : 2.2;
   bev_cfg.finish_force_dist_m = fg_cfg.finish_force_dist_m;
   bev_cfg.yellow_rearm_dist_m = fg_cfg.rearm_travel_dist_m;
   bev_cfg.enable_anti_stall_escape = this->get_parameter("enable_anti_stall_escape").as_bool();
-  bev_cfg.nominal_lane_width_m = cor_cfg.default_lane_width_m;
+  bev_cfg.nominal_lane_width_m = this->get_parameter("default_lane_width_m").as_double();
   bev_dwa_planner_.set_config(bev_cfg);
 
   BevMapperConfig map_cfg{};
@@ -863,22 +736,19 @@ void LineFollowerNode::sync_runtime_parameters()
 void LineFollowerNode::log_effective_parameters() const
 {
   const auto & mcfg = motion_controller_.config();
-  const auto & ccfg = corridor_planner_.config();
   const auto & fcfg = finish_guard_.config();
-  const auto & ocfg = obstacle_memory_.config();
-  const auto & bcfg = cbf_shield_.config();
+  const BevDwaConfig & bevcfg = bev_dwa_planner_.config();
 
   RCLCPP_INFO(
     this->get_logger(),
     "[DEC] param effective #0 mode=%s lane_seg_mode=%s yellow_detect_mode=%s "
-    "enable_semantic_hole_fill=%d enable_obstacle_memory=%d allow_dual_digit_cover=%d "
+    "enable_semantic_hole_fill=%d allow_dual_digit_cover=%d "
     "target_speed=%.3f max_speed=%.2f min_speed=%.2f "
     "roi_top_ratio=%.3f roi_bottom_ratio=%.3f yellow_roi_bottom_ratio=%.3f "
     "yellow_stop_dur=%.2f yellow_brake_speed=%.3f yellow_brake_period_s=%.3f "
     "yellow_brake_pulse_s=%.3f yellow_brake_release_speed=%.3f yellow_brake_max_time_s=%.3f",
     track_mode_.c_str(), lane_seg_mode_.c_str(), yellow_detect_mode_.c_str(),
     enable_semantic_hole_fill_ ? 1 : 0,
-    enable_obstacle_memory_ ? 1 : 0,
     allow_dual_digit_cover_ ? 1 : 0,
     target_speed_, max_speed_, min_speed_,
     roi_top_ratio_, roi_bottom_ratio_, yellow_roi_bottom_ratio_,
@@ -888,35 +758,29 @@ void LineFollowerNode::log_effective_parameters() const
 
   RCLCPP_INFO(
     this->get_logger(),
-    "[DEC] param effective #finals corridor_kp_y=%.3f corridor_heading_gain=%.3f "
-    "speed_gain_damping=%.3f max_yaw_rate=%.3f "
+    "[DEC] param effective #finals max_yaw_rate=%.3f "
     "yellow_roi_bottom_ratio=%.3f rear_axle_to_bumper_m=%.3f "
-    "obstacle_steer_horizon_m=%.3f obstacle_curve_min_horizon_m=%.3f obstacle_stagger_gap_m=%.3f "
     "yellow_bumper_margin_m=%.3f yellow_pre_brake_dist_m=%.3f yellow_creep_speed_mps=%.3f "
     "yellow_stop_min_time=%.3f yellow_brake_decel_mps2=%.3f yellow_control_latency_s=%.3f "
-    "obstacle_speed_mps=%.3f no_entry_speed_mps=%.3f digit_approach_speed_mps=%.3f "
+    "obstacle_speed_mps=%.3f no_entry_speed_mps=%.3f "
     "border_margin_m=%.3f cone_margin_m=%.3f no_entry_margin_m=%.3f "
     "digit_min_conf=%.3f max_digit_lateral_shift_m=%.3f "
     "finish_min_dist_m=%.3f finish_force_dist_m=%.3f odom_scale_factor=%.3f "
     "use_homography=%d yellow_require_odom_still=%d lost_line_safe_mode=%d "
     "enable_cv_red_fallback=%d red_cone_area_ratio_threshold=%.5f red_hsv=[%d..%d,%d..%d,s>=%d,v>=%d] "
-    "enable_cbf_shield=%d cbf_wb=%.3f cbf_h=%d cbf_dt=%.3f cbf_gamma=%.2f "
     "yellow_final_ramp_dist_m=%.3f yellow_final_creep_speed_mps=%.3f "
-    "voltage_decel_slope=%.3f enable_brake_adaptation=%d enable_risk_aware_decision=%d "
-    "crc_pad_px=[no_entry=%.1f,cone=%.1f,yellow=%.1f] "
+    "voltage_decel_slope=%.3f enable_brake_adaptation=%d crc_yellow_pad_y_px=%.1f "
     "enable_sqrt_brake_envelope=%d enable_closed_loop_brake=%d "
     "brake_damping_gain=%.2f brake_zero_cutoff_mps=%.3f "
-    "enable_clear_path_speed=%d clear_straight_speed=%.2f clear_preview_dist_m=%.2f "
-    "max_accel_mps2=%.2f max_decel_mps2=%.2f active_decel_kp=%.2f",
-    mcfg.corridor_kp_y, mcfg.corridor_heading_gain,
-    mcfg.speed_gain_damping, mcfg.max_yaw_rate,
-    yellow_roi_bottom_ratio_, ocfg.rear_axle_to_bumper_m,
-    ccfg.obstacle_steer_horizon_m, ccfg.obstacle_curve_min_horizon_m, ccfg.obstacle_stagger_gap_m,
+    "enable_clear_path_speed=%d clear_straight_speed=%.2f "
+    "max_accel_mps2=%.2f max_decel_mps2=%.2f",
+    mcfg.max_yaw_rate,
+    yellow_roi_bottom_ratio_, bevcfg.rear_axle_to_bumper_m,
     fcfg.bumper_margin_m, fcfg.pre_brake_dist_m, fcfg.creep_speed_mps,
     yellow_stop_min_time_, fcfg.brake_decel_mps2, fcfg.control_latency_s,
-    ccfg.obstacle_speed_mps, ccfg.no_entry_speed_mps, ccfg.digit_approach_speed_mps,
-    ccfg.border_margin_m, ccfg.cone_margin_m, ccfg.no_entry_margin_m,
-    ccfg.digit_min_conf, ccfg.max_digit_lateral_shift_m,
+    bevcfg.obstacle_speed_mps, bevcfg.no_entry_speed_mps,
+    bevcfg.border_margin_m, bevcfg.cone_margin_m, bevcfg.no_entry_margin_m,
+    bevcfg.digit_min_conf, bevcfg.max_digit_lateral_shift_m,
     fcfg.finish_min_dist_m, fcfg.finish_force_dist_m, fcfg.odom_scale_factor,
     use_homography_ ? 1 : 0,
     yellow_require_odom_still_ ? 1 : 0,
@@ -924,32 +788,27 @@ void LineFollowerNode::log_effective_parameters() const
     enable_cv_red_fallback_ ? 1 : 0,
     red_cone_area_ratio_threshold_,
     red_h_low_1_, red_h_high_1_, red_h_low_2_, red_h_high_2_, red_s_min_, red_v_min_,
-    enable_cbf_shield_ ? 1 : 0,
-    bcfg.wheelbase_m, bcfg.horizon_steps, bcfg.step_dt_sec, bcfg.cbf_gamma,
     fcfg.yellow_final_ramp_dist_m, fcfg.yellow_final_creep_speed_mps,
     fcfg.voltage_decel_slope,
     fcfg.enable_brake_adaptation ? 1 : 0,
-    ccfg.enable_risk_aware_decision ? 1 : 0,
-    crc_no_entry_pad_y_px_, crc_cone_pad_y_px_, crc_yellow_pad_y_px_,
+    crc_yellow_pad_y_px_,
     fcfg.enable_sqrt_brake_envelope ? 1 : 0,
     fcfg.enable_closed_loop_brake ? 1 : 0,
     fcfg.brake_damping_gain,
     fcfg.brake_zero_cutoff_mps,
     mcfg.enable_clear_path_speed ? 1 : 0,
     mcfg.clear_straight_speed,
-    mcfg.clear_preview_dist_m,
     mcfg.max_accel_mps2,
-    mcfg.max_decel_mps2,
-    mcfg.active_decel_kp);
+    mcfg.max_decel_mps2);
 
-  const BevDwaConfig & bevcfg = bev_dwa_planner_.config();
   RCLCPP_INFO(
     this->get_logger(),
-    "[DEC] param effective #bev bev_planner_mode=%s "
+    "[DEC] param effective #bev "
     "target_speed=%.2f max_yaw_rate=%.2f bev_max_lat_accel_mps2=%.2f "
     "bev_control_latency_s=%.3f bev_rollout_horizon_m=%.2f bev_imu_yaw_kp=%.2f "
     "enable_clear_path_speed=%d clear_straight_speed=%.2f "
     "border_margin_m=%.3f cone_margin_m=%.3f no_entry_margin_m=%.3f "
+    "bev_centerline_bias=%.2f "
     "obstacle_speed_mps=%.2f no_entry_speed_mps=%.2f bev_memory_ttl_sec=%.2f "
     "detection_timeout_sec=%.2f "
     "bev_wheelbase_m=%.4f bev_kappa_max_left=%.2f bev_kappa_max_right=%.2f "
@@ -957,11 +816,11 @@ void LineFollowerNode::log_effective_parameters() const
     "rear_axle_to_bumper_m=%.3f max_accel_mps2=%.2f max_decel_mps2=%.2f "
     "max_speed=%.2f min_speed=%.2f enable_anti_stall_escape=%d "
     "finish_min_cum_yaw_rad=%.2f finish_force_dist_m=%.2f brake_min_cmd_mps=%.2f",
-    planner_mode_.c_str(),
     target_speed_, max_yaw_rate_, bevcfg.max_lat_accel_mps2,
     bevcfg.control_latency_s, bevcfg.rollout_horizon_m, bevcfg.imu_yaw_kp,
     mcfg.enable_clear_path_speed ? 1 : 0, mcfg.clear_straight_speed,
     bevcfg.border_margin_m, bevcfg.cone_margin_m, bevcfg.no_entry_margin_m,
+    bevcfg.centerline_bias,
     bevcfg.obstacle_speed_mps, bevcfg.no_entry_speed_mps, bevcfg.bev_memory_ttl_sec,
     detection_timeout_sec_,
     bevcfg.wheelbase_m, bevcfg.kappa_max_left, bevcfg.kappa_max_right,
@@ -994,9 +853,7 @@ void LineFollowerNode::publish_segment_info(bool force)
   last_segment_pub_time_ = now;
 
   char buf[160];
-  const int rep_branch = (planner_mode_ == "bev_dwa") ?
-    bev_dwa_planner_.committed_branch() :
-    corridor_planner_.committed_branch(finish_guard_.total_arc_m());
+  const int rep_branch = bev_dwa_planner_.committed_branch();
   std::snprintf(
     buf, sizeof(buf), "mode=finals s=%.2f count=%d branch=%d final=%d",
     finish_guard_.total_arc_m(),
@@ -1230,22 +1087,14 @@ void LineFollowerNode::start_callback(const std_msgs::msg::Bool::SharedPtr msg)
     motion_controller_.reset();
     yellow_brake_active_ = false;
 
-    obstacle_memory_.reset();
-    corridor_planner_.reset();
     finish_guard_.reset();
     const VehiclePose2D & start_p = ekf_pose_seen_ ? ekf_pose_ : odom_pose_;
     bev_dwa_planner_.reset(now.seconds(), start_p);
     consumed_det_seq_ = latest_det_seq_;
-    last_red_src_state_ = RedDetectionSource::NONE;
-    last_red_src_log_sec_ = -1e9;
-    red_src_yolo_only_frames_ = 0;
-    red_src_both_frames_ = 0;
-    red_src_cv_only_frames_ = 0;
     last_ctrl_mode_tag_.clear();
     last_ctrl_branch_ = 0;
     last_ctrl_log_sec_ = -1e9;
     last_bev_summary_sec_ = -1e9;
-    last_cbf_log_sec_ = -1e9;
     yellow_brake_measure_pending_ = false;
     yellow_brake_entry_speed_mps_ = 0.0;
     yellow_brake_start_arc_m_ = 0.0;
@@ -1292,24 +1141,23 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
   const auto now = this->now();
   const double now_sec = now.seconds();
 
-  // Collect fresh YOLO boxes for semantic hole-filling, yellow hybrid, and ground projection
+  // Collect fresh YOLO boxes for semantic hole-filling, yellow hybrid, and digit blue-mask exemption
   std::vector<cv::Rect> fill_white_rects;
-  std::vector<cv::Rect> cv_red_exclude_rects;
   std::vector<cv::Rect> yolo_yellow_rects;
-  std::vector<GroundDetection> ground_detections;
-  std::vector<GroundDetection> yolo_red_dets;
+  std::vector<cv::Rect> digit_exempt_rects;
   std::vector<DebugDetectionBox> debug_boxes;
-  std::vector<DebugDetectionBox> yolo_red_dboxes;
 
   const double det_ref_sec = (latest_det_capture_sec_ > -1e8) ?
     latest_det_capture_sec_ : latest_det_stamp_sec_;
   const bool dets_fresh = (now_sec - det_ref_sec) <= detection_timeout_sec_;
   if (dets_fresh) {
     for (const auto & box : latest_raw_boxes_) {
+      if (box.type == SemanticObjectType::BONUS_DIGIT) {
+        digit_exempt_rects.push_back(box.bbox_img);
+      }
       if (box.type == SemanticObjectType::BONUS_DIGIT ||
         box.type == SemanticObjectType::YELLOW_STOP_LINE)
       {
-        cv_red_exclude_rects.push_back(box.bbox_img);
         if (enable_semantic_hole_fill_) {
           fill_white_rects.push_back(box.bbox_img);
         }
@@ -1317,167 +1165,24 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
       if (box.type == SemanticObjectType::YELLOW_STOP_LINE) {
         yolo_yellow_rects.push_back(box.bbox_img);
       }
-
-      const double u_bot =
-        static_cast<double>(box.bbox_img.x) + 0.5 * static_cast<double>(box.bbox_img.width);
-      double crc_pad_y = 0.0;
-      if (box.type == SemanticObjectType::RED_NO_ENTRY) {
-        crc_pad_y = crc_no_entry_pad_y_px_;
-      } else if (box.type == SemanticObjectType::RED_CONE) {
-        crc_pad_y = crc_cone_pad_y_px_;
-      } else if (box.type == SemanticObjectType::YELLOW_STOP_LINE) {
-        crc_pad_y = crc_yellow_pad_y_px_;
-      }
-      const double max_v_px = static_cast<double>(std::max(0, frame_bgr.rows - 1));
-      const double v_bot = std::clamp(
-        static_cast<double>(box.bbox_img.y + box.bbox_img.height) + crc_pad_y,
-        0.0,
-        max_v_px);
-      double d_m = 0.0;
-      double y_m = 0.0;
-      if (ground_projector_.pixel_to_ground(u_bot, v_bot, d_m, y_m)) {
-        GroundDetection gd{};
-        gd.type = box.type;
-        gd.digit = box.digit;
-        gd.confidence = box.confidence;
-        gd.d_bumper_m = d_m;
-        gd.y_lat_m = y_m;
-        gd.track_id = box.track_id;
-        gd.stamp_sec = latest_det_stamp_sec_;
-
-        if (box.type == SemanticObjectType::RED_CONE) {
-          gd.half_len_m = 0.0675;
-          gd.half_wid_m = 0.0675;
-        } else if (box.type == SemanticObjectType::RED_NO_ENTRY) {
-          double dl = 0.0, yl = 0.0, dr = 0.0, yr = 0.0;
-          double est_hw = 0.065;
-          if (ground_projector_.pixel_to_ground(
-              static_cast<double>(box.bbox_img.x), v_bot, dl, yl) &&
-            ground_projector_.pixel_to_ground(
-              static_cast<double>(box.bbox_img.x + box.bbox_img.width), v_bot, dr, yr))
-          {
-            est_hw = std::clamp(0.5 * std::abs(yl - yr), 0.065, 0.13);
-          }
-          gd.half_wid_m = est_hw;
-          gd.half_len_m = (est_hw > 0.095) ? 0.065 : 0.12;
-        } else {
-          gd.half_len_m = 0.05;
-          gd.half_wid_m = 0.05;
-        }
-
-        DebugDetectionBox dbox{};
-        dbox.bbox_img = box.bbox_img;
-        dbox.label = box.label;
-        dbox.confidence = box.confidence;
-        dbox.d_bumper_m = d_m;
-        dbox.y_lat_m = y_m;
-        dbox.is_no_entry = (box.type == SemanticObjectType::RED_NO_ENTRY);
-        dbox.is_digit = (box.type == SemanticObjectType::BONUS_DIGIT);
-        dbox.is_yellow = (box.type == SemanticObjectType::YELLOW_STOP_LINE);
-
-        if (box.type == SemanticObjectType::RED_CONE ||
-          box.type == SemanticObjectType::RED_NO_ENTRY)
-        {
-          yolo_red_dets.push_back(gd);
-          yolo_red_dboxes.push_back(dbox);
-        } else {
-          ground_detections.push_back(gd);
-          debug_boxes.push_back(dbox);
-        }
-      }
     }
   }
 
-  const int active_branch = corridor_planner_.committed_branch(finish_guard_.total_arc_m());
+  const int active_branch = bev_dwa_planner_.committed_branch();
 
   auto result_opt = process_image(frame_bgr, fill_white_rects, yolo_yellow_rects, active_branch);
-
-  // ============================================================
-  // Finals Red Obstacle OR-Fusion (legacy corridor mode only; bev_dwa uses BevMapper directly)
-  // ============================================================
-  if (planner_mode_ != "bev_dwa") {
-    std::vector<GroundDetection> cv_red_dets;
-    std::vector<cv::Rect> cv_red_bboxes;
-    if (enable_cv_red_fallback_ && result_opt && result_opt->line_detected) {
-      detect_cv_red_in_lane(
-        frame_bgr, *result_opt, cv_red_exclude_rects, now_sec, cv_red_dets, cv_red_bboxes);
-    }
-
-    const RedFusionSummary red_fusion = fuse_red_obstacles_or(yolo_red_dets, cv_red_dets, 0.24);
-    for (const auto & gd : red_fusion.fused_red_detections) {
-      ground_detections.push_back(gd);
-    }
-
-    for (size_t i = 0; i < yolo_red_dboxes.size(); ++i) {
-      DebugDetectionBox dbox = yolo_red_dboxes[i];
-      const bool matched = (i < red_fusion.fused_sources.size() &&
-        red_fusion.fused_sources[i] == RedDetectionSource::BOTH);
-      dbox.label = std::string(matched ? "[Y+C]" : "[Y]") + dbox.label;
-      debug_boxes.push_back(dbox);
-    }
-    for (size_t j = 0; j < cv_red_dets.size(); ++j) {
-      if (j < red_fusion.cv_matched_flags.size() && red_fusion.cv_matched_flags[j]) {
-        continue;
-      }
-      DebugDetectionBox dbox{};
-      dbox.bbox_img = (j < cv_red_bboxes.size()) ? cv_red_bboxes[j] : cv::Rect{};
-      dbox.label = (cv_red_dets[j].type == SemanticObjectType::RED_NO_ENTRY) ?
-        "[CV]no_entry" : "[CV]cone";
-      dbox.confidence = cv_red_dets[j].confidence;
-      dbox.d_bumper_m = cv_red_dets[j].d_bumper_m;
-      dbox.y_lat_m = cv_red_dets[j].y_lat_m;
-      dbox.is_no_entry = (cv_red_dets[j].type == SemanticObjectType::RED_NO_ENTRY);
-      debug_boxes.push_back(dbox);
-    }
-
-    if (start_enabled_) {
-      if (red_fusion.overall_source == RedDetectionSource::YOLO_ONLY) {
-        red_src_yolo_only_frames_++;
-      } else if (red_fusion.overall_source == RedDetectionSource::BOTH) {
-        red_src_both_frames_++;
-      } else if (red_fusion.overall_source == RedDetectionSource::CV_ONLY) {
-        red_src_cv_only_frames_++;
-      }
-    }
-
-    const bool src_changed = (red_fusion.overall_source != last_red_src_state_);
-    if (red_fusion.overall_source != RedDetectionSource::NONE) {
-      if (src_changed || (now_sec - last_red_src_log_sec_) >= 0.50) {
-        RCLCPP_INFO(
-          this->get_logger(),
-          "[DEC] red_src detect src=%s yolo=%d cv=%d both=%d yolo_only=%d cv_only=%d "
-          "d=%.2f y=%+.2f type=%s totals=Y:%d/B:%d/C:%d",
-          red_detection_source_to_string(red_fusion.overall_source),
-          red_fusion.yolo_red_count, red_fusion.cv_red_count,
-          red_fusion.matched_both_count, red_fusion.yolo_only_count, red_fusion.cv_only_count,
-          red_fusion.nearest_d_bumper_m, red_fusion.nearest_y_lat_m,
-          semantic_object_type_to_string(red_fusion.nearest_type),
-          red_src_yolo_only_frames_, red_src_both_frames_, red_src_cv_only_frames_);
-        last_red_src_log_sec_ = now_sec;
-      }
-    } else if (src_changed && last_red_src_state_ != RedDetectionSource::NONE) {
-      RCLCPP_INFO(
-        this->get_logger(),
-        "[DEC] red_src clear prev=%s totals=Y:%d/B:%d/C:%d",
-        red_detection_source_to_string(last_red_src_state_),
-        red_src_yolo_only_frames_, red_src_both_frames_, red_src_cv_only_frames_);
-      last_red_src_log_sec_ = now_sec;
-    }
-    last_red_src_state_ = red_fusion.overall_source;
-  }
 
   FinalsDebugOverlay finals_overlay{};
   finals_overlay.enabled = true;
   finals_overlay.lane_seg_mode = lane_seg_mode_;
   finals_overlay.detections = debug_boxes;
 
-  const bool use_bev_dwa = (planner_mode_ == "bev_dwa");
   const bool ekf_fresh_now = ekf_pose_seen_ && ((now - last_ekf_odom_time_).seconds() < 0.5);
   const VehiclePose2D & active_pose_now = ekf_fresh_now ? ekf_pose_ : odom_pose_;
 
   std::array<uint8_t, kBevCells> live_bev_grid{};
   std::vector<BevRedOverlayBox> bev_red_boxes;
-  if (use_bev_dwa && result_opt) {
+  if (result_opt) {
     bev_mapper_.build_live_grid(
       frame_bgr,
       result_opt->binary_mask,
@@ -1485,13 +1190,14 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
       result_opt->roi_bottom,
       ground_projector_,
       live_bev_grid,
-      bev_red_boxes);
+      bev_red_boxes,
+      digit_exempt_rects);
   }
 
   if (!start_enabled_) {
     curve_assist_ = CurveAssistState{};
 
-    if (use_bev_dwa && result_opt) {
+    if (result_opt) {
       bev_dwa_planner_.update_standstill_check(live_bev_grid, active_pose_now);
       const auto & pf = bev_dwa_planner_.preflight_status();
       if (pf.checked && !preflight_logged_) {
@@ -1532,9 +1238,9 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
   }
 
   // ============================================================
-  // FIRST-PRINCIPLES BEV + TOPOLOGY COMPASS + ACKERMANN DWA PIPELINE
+  // FIRST-PRINCIPLES BEV + TOPOLOGY COMPASS + 2-STAGE LATTICE PIPELINE
   // ============================================================
-  if (use_bev_dwa) {
+  {
     // 1) Physical pixel & ground-size validation of YOLO BONUS_DIGIT boxes
     //    (100% immune to red-stripe='1' & blue-border='6'/'2' false positives!)
     std::vector<GroundDetection> bev_valid_digits;
@@ -1913,661 +1619,7 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
       publish_state(current_state);
     }
     track_state_machine_.commit_state(current_state);
-    return;
   }
-
-  double linear_speed = 0.0;
-  double yaw_rate = 0.0;
-  TrackState current_state = TrackState::LOST;
-  bool publish_stop_cmd = false;
-
-  // ============================================================
-  // Active pose & ObstacleMemory update
-  // ============================================================
-  const bool ekf_fresh = ekf_pose_seen_ && ((now - last_ekf_odom_time_).seconds() < 0.5);
-  const VehiclePose2D & active_pose = ekf_fresh ? ekf_pose_ : odom_pose_;
-
-  std::vector<LocalObstacle> local_obstacles;
-  if (enable_obstacle_memory_) {
-    obstacle_memory_.update(ground_detections, active_pose, now_sec);
-    local_obstacles = obstacle_memory_.get_local_obstacles(active_pose, now_sec);
-  } else {
-    for (const auto & gd : ground_detections) {
-      if (gd.type == SemanticObjectType::RED_CONE ||
-        gd.type == SemanticObjectType::RED_NO_ENTRY)
-      {
-        LocalObstacle loc{};
-        loc.type = gd.type;
-        loc.d_bumper_m = gd.d_bumper_m;
-        loc.d_min_m = gd.d_bumper_m - gd.half_len_m;
-        loc.d_max_m = gd.d_bumper_m + gd.half_len_m;
-        loc.y_lat_m = gd.y_lat_m;
-        loc.y_min_m = gd.y_lat_m - gd.half_wid_m;
-        loc.y_max_m = gd.y_lat_m + gd.half_wid_m;
-        loc.confidence = gd.confidence;
-        local_obstacles.push_back(loc);
-      }
-    }
-  }
-
-  // ============================================================
-  // Two-stage zero-touch yellow line stop & FinishGuard gating
-  // ============================================================
-  const bool raw_yellow_detected = result_opt && result_opt->yellow_line_detected;
-  const bool line_detected = result_opt && result_opt->line_detected;
-  const TrackState prev_state = track_state_machine_.state().last_state;
-
-  YellowStopAdvice yellow_advice{};
-  bool sm_yellow_trigger = false;
-  bool external_is_finish = false;
-  bool yellow_dist_valid = false;
-  double yellow_d_bumper_m = 0.0;
-  {
-    double yellow_y_lat_m = 0.0;
-
-    if (raw_yellow_detected && result_opt && result_opt->yellow_is_geometric) {
-      const double max_v_px = static_cast<double>(std::max(0, frame_bgr.rows - 1));
-      const double v_yellow_bot = std::clamp(
-        result_opt->yellow_bottom_y_full + crc_yellow_pad_y_px_,
-        0.0,
-        max_v_px);
-      yellow_dist_valid = ground_projector_.pixel_to_ground(
-        result_opt->yellow_center_x_full,
-        v_yellow_bot,
-        yellow_d_bumper_m,
-        yellow_y_lat_m);
-    }
-
-    const double cur_v = track_state_machine_.state().odom_seen ?
-      track_state_machine_.state().odom_speed : motion_state_.last_linear;
-    const bool dead_end = result_opt && result_opt->yellow_has_dead_end_ahead;
-
-    yellow_advice = finish_guard_.evaluate_yellow_stop(
-      raw_yellow_detected,
-      yellow_dist_valid,
-      yellow_d_bumper_m,
-      cur_v,
-      dead_end,
-      now_sec);
-
-    finals_overlay.yellow_dist_valid = yellow_dist_valid;
-    finals_overlay.yellow_d_bumper_m = yellow_d_bumper_m;
-    finals_overlay.yellow_is_finish = yellow_advice.is_finish_line;
-    finals_overlay.yellow_dead_end_ahead = dead_end;
-
-    const bool already_stopping =
-      track_state_machine_.state().yellow_line_stop_active ||
-      track_state_machine_.state().permanent_stop;
-    sm_yellow_trigger = already_stopping ?
-      raw_yellow_detected :
-      (finish_guard_.is_yellow_rearmed() && yellow_advice.trigger_stop);
-    external_is_finish = yellow_advice.is_finish_line;
-  }
-
-  const TrackStepEvents step_events =
-    track_state_machine_.step(sm_yellow_trigger, line_detected, now_sec, external_is_finish);
-  const auto & sm_state = track_state_machine_.state();
-
-  if (step_events.yellow_stop_begin) {
-    finish_guard_.mark_yellow_stop_triggered();
-    corridor_planner_.reset_fork_votes();
-
-    yellow_brake_entry_speed_mps_ = sm_state.odom_seen ?
-      sm_state.odom_speed : std::abs(motion_state_.last_linear);
-    yellow_brake_start_arc_m_ = finish_guard_.total_arc_m();
-    yellow_brake_measure_pending_ = true;
-
-    const bool entry_fast_enough_for_brake =
-      finish_guard_.config().enable_closed_loop_brake ?
-      (!sm_state.odom_seen || (sm_state.odom_linear_x > finish_guard_.config().brake_zero_cutoff_mps)) :
-      (!sm_state.odom_seen || (sm_state.odom_linear_x > yellow_brake_release_speed_));
-    yellow_brake_active_ = (yellow_brake_speed_ > 0.0) && entry_fast_enough_for_brake;
-    yellow_brake_start_ = now;
-    last_brake_cmd_time_ = now;
-    if (yellow_brake_active_) {
-      RCLCPP_INFO(
-        this->get_logger(),
-        "[DEC] yellow brake_begin cl=%d v=%.2f gain=%.2f cutoff=%.3f period=%.2f pulse=%.2f rel=%.2f max=%.2f a_eff=%.2f",
-        finish_guard_.config().enable_closed_loop_brake ? 1 : 0,
-        yellow_brake_speed_,
-        finish_guard_.config().brake_damping_gain,
-        finish_guard_.config().brake_zero_cutoff_mps,
-        yellow_brake_period_s_, yellow_brake_pulse_s_,
-        yellow_brake_release_speed_, yellow_brake_max_time_s_,
-        finish_guard_.effective_brake_decel_mps2(now_sec));
-    }
-  } else if (yellow_brake_measure_pending_) {
-    if (step_events.odom_still_ok) {
-      yellow_brake_measure_pending_ = false;
-      const double stop_travel_m =
-        finish_guard_.total_arc_m() - yellow_brake_start_arc_m_;
-      const double prev_scale = finish_guard_.friction_scale();
-      if (finish_guard_.update_measured_yellow_stop(
-          yellow_brake_entry_speed_mps_, stop_travel_m, now_sec))
-      {
-        RCLCPP_INFO(
-          this->get_logger(),
-          "[DEC] brake_adapt v_in=%.3f travel=%.4f scale=%.3f->%.3f a_eff=%.3f vbat=%.2f",
-          yellow_brake_entry_speed_mps_,
-          stop_travel_m,
-          prev_scale,
-          finish_guard_.friction_scale(),
-          finish_guard_.effective_brake_decel_mps2(now_sec),
-          finish_guard_.active_battery_voltage(now_sec));
-      }
-    } else if (!step_events.yellow_hold_stop) {
-      yellow_brake_measure_pending_ = false;
-    }
-  }
-
-  if (step_events.yellow_stop_end) {
-    yellow_brake_active_ = false;
-    const int chosen = corridor_planner_.finalize_fork_decision(finish_guard_.total_arc_m());
-    const auto summary = corridor_planner_.fork_summary();
-    if (chosen != 0) {
-      finish_guard_.mark_fork_passed();
-      RCLCPP_INFO(
-        this->get_logger(),
-        "[DEC] fork_decision branch=%d dL=%d(%d) dR=%d(%d) noEntry=(%d,%d) s=%.2f",
-        chosen, summary.left_digit, summary.left_votes,
-        summary.right_digit, summary.right_votes,
-        summary.left_has_no_entry ? 1 : 0, summary.right_has_no_entry ? 1 : 0,
-        finish_guard_.total_arc_m());
-    }
-  }
-
-  // B6: Immediately publish final=1 on yellow_final_stop for deterministic panel timer stop
-  if (step_events.yellow_final_stop) {
-    publish_segment_info(true);
-  } else {
-    publish_segment_info(false);
-  }
-
-  if (step_events.yellow_stop_begin) {
-    RCLCPP_INFO(
-      this->get_logger(),
-      "[DEC] yellow stop_begin count=%d s=%.2f finish=%d",
-      sm_state.yellow_line_detection_count,
-      finish_guard_.total_arc_m(),
-      external_is_finish ? 1 : 0);
-  }
-  if (step_events.yellow_final_stop) {
-    RCLCPP_INFO(
-      this->get_logger(),
-      "[DEC] yellow final_stop count=%d s=%.2f",
-      sm_state.yellow_line_detection_count,
-      finish_guard_.total_arc_m());
-  }
-  if (step_events.yellow_temp_stop) {
-    RCLCPP_INFO(
-      this->get_logger(),
-      "[DEC] yellow temp_stop count=%d dur=%.2f",
-      sm_state.yellow_line_detection_count,
-      yellow_stop_duration_);
-  }
-  if (step_events.yellow_cleared) {
-    RCLCPP_INFO(
-      this->get_logger(),
-      "Yellow line cleared. Ready for next yellow line.");
-  }
-  if (step_events.yellow_stop_end) {
-    RCLCPP_INFO(
-      this->get_logger(),
-      "[DEC] yellow stop_end dur=%.2f odom_v=%.3f fresh=%d still=%d",
-      step_events.since_yellow_detection,
-      sm_state.odom_speed,
-      step_events.odom_fresh ? 1 : 0,
-      step_events.odom_still_ok ? 1 : 0);
-  }
-
-  // While stationary at a temporary yellow line, accumulate fork static votes
-  if (step_events.yellow_hold_stop && !sm_state.permanent_stop) {
-    corridor_planner_.update_fork_static_votes(ground_detections, now_sec);
-  }
-
-  // ============================================================
-  // Control: Yellow Stop > Finals Corridor > Lost-Line Safety
-  // ============================================================
-  const double a_eff_now = finish_guard_.effective_brake_decel_mps2(now_sec);
-  double brake_cmd_mps = 0.0;
-  double v_safe_cap_mps = 0.0;
-  double clear_path_score = 0.0;
-
-  if (step_events.yellow_hold_stop) {
-    current_state = TrackState::YELLOW_LINE_DETECTED;
-    linear_speed = 0.0;
-    yaw_rate = 0.0;
-    publish_stop_cmd = true;
-
-    if (yellow_brake_active_) {
-      const double brake_elapsed = (now - yellow_brake_start_).seconds();
-      if (finish_guard_.config().enable_closed_loop_brake && sm_state.odom_seen) {
-        const double cl_cmd = finish_guard_.compute_closed_loop_brake_cmd(
-          sm_state.odom_linear_x,
-          brake_elapsed,
-          yellow_brake_speed_,
-          yellow_brake_max_time_s_);
-        if (cl_cmd < -1e-9) {
-          publish_stop_cmd = false;
-          linear_speed = cl_cmd;
-          brake_cmd_mps = cl_cmd;
-        } else {
-          yellow_brake_active_ = false;
-          const bool timeout =
-            yellow_brake_max_time_s_ > 0.0 && brake_elapsed >= yellow_brake_max_time_s_;
-          const char * why = timeout ? "timeout" : "zero_cutoff";
-          RCLCPP_INFO(
-            this->get_logger(),
-            "[DEC] yellow brake_end dur=%.2f v=%.3f why=%s brake_cmd=+0.000 a_eff=%.2f v_safe_cap=0.00 clear_score=0.00",
-            brake_elapsed, sm_state.odom_linear_x, why, a_eff_now);
-        }
-      } else {
-        // Legacy open-loop pulse brake with signed velocity zero-reverse guard
-        const bool reverse_guard =
-          sm_state.odom_seen && sm_state.odom_linear_x <= 0.01;
-        const bool slow_enough =
-          yellow_brake_release_speed_ > 0.0 &&
-          brake_elapsed >= 0.04 &&
-          sm_state.odom_seen &&
-          sm_state.odom_linear_x <= yellow_brake_release_speed_;
-        const bool timeout =
-          yellow_brake_max_time_s_ > 0.0 && brake_elapsed >= yellow_brake_max_time_s_;
-
-        if (reverse_guard || slow_enough || timeout) {
-          yellow_brake_active_ = false;
-          const char * why = timeout ? "timeout" : (reverse_guard ? "reverse_guard" : "slow");
-          RCLCPP_INFO(
-            this->get_logger(),
-            "[DEC] yellow brake_end dur=%.2f v=%.3f why=%s brake_cmd=+0.000 a_eff=%.2f v_safe_cap=0.00 clear_score=0.00",
-            brake_elapsed, sm_state.odom_linear_x, why, a_eff_now);
-        } else {
-          publish_stop_cmd = false;
-          linear_speed = brake_pulse_on(brake_elapsed) ? -yellow_brake_speed_ : 0.0;
-          brake_cmd_mps = linear_speed;
-        }
-      }
-    }
-    motion_controller_.notify_external_speed(0.0, now_sec);
-  } else if (line_detected) {
-    current_state = TrackState::TRACKING;
-
-    const auto & obs = result_opt->observation;
-    if (obs.has_fork_split) {
-      finish_guard_.mark_fork_passed();
-    }
-
-    // Project near-band lane edges into vehicle bumper frame (+y left)
-    const double roi_h = static_cast<double>(result_opt->roi_bottom - result_opt->roi_top);
-    const double v_near =
-      static_cast<double>(result_opt->roi_top) +
-      0.5 * (near_band_top_ratio_ + near_band_bottom_ratio_) * roi_h;
-    const double half_w_def = 0.5 * corridor_planner_.config().default_lane_width_m;
-
-    double d_tmp = 0.0;
-    double y_center_m = 0.0;
-    const bool center_ok = ground_projector_.pixel_to_ground(
-      static_cast<double>(result_opt->centroid.x), v_near, d_tmp, y_center_m);
-
-    // Prevent far-band lookahead from shifting near corridor center onto the inside apex
-    // when both near edges clip on a tight curve (heading_proxy already provides lookahead).
-    const double wide_thresh = lane_geometry_.config().wide_road_ratio_threshold;
-    if (center_ok && !obs.has_fork_split && active_branch == 0 &&
-      obs.near_band.valid && obs.near_band.left_clipped && obs.near_band.right_clipped &&
-      obs.lane_width_ratio < wide_thresh &&
-      std::abs(obs.far_center_norm) > std::abs(obs.near_center_norm) + 0.15)
-    {
-      double d_near_tmp = 0.0;
-      double y_near_m = 0.0;
-      if (ground_projector_.pixel_to_ground(obs.near_center_px, v_near, d_near_tmp, y_near_m)) {
-        y_center_m = y_near_m;
-      }
-    }
-
-    double y_lane_left_m = center_ok ? (y_center_m + half_w_def) : half_w_def;
-    double y_lane_right_m = center_ok ? (y_center_m - half_w_def) : -half_w_def;
-
-    double d_l = 0.0, y_l = 0.0;
-    double d_r = 0.0, y_r = 0.0;
-    const bool left_proj_ok = obs.near_left_valid &&
-      ground_projector_.pixel_to_ground(obs.near_left_edge_px, v_near, d_l, y_l);
-    const bool right_proj_ok = obs.near_right_valid &&
-      ground_projector_.pixel_to_ground(obs.near_right_edge_px, v_near, d_r, y_r);
-
-    // B8 + oblique curve continuity:
-    // - Recover measured [y_l, y_r] on clean unsplit lanes of physical width [0.30, 0.52]m.
-    // - On sharp curves, horizontal slicing widens apparent span to W/cos(theta) in (0.52, 0.68]m;
-    //   keep the exact measured near centerline y_mid with conservative nominal half-width instead
-    //   of falling back to far-blended centroid_x (which causes inside-apex chord cutting).
-    const double measured_span = y_l - y_r;
-    if (!obs.has_fork_split && left_proj_ok && right_proj_ok &&
-      measured_span >= 0.30 && measured_span <= 0.52 &&
-      (active_branch == 0 ||
-        (center_ok && std::abs(y_center_m - 0.5 * (y_l + y_r)) <= 0.04)))
-    {
-      y_lane_left_m = y_l;
-      y_lane_right_m = y_r;
-    } else if (!obs.has_fork_split && active_branch == 0 && left_proj_ok && right_proj_ok &&
-      measured_span > 0.52 && measured_span <= 0.68 &&
-      obs.lane_width_ratio < wide_thresh)
-    {
-      const double y_mid = 0.5 * (y_l + y_r);
-      y_lane_left_m = y_mid + half_w_def;
-      y_lane_right_m = y_mid - half_w_def;
-    } else if (!obs.has_fork_split && active_branch == 0 && obs.near_band.valid) {
-      const double def_w = corridor_planner_.config().default_lane_width_m;
-      if (obs.near_band.left_clipped && !obs.near_band.right_clipped && right_proj_ok) {
-        double d_clip = 0.0;
-        double y_l_clip = 0.0;
-        const bool clip_ok = ground_projector_.pixel_to_ground(0.0, v_near, d_clip, y_l_clip);
-        const double vis_span = y_l_clip - y_r;
-        if (clip_ok && obs.lane_width_ratio < wide_thresh &&
-          vis_span > def_w && vis_span <= 0.68)
-        {
-          // Single-edge clipped oblique curve slice: maintain C0 continuity with the
-          // dual-edge oblique branch instead of falling back to far-blended centroid_x.
-          const double y_mid = 0.5 * (y_l_clip + y_r);
-          y_lane_left_m = y_mid + half_w_def;
-          y_lane_right_m = y_mid - half_w_def;
-        } else if (y_r >= -0.45 && y_r <= 0.25 && y_r > y_lane_right_m) {
-          y_lane_right_m = y_r;
-          y_lane_left_m = y_r + def_w;
-        }
-      } else if (obs.near_band.right_clipped && !obs.near_band.left_clipped && left_proj_ok) {
-        double d_clip = 0.0;
-        double y_r_clip = 0.0;
-        const double max_u_px = static_cast<double>(std::max(1, frame_bgr.cols - 1));
-        const bool clip_ok = ground_projector_.pixel_to_ground(max_u_px, v_near, d_clip, y_r_clip);
-        const double vis_span = y_l - y_r_clip;
-        if (clip_ok && obs.lane_width_ratio < wide_thresh &&
-          vis_span > def_w && vis_span <= 0.68)
-        {
-          const double y_mid = 0.5 * (y_l + y_r_clip);
-          y_lane_left_m = y_mid + half_w_def;
-          y_lane_right_m = y_mid - half_w_def;
-        } else if (y_l >= -0.25 && y_l <= 0.45 && y_l < y_lane_left_m) {
-          y_lane_left_m = y_l;
-          y_lane_right_m = y_l - def_w;
-        }
-      }
-    }
-
-    double eff_curve_lvl = std::max(obs.curvature_proxy, curve_assist_.curve_level);
-    // Inside a wide/low-confidence junction (e.g. fork merge where w=1.0), tighten obstacle
-    // steering horizon so a far red sign past the exit slows the car cleanly without shoving
-    // it sideways into the wrong Y-branch before exit alignment completes.
-    if (obs.lane_width_ratio >= 0.85 ||
-      (motion_controller_.config().low_confidence_threshold > 0.0 &&
-      obs.confidence < motion_controller_.config().low_confidence_threshold))
-    {
-      eff_curve_lvl = std::max(eff_curve_lvl, 0.85);
-    }
-    const double curve_hdg_for_apex =
-      (!obs.has_fork_split && active_branch == 0 &&
-      obs.lane_width_ratio < wide_thresh &&
-      std::abs(obs.far_center_norm) >= std::abs(obs.near_center_norm)) ?
-      obs.heading_proxy : 0.0;
-    const CorridorPlan plan = corridor_planner_.plan(
-      y_lane_left_m,
-      y_lane_right_m,
-      0.0,
-      local_obstacles,
-      ground_detections,
-      false,
-      finish_guard_.total_arc_m(),
-      now_sec,
-      eff_curve_lvl,
-      curve_hdg_for_apex);
-
-    const bool corridor_event_active =
-      plan.has_blocking_obstacle ||
-      plan.near_obstacle_count > 0 ||
-      plan.far_obstacle_count > 0 ||
-      plan.digit_target_active ||
-      plan.preferred_branch != 0 ||
-      plan.active_mode_tag != "cruise";
-
-    double eff_speed_cap = corridor_event_active ?
-      plan.speed_cap_mps :
-      (motion_controller_.config().enable_clear_path_speed ?
-        std::max(target_speed_, motion_controller_.config().clear_straight_speed) :
-        plan.speed_cap_mps);
-    if (finish_guard_.is_yellow_rearmed() &&
-      yellow_advice.pre_brake &&
-      !yellow_advice.trigger_stop)
-    {
-      eff_speed_cap = std::min(eff_speed_cap, yellow_advice.speed_cap_mps);
-    }
-
-    // Physics-envelope safe speed ceiling from FinishGuard (stopping distance + latency + margin)
-    double eff_preview_m = motion_controller_.config().clear_preview_dist_m;
-    if (!curve_assist_.far_valid) {
-      eff_preview_m = std::min(eff_preview_m, 0.50 * motion_controller_.config().clear_preview_dist_m);
-    }
-    if (obs.confidence < 0.70) {
-      eff_preview_m *= clamp(obs.confidence / 0.70, 0.35, 1.0);
-    }
-    if (yellow_dist_valid && yellow_d_bumper_m > 0.0 && finish_guard_.is_yellow_rearmed()) {
-      eff_preview_m = std::min(eff_preview_m, yellow_d_bumper_m);
-    }
-    v_safe_cap_mps = finish_guard_.compute_safe_speed_ceiling(eff_preview_m, 0.0, now_sec);
-    bool has_no_entry_ahead = false;
-    for (const auto & loc : local_obstacles) {
-      if (loc.type == SemanticObjectType::RED_NO_ENTRY &&
-        loc.d_max_m >= -corridor_planner_.config().obstacle_rear_keep_m &&
-        loc.d_min_m <= corridor_planner_.config().obstacle_lookahead_m)
-      {
-        has_no_entry_ahead = true;
-      }
-      if (loc.d_min_m > 0.0 && loc.d_min_m <= eff_preview_m) {
-        const double obs_end_v = (loc.type == SemanticObjectType::RED_NO_ENTRY) ?
-          corridor_planner_.config().no_entry_speed_mps :
-          corridor_planner_.config().obstacle_speed_mps;
-        v_safe_cap_mps = std::min(
-          v_safe_cap_mps,
-          finish_guard_.compute_safe_speed_ceiling(loc.d_min_m, obs_end_v, now_sec));
-      }
-    }
-
-    ClearPathInput cp_in{};
-    cp_in.has_active_obstacle =
-      plan.has_blocking_obstacle ||
-      plan.near_obstacle_count > 0 ||
-      plan.far_obstacle_count > 0;
-    cp_in.has_no_entry_ahead = has_no_entry_ahead;
-    cp_in.has_yellow_ahead =
-      finish_guard_.is_yellow_rearmed() &&
-      (raw_yellow_detected || yellow_advice.pre_brake || yellow_advice.trigger_stop);
-    cp_in.has_digit_target = plan.digit_target_active;
-    cp_in.has_fork_context = (plan.preferred_branch != 0) || obs.has_fork_split;
-    cp_in.confidence = obs.confidence;
-    cp_in.curvature_proxy = obs.curvature_proxy;
-    cp_in.heading_proxy = obs.heading_proxy;
-    cp_in.lateral_err_m = plan.target_y_m;
-    cp_in.lane_width_ratio = obs.lane_width_ratio;
-    cp_in.reverse_curve_active = curve_assist_.reverse_curve_active;
-    cp_in.v_safe_cap_mps = v_safe_cap_mps;
-    cp_in.odom_linear_x = sm_state.odom_linear_x;
-    cp_in.odom_valid = sm_state.odom_seen;
-
-    const AdaptiveSpeedResult adaptive_res = motion_controller_.step_adaptive_corridor_command(
-      plan.target_y_m,
-      0.0,
-      obs.heading_proxy,
-      obs.curvature_proxy,
-      obs.confidence,
-      eff_speed_cap,
-      curve_assist_,
-      motion_state_,
-      cp_in,
-      now_sec);
-
-    const MotionCommand & cmd = adaptive_res.command;
-    clear_path_score = adaptive_res.clear_path_score;
-    eff_speed_cap = adaptive_res.effective_speed_cap_mps;
-
-    linear_speed = cmd.linear_speed;
-    yaw_rate = cmd.yaw_rate;
-    publish_stop_cmd = cmd.publish_stop;
-
-    if (enable_cbf_shield_) {
-      const CbfShieldResult cbf = cbf_shield_.filter(
-        linear_speed,
-        yaw_rate,
-        y_lane_left_m,
-        y_lane_right_m,
-        local_obstacles);
-      finals_overlay.cbf_enabled = true;
-      finals_overlay.cbf_intervened = cbf.intervened;
-      finals_overlay.cbf_min_clearance_m = cbf.min_clearance_m;
-      finals_overlay.cbf_limiting_source = cbf.limiting_source;
-      if (cbf.intervened) {
-        if ((now_sec - last_cbf_log_sec_) >= 0.25) {
-          RCLCPP_INFO(
-            this->get_logger(),
-            "[DEC] cbf intervene src=%s v=%.2f->%.2f yaw=%+.2f->%+.2f clr=%.3f",
-            cbf.limiting_source.c_str(),
-            linear_speed, cbf.linear_speed,
-            yaw_rate, cbf.yaw_rate,
-            cbf.min_clearance_m);
-          last_cbf_log_sec_ = now_sec;
-        }
-        linear_speed = cbf.linear_speed;
-        yaw_rate = cbf.yaw_rate;
-        if (linear_speed <= 1e-6 && std::abs(yaw_rate) <= 1e-6) {
-          publish_stop_cmd = true;
-        }
-      }
-    }
-
-    const bool ctrl_changed =
-      (plan.active_mode_tag != last_ctrl_mode_tag_) ||
-      (plan.preferred_branch != last_ctrl_branch_);
-    if (ctrl_changed || (now_sec - last_ctrl_log_sec_) >= 0.20) {
-      RCLCPP_INFO(
-        this->get_logger(),
-        "[DEC] ctrl mode=%s branch=%d y_ref=%+.3f lane=[%+.2f,%+.2f] "
-        "hdg=%+.2f rev=%d v=%.2f yaw=%+.2f obs=%d/%d s=%.2f "
-        "v_safe_cap=%.2f clear_score=%.2f brake_cmd=%+.3f a_eff=%.2f",
-        plan.active_mode_tag.c_str(),
-        plan.preferred_branch,
-        plan.target_y_m,
-        y_lane_right_m,
-        y_lane_left_m,
-        obs.heading_proxy,
-        curve_assist_.reverse_curve_active ? 1 : 0,
-        linear_speed,
-        yaw_rate,
-        plan.near_obstacle_count,
-        plan.far_obstacle_count,
-        finish_guard_.total_arc_m(),
-        v_safe_cap_mps,
-        clear_path_score,
-        brake_cmd_mps,
-        a_eff_now);
-      last_ctrl_mode_tag_ = plan.active_mode_tag;
-      last_ctrl_branch_ = plan.preferred_branch;
-      last_ctrl_log_sec_ = now_sec;
-    }
-
-    finals_overlay.active_mode_tag = plan.active_mode_tag;
-    finals_overlay.corridor_valid = true;
-    finals_overlay.y_right_safe_m = plan.safe_y_min_m;
-    finals_overlay.y_left_safe_m = plan.safe_y_max_m;
-    finals_overlay.y_ref_m = plan.target_y_m;
-    finals_overlay.speed_cap_mps = eff_speed_cap;
-    finals_overlay.preferred_branch = plan.preferred_branch;
-    finals_overlay.corridor_row_y = static_cast<int>(std::round(v_near));
-
-    const double d_ref = center_ok ? std::max(0.15, d_tmp) : 0.35;
-    double u_l = 0.0, v_l = 0.0, u_r = 0.0, v_r = 0.0, u_ref = 0.0, v_ref = 0.0;
-    if (ground_projector_.ground_to_pixel(d_ref, plan.safe_y_max_m, u_l, v_l)) {
-      finals_overlay.corridor_left_px = static_cast<int>(std::round(u_l));
-    }
-    if (ground_projector_.ground_to_pixel(d_ref, plan.safe_y_min_m, u_r, v_r)) {
-      finals_overlay.corridor_right_px = static_cast<int>(std::round(u_r));
-    }
-    if (ground_projector_.ground_to_pixel(d_ref, plan.target_y_m, u_ref, v_ref)) {
-      finals_overlay.corridor_ref_px = static_cast<int>(std::round(u_ref));
-    }
-  } else {
-    current_state = step_events.base_state;
-    const MotionCommand cmd =
-      motion_controller_.compute_lost_line_command(step_events.since_line_detection, motion_state_);
-    linear_speed = cmd.linear_speed;
-    yaw_rate = cmd.yaw_rate;
-    publish_stop_cmd = cmd.publish_stop;
-    v_safe_cap_mps = linear_speed;
-    motion_controller_.notify_external_speed(linear_speed, now_sec);
-  }
-
-  const bool yellow_stop_now = step_events.yellow_stop_now;
-
-  // Final safety lock: yellow stop holds highest priority while preserving closed-loop / pulse brake
-  if (step_events.yellow_hold_stop) {
-    current_state = TrackState::YELLOW_LINE_DETECTED;
-    yaw_rate = 0.0;
-    if (yellow_brake_active_) {
-      const double brake_elapsed = (now - yellow_brake_start_).seconds();
-      if (finish_guard_.config().enable_closed_loop_brake && sm_state.odom_seen) {
-        linear_speed = finish_guard_.compute_closed_loop_brake_cmd(
-          sm_state.odom_linear_x,
-          brake_elapsed,
-          yellow_brake_speed_,
-          yellow_brake_max_time_s_);
-      } else {
-        linear_speed = brake_pulse_on(brake_elapsed) ? -yellow_brake_speed_ : 0.0;
-      }
-      brake_cmd_mps = linear_speed;
-      publish_stop_cmd = (linear_speed >= -1e-9);
-    } else {
-      linear_speed = 0.0;
-      brake_cmd_mps = 0.0;
-      publish_stop_cmd = true;
-    }
-  }
-
-  MotionController::record_motion(yellow_stop_now, linear_speed, yaw_rate, motion_state_);
-
-  {
-    const auto fsum = corridor_planner_.fork_summary();
-    char fbuf[96];
-    std::snprintf(
-      fbuf, sizeof(fbuf), "L:%d(%d) R:%d(%d) br=%d",
-      fsum.left_digit, fsum.left_votes, fsum.right_digit, fsum.right_votes,
-      finals_overlay.preferred_branch);
-    finals_overlay.fork_vote_status = fbuf;
-
-    char gbuf[96];
-    std::snprintf(
-      gbuf, sizeof(gbuf), "s=%.2fm arm=%d obs=%zu",
-      finish_guard_.total_arc_m(),
-      finish_guard_.is_finish_armed() ? 1 : 0,
-      local_obstacles.size());
-    finals_overlay.finish_guard_status = gbuf;
-  }
-
-  if (result_opt && debug_enabled_) {
-    publish_debug_image(msg, frame_bgr, *result_opt, finals_overlay);
-  }
-
-  publish_cmd_vel(linear_speed, yaw_rate, publish_stop_cmd);
-
-  if (current_state != prev_state) {
-    RCLCPP_INFO(
-      this->get_logger(),
-      "[DEC] state change from=%s to=%s",
-      state_to_string(prev_state).c_str(),
-      state_to_string(current_state).c_str());
-  }
-
-  if (current_state != prev_state ||
-    current_state == TrackState::LOST ||
-    current_state == TrackState::YELLOW_LINE_DETECTED)
-  {
-    publish_state(current_state);
-  }
-
-  track_state_machine_.commit_state(current_state);
 }
 
 std::optional<ProcessingResult> LineFollowerNode::process_image(
@@ -2583,209 +1635,6 @@ std::optional<ProcessingResult> LineFollowerNode::process_image(
   }
 
   return lane_geometry_.evaluate(*segmented_opt, curve_assist_, preferred_branch);
-}
-
-void LineFollowerNode::detect_cv_red_in_lane(
-  const cv::Mat & frame_bgr,
-  const ProcessingResult & result,
-  const std::vector<cv::Rect> & exclude_rects,
-  double now_sec,
-  std::vector<GroundDetection> & out_detections,
-  std::vector<cv::Rect> & out_bboxes_img) const
-{
-  out_detections.clear();
-  out_bboxes_img.clear();
-
-  if (frame_bgr.empty() || result.binary_mask.empty()) {
-    return;
-  }
-
-  const int roi_top = std::clamp(result.roi_top, 0, frame_bgr.rows - 1);
-  const int roi_bottom = std::clamp(result.roi_bottom, roi_top + 1, frame_bgr.rows);
-  const int roi_h = roi_bottom - roi_top;
-  const int roi_w = frame_bgr.cols;
-  if (roi_h <= 4 || roi_w <= 4 ||
-    result.binary_mask.rows != roi_h || result.binary_mask.cols != roi_w)
-  {
-    return;
-  }
-
-  // 1) Row-span fill of white lane interior (+4px border pad)
-  cv::Mat lane_span_mask = cv::Mat::zeros(roi_h, roi_w, CV_8UC1);
-  for (int r = 0; r < roi_h; ++r) {
-    const uint8_t * row_ptr = result.binary_mask.ptr<uint8_t>(r);
-    int x_left = -1;
-    int x_right = -1;
-    for (int c = 0; c < roi_w; ++c) {
-      if (row_ptr[c] > 0) {
-        x_left = c;
-        break;
-      }
-    }
-    if (x_left < 0) {
-      continue;
-    }
-    for (int c = roi_w - 1; c >= x_left; --c) {
-      if (row_ptr[c] > 0) {
-        x_right = c;
-        break;
-      }
-    }
-    if (x_right - x_left >= 16) {
-      const int p0 = std::max(0, x_left - 4);
-      const int p1 = std::min(roi_w - 1, x_right + 4);
-      uint8_t * dst_ptr = lane_span_mask.ptr<uint8_t>(r);
-      std::fill(dst_ptr + p0, dst_ptr + p1 + 1, static_cast<uint8_t>(255));
-    }
-  }
-
-  // 2) HSV red threshold inside ROI gated by lane_span_mask
-  const cv::Mat roi_bgr = frame_bgr(cv::Rect(0, roi_top, roi_w, roi_h));
-  cv::Mat hsv;
-  cv::cvtColor(roi_bgr, hsv, cv::COLOR_BGR2HSV);
-  cv::Mat mask1, mask2, red_mask;
-  cv::inRange(hsv, cv::Scalar(red_h_low_1_, red_s_min_, red_v_min_),
-    cv::Scalar(red_h_high_1_, 255, 255), mask1);
-  cv::inRange(hsv, cv::Scalar(red_h_low_2_, red_s_min_, red_v_min_),
-    cv::Scalar(red_h_high_2_, 255, 255), mask2);
-  cv::bitwise_or(mask1, mask2, red_mask);
-  cv::bitwise_and(red_mask, lane_span_mask, red_mask);
-
-  // 3) Mask out YOLO digit/yellow boxes
-  for (const auto & ex : exclude_rects) {
-    const int x1 = std::clamp(ex.x - 4, 0, roi_w);
-    const int x2 = std::clamp(ex.x + ex.width + 4, 0, roi_w);
-    const int y1 = std::clamp(ex.y - roi_top - 4, 0, roi_h);
-    const int y2 = std::clamp(ex.y + ex.height - roi_top + 4, 0, roi_h);
-    if (x2 > x1 && y2 > y1) {
-      red_mask(cv::Rect(x1, y1, x2 - x1, y2 - y1)).setTo(0);
-    }
-  }
-
-  // 4) Open + Close morphology
-  const cv::Mat k_open = cv::getStructuringElement(cv::MORPH_RECT, cv::Size(3, 3));
-  const cv::Mat k_close = cv::getStructuringElement(cv::MORPH_RECT, cv::Size(11, 9));
-  cv::Mat raw_red_clean;
-  cv::morphologyEx(red_mask, raw_red_clean, cv::MORPH_OPEN, k_open);
-  cv::Mat grouped_red;
-  cv::morphologyEx(raw_red_clean, grouped_red, cv::MORPH_CLOSE, k_close);
-
-  std::vector<std::vector<cv::Point>> contours;
-  cv::findContours(grouped_red, contours, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_SIMPLE);
-
-  const double roi_area = static_cast<double>(roi_w) * static_cast<double>(roi_h);
-  const double min_area_px = std::max(70.0, red_cone_area_ratio_threshold_ * roi_area);
-
-  // Merge fragmented contours from the same hollow red no-entry rectangle before projection
-  std::vector<cv::Rect> merged_rois;
-  for (const auto & cnt : contours) {
-    const double area = cv::contourArea(cnt);
-    if (area < min_area_px) {
-      continue;
-    }
-    const cv::Rect r_roi = cv::boundingRect(cnt);
-    if (r_roi.width < 6 || r_roi.height < 6) {
-      continue;
-    }
-    // Skip tiny clipped slivers grazing the left/right image border (already tracked in memory)
-    const bool touches_lr_border = (r_roi.x <= 1) || (r_roi.x + r_roi.width >= roi_w - 2);
-    if (touches_lr_border && r_roi.width < 16 && r_roi.height < 16) {
-      continue;
-    }
-    merged_rois.push_back(r_roi);
-  }
-
-  bool did_merge = true;
-  const int max_merged_w = static_cast<int>(0.55 * static_cast<double>(roi_w));
-  while (did_merge && merged_rois.size() >= 2) {
-    did_merge = false;
-    for (size_t i = 0; i < merged_rois.size() && !did_merge; ++i) {
-      for (size_t j = i + 1; j < merged_rois.size(); ++j) {
-        const cv::Rect & a = merged_rois[i];
-        const cv::Rect & b = merged_rois[j];
-        const int dx = std::max(0, std::max(a.x - (b.x + b.width), b.x - (a.x + a.width)));
-        const int dy = std::max(0, std::max(a.y - (b.y + b.height), b.y - (a.y + a.height)));
-        if (dx <= 24 && dy <= 16) {
-          const cv::Rect u = a | b;
-          if (u.width <= max_merged_w) {
-            merged_rois[i] = u;
-            merged_rois.erase(merged_rois.begin() + static_cast<std::ptrdiff_t>(j));
-            did_merge = true;
-            break;
-          }
-        }
-      }
-    }
-  }
-
-  for (const auto & r_roi : merged_rois) {
-    // Reject off-track red objects (e.g. cones on outer blue mat) whose base center lies outside lane span
-    const int u_base_roi = std::clamp(r_roi.x + r_roi.width / 2, 0, roi_w - 1);
-    const int v_base_roi = std::clamp(r_roi.y + r_roi.height - 1, 0, roi_h - 1);
-    if (lane_span_mask.at<uint8_t>(v_base_roi, u_base_roi) == 0) {
-      continue;
-    }
-
-    const cv::Rect r_img(r_roi.x, r_roi.y + roi_top, r_roi.width, r_roi.height);
-    const double u_bot = static_cast<double>(r_img.x) + 0.5 * static_cast<double>(r_img.width);
-    const double max_v_px = static_cast<double>(std::max(0, frame_bgr.rows - 1));
-    const double v_raw = std::clamp(
-      static_cast<double>(r_img.y + r_img.height), 0.0, max_v_px);
-    double d_m = 0.0;
-    double y_m = 0.0;
-    if (!ground_projector_.pixel_to_ground(u_bot, v_raw, d_m, y_m)) {
-      continue;
-    }
-
-    double dl = 0.0, yl = 0.0, dr = 0.0, yr = 0.0;
-    double est_width_m = 0.135;
-    if (ground_projector_.pixel_to_ground(static_cast<double>(r_img.x), v_raw, dl, yl) &&
-      ground_projector_.pixel_to_ground(
-        static_cast<double>(r_img.x + r_img.width), v_raw, dr, yr))
-    {
-      est_width_m = std::clamp(std::abs(yl - yr), 0.10, 0.26);
-    }
-
-    const int raw_red_px = cv::countNonZero(raw_red_clean(r_roi));
-    const double fill_ratio =
-      static_cast<double>(raw_red_px) / std::max(1.0, static_cast<double>(r_roi.area()));
-    const bool looks_no_entry = (fill_ratio < 0.42 && r_roi.width >= 18) || (est_width_m > 0.155);
-
-    const double crc_pad_y = looks_no_entry ? crc_no_entry_pad_y_px_ : crc_cone_pad_y_px_;
-    const double v_bot = std::clamp(
-      static_cast<double>(r_img.y + r_img.height) + crc_pad_y, 0.0, max_v_px);
-    if (std::abs(v_bot - v_raw) > 1e-6) {
-      if (!ground_projector_.pixel_to_ground(u_bot, v_bot, d_m, y_m)) {
-        continue;
-      }
-      if (ground_projector_.pixel_to_ground(static_cast<double>(r_img.x), v_bot, dl, yl) &&
-        ground_projector_.pixel_to_ground(
-          static_cast<double>(r_img.x + r_img.width), v_bot, dr, yr))
-      {
-        est_width_m = std::clamp(std::abs(yl - yr), 0.10, 0.26);
-      }
-    }
-    if (d_m < 0.02 || d_m > 1.45 || std::abs(y_m) > 0.35) {
-      continue;
-    }
-
-    GroundDetection gd{};
-    gd.type = looks_no_entry ? SemanticObjectType::RED_NO_ENTRY : SemanticObjectType::RED_CONE;
-    gd.confidence = 0.60;
-    gd.d_bumper_m = d_m;
-    gd.y_lat_m = y_m;
-    gd.stamp_sec = now_sec;
-    if (looks_no_entry) {
-      gd.half_wid_m = std::clamp(0.5 * est_width_m, 0.065, 0.13);
-      gd.half_len_m = (gd.half_wid_m > 0.095) ? 0.065 : 0.12;
-    } else {
-      gd.half_wid_m = std::clamp(0.5 * est_width_m, 0.0675, 0.10);
-      gd.half_len_m = 0.0675;
-    }
-
-    out_detections.push_back(gd);
-    out_bboxes_img.push_back(r_img);
-  }
 }
 
 std::string LineFollowerNode::state_to_string(TrackState state) const

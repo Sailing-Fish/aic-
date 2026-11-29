@@ -23,9 +23,6 @@ SRC_DIR = LINE_FOLLOWER_DIR / "src"
 
 PURE_MODULE_NAMES = [
     "ground_projector.cpp",
-    "obstacle_memory.cpp",
-    "ackermann_cbf_shield.cpp",
-    "corridor_planner.cpp",
     "finish_guard.cpp",
     "track_state_machine.cpp",
     "motion_controller.cpp",

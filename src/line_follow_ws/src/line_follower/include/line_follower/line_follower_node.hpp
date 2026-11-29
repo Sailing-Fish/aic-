@@ -18,10 +18,8 @@
 #include <std_msgs/msg/float32.hpp>
 #include <std_msgs/msg/string.hpp>
 
-#include "line_follower/ackermann_cbf_shield.hpp"
 #include "line_follower/bev_dwa_planner.hpp"
 #include "line_follower/bev_mapper.hpp"
-#include "line_follower/corridor_planner.hpp"
 #include "line_follower/debug_renderer.hpp"
 #include "line_follower/finals_types.hpp"
 #include "line_follower/finish_guard.hpp"
@@ -30,7 +28,6 @@
 #include "line_follower/lane_geometry.hpp"
 #include "line_follower/line_follower_types.hpp"
 #include "line_follower/motion_controller.hpp"
-#include "line_follower/obstacle_memory.hpp"
 #include "line_follower/track_state_machine.hpp"
 
 namespace line_follower
@@ -77,15 +74,6 @@ private:
   void publish_segment_info(bool force);
   bool brake_pulse_on(double elapsed_s) const;
 
-  // White-lane-gated CV red obstacle fallback for finals OR-fusion
-  void detect_cv_red_in_lane(
-    const cv::Mat & frame_bgr,
-    const ProcessingResult & result,
-    const std::vector<cv::Rect> & exclude_rects,
-    double now_sec,
-    std::vector<GroundDetection> & out_detections,
-    std::vector<cv::Rect> & out_bboxes_img) const;
-
   std::string state_to_string(TrackState state) const;
 
   void publish_cmd_vel(
@@ -121,18 +109,12 @@ private:
   // ============================================================
   // Finals Mode Switches
   // ============================================================
-  std::string planner_mode_{"bev_dwa"};            // "bev_dwa" (first-principles) | "legacy"
   std::string track_mode_{"fork"};                 // "fork" | "roundabout"
   std::string lane_seg_mode_{"relative_border"};   // "relative_border" | "hybrid" | "legacy_hsv"
   std::string yellow_detect_mode_{"geometric_cv"}; // "geometric_cv" | "yolo_cv_hybrid"
   bool enable_semantic_hole_fill_{true};
-  bool enable_obstacle_memory_{true};
   bool enable_cv_red_fallback_{true};
   bool allow_dual_digit_cover_{false};
-  bool enable_cbf_shield_{false};
-  bool enable_risk_aware_decision_{true};
-  double crc_no_entry_pad_y_px_{0.0};
-  double crc_cone_pad_y_px_{0.0};
   double crc_yellow_pad_y_px_{0.0};
   double detection_timeout_sec_{0.35};
 
@@ -143,7 +125,6 @@ private:
   double max_speed_{0.85};
   double min_speed_{0.0};
   double max_yaw_rate_{1.6};
-  double speed_gain_damping_{0.45};
 
   double roi_top_ratio_{0.68};
   double roi_bottom_ratio_{0.18};
@@ -236,9 +217,6 @@ private:
   DebugRenderer debug_renderer_;
 
   GroundProjector ground_projector_;
-  ObstacleMemory obstacle_memory_;
-  AckermannCbfShield cbf_shield_;
-  CorridorPlanner corridor_planner_;
   FinishGuard finish_guard_;
   BevDwaPlanner bev_dwa_planner_;
   BevMapper bev_mapper_;
@@ -263,19 +241,11 @@ private:
   uint64_t latest_det_seq_{0};
   uint64_t consumed_det_seq_{0};
 
-  // Red obstacle source attribution log state (YOLO vs CV vs BOTH)
-  RedDetectionSource last_red_src_state_{RedDetectionSource::NONE};
-  double last_red_src_log_sec_{-1e9};
-  int red_src_yolo_only_frames_{0};
-  int red_src_both_frames_{0};
-  int red_src_cv_only_frames_{0};
-
   // Throttled [DEC] ctrl decision trace state
   std::string last_ctrl_mode_tag_{};
   int last_ctrl_branch_{0};
   double last_ctrl_log_sec_{-1e9};
   double last_bev_summary_sec_{-1e9};  // 1s 低频 BEV 白盒聚合（面板专用，避免 5Hz 全字段刷屏）
-  double last_cbf_log_sec_{-1e9};
 
   // Tier 1 yellow-stop measured braking state for 1-param friction adaptation
   bool yellow_brake_measure_pending_{false};

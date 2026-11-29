@@ -119,16 +119,20 @@ struct BevDwaConfig
   double corner_approach_speed_mps{0.26};
   double creep_speed_mps{0.14};
 
-  // BEV short-horizon EKF memory (protects rear inner wheel, erased instantly by white)
-  double bev_memory_ttl_sec{0.45};
+  // BEV blind-zone rolling local map (covers side + rear wheels, erased instantly by live road)
+  double bev_memory_ttl_sec{1.50};
+  double centerline_bias{0.60};
 
-  // Corridor rollout geometry & legacy compatibility fields
+  // Corridor rollout geometry & physical-footprint hard margins (zero artificial bloat)
   int num_arc_samples{29};
   double rollout_horizon_m{0.85};
   double rollout_step_m{0.025};
-  double wall_hard_margin_m{0.008};
-  double cone_hard_margin_m{0.010};
-  double no_entry_hard_margin_m{0.015};
+  double wall_hard_margin_m{0.003};
+  double cone_hard_margin_m{0.004};
+  double no_entry_hard_margin_m{0.008};
+  double rear_wall_hard_margin_m{-0.006};
+  double rear_cone_hard_margin_m{0.000};
+  double rear_no_entry_hard_margin_m{0.004};
   double wall_soft_margin_m{0.055};
   double cone_soft_margin_m{0.050};
   double no_entry_soft_margin_m{0.065};
@@ -350,12 +354,14 @@ public:
   static double wrap_angle_rad(double a);
 
 private:
+  std::array<uint8_t, kBevCells> clean_live_grid(
+    const std::array<uint8_t, kBevCells> & live_grid) const;
+
   void warp_and_fuse_bev(
-    const std::array<uint8_t, kBevCells> & live_grid,
+    const std::array<uint8_t, kBevCells> & clean_live,
     const VehiclePose2D & pose,
     double dt);
 
-  void filter_connected_free_space();
   void compute_distance_fields();
   void measure_bev_lane_geometry(
     double & out_width_m,

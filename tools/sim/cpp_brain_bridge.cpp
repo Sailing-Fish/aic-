@@ -9,15 +9,12 @@
 #include <string>
 #include <vector>
 
-#include "line_follower/ackermann_cbf_shield.hpp"
 #include "line_follower/bev_dwa_planner.hpp"
-#include "line_follower/corridor_planner.hpp"
 #include "line_follower/finals_types.hpp"
 #include "line_follower/finish_guard.hpp"
 #include "line_follower/ground_projector.hpp"
 #include "line_follower/line_follower_types.hpp"
 #include "line_follower/motion_controller.hpp"
-#include "line_follower/obstacle_memory.hpp"
 #include "line_follower/track_state_machine.hpp"
 
 #if defined(_WIN32)
@@ -367,7 +364,7 @@ struct BrainInstance
   double brake_min_cmd_mps{0.0};
   double brake_zero_cutoff_mps{0.025};
 
-  // First-principles BEV Safe Corridor + Curve-Arc Pure Pursuit params
+  // First-principles BEV + Topology Compass + 2-Stage Ackermann State Lattice params
   std::string bev_planner_mode{"bev_dwa"};
   double bev_wheelbase_m{0.1395};
   double bev_kappa_max_left{2.38};
@@ -375,8 +372,9 @@ struct BrainInstance
   double bev_control_latency_s{0.15};
   double bev_imu_yaw_kp{0.35};
   double bev_steer_launch_v_floor{0.16};
-  double bev_max_lat_accel_mps2{0.42};
-  double bev_memory_ttl_sec{0.45};
+  double bev_max_lat_accel_mps2{0.26};
+  double bev_memory_ttl_sec{1.50};
+  double bev_centerline_bias{0.60};
   double bev_rollout_horizon_m{0.85};
   double bev_lookahead_min_m{0.28};
   double bev_lookahead_time_s{0.65};
@@ -384,14 +382,11 @@ struct BrainInstance
   double bev_stanley_k_y{1.20};
   bool enable_anti_stall_escape{true};
 
-  // The 8 pure C++17 modules
+  // Pure C++17 modules
   line_follower::GroundProjector ground_projector{};
-  line_follower::ObstacleMemory obstacle_memory{};
-  line_follower::CorridorPlanner corridor_planner{};
   line_follower::FinishGuard finish_guard{};
   line_follower::TrackStateMachine track_state_machine{};
   line_follower::MotionController motion_controller{};
-  line_follower::AckermannCbfShield cbf_shield{};
   line_follower::BevDwaPlanner bev_dwa_planner{};
 
   // Runtime states matching LineFollowerNode
@@ -505,64 +500,7 @@ struct BrainInstance
     motion_cfg.active_decel_kp = active_decel_kp;
     motion_controller.set_config(motion_cfg);
 
-    // 4. ObstacleMemory
-    ObstacleMemoryConfig mem_cfg{};
-    mem_cfg.merge_radius_m = obstacle_merge_radius_m;
-    mem_cfg.memory_ttl_sec = obstacle_memory_ttl_sec;
-    mem_cfg.car_length_m = car_length_m;
-    mem_cfg.rear_axle_to_bumper_m = rear_axle_to_bumper_m;
-    mem_cfg.rear_keep_margin_m = obstacle_rear_keep_margin_m;
-    obstacle_memory.set_config(mem_cfg);
-
-    // 5. CorridorPlanner
-    CorridorPlannerConfig cor_cfg{};
-    cor_cfg.car_width_m = car_width_m;
-    cor_cfg.car_length_m = mem_cfg.car_length_m;
-    cor_cfg.default_lane_width_m = default_lane_width_m;
-    cor_cfg.border_margin_m = border_margin_m;
-    cor_cfg.cone_margin_m = cone_margin_m;
-    cor_cfg.no_entry_margin_m = no_entry_margin_m;
-    cor_cfg.obstacle_lookahead_m = obstacle_lookahead_m;
-    cor_cfg.obstacle_steer_horizon_m = obstacle_steer_horizon_m;
-    cor_cfg.obstacle_curve_min_horizon_m = obstacle_curve_min_horizon_m;
-    cor_cfg.obstacle_stagger_gap_m = obstacle_stagger_gap_m;
-    cor_cfg.obstacle_rear_keep_m = obstacle_rear_keep_m;
-    cor_cfg.cruise_speed_mps = target_speed;
-    cor_cfg.obstacle_speed_mps = obstacle_speed_mps;
-    cor_cfg.no_entry_speed_mps = no_entry_speed_mps;
-    cor_cfg.blocked_creep_speed_mps = blocked_creep_speed_mps;
-    cor_cfg.track_mode = track_mode;
-    cor_cfg.fork_outer_branch = fork_outer_branch;
-    cor_cfg.fork_outer_time_penalty_s = fork_outer_time_penalty_s;
-    cor_cfg.fork_min_votes = fork_min_votes;
-    cor_cfg.fork_commit_dist_m = fork_commit_dist_m;
-    cor_cfg.digit_min_conf = digit_min_conf;
-    cor_cfg.digit_min_frames = digit_min_frames;
-    cor_cfg.digit_lookahead_max_m = digit_lookahead_max_m;
-    cor_cfg.max_digit_lateral_shift_m = max_digit_lateral_shift_m;
-    cor_cfg.digit_approach_speed_mps = digit_approach_speed_mps;
-    cor_cfg.allow_dual_digit_cover = allow_dual_digit_cover;
-    cor_cfg.enable_risk_aware_decision = enable_risk_aware_decision;
-    corridor_planner.set_config(cor_cfg);
-
-    // 6. AckermannCbfShield
-    AckermannCbfConfig cbf_cfg{};
-    cbf_cfg.car_length_m = mem_cfg.car_length_m;
-    cbf_cfg.car_width_m = cor_cfg.car_width_m;
-    cbf_cfg.rear_axle_to_bumper_m = mem_cfg.rear_axle_to_bumper_m;
-    cbf_cfg.wheelbase_m = cbf_wheelbase_m;
-    cbf_cfg.max_steer_rad = cbf_max_steer_deg * (kPi / 180.0);
-    cbf_cfg.max_yaw_rate = max_yaw_rate;
-    cbf_cfg.default_lane_width_m = cor_cfg.default_lane_width_m;
-    cbf_cfg.border_margin_m = cor_cfg.border_margin_m;
-    cbf_cfg.cone_margin_m = cor_cfg.cone_margin_m;
-    cbf_cfg.no_entry_margin_m = cor_cfg.no_entry_margin_m;
-    cbf_cfg.horizon_steps = cbf_horizon_steps;
-    cbf_cfg.step_dt_sec = cbf_step_dt_sec;
-    cbf_cfg.cbf_gamma = cbf_gamma;
-    cbf_shield.set_config(cbf_cfg);
-
-    // 7. FinishGuard
+    // 4. FinishGuard
     FinishGuardConfig fg_cfg{};
     fg_cfg.odom_scale_factor = odom_scale_factor;
     fg_cfg.finish_min_dist_m = finish_min_dist_m;
@@ -585,7 +523,7 @@ struct BrainInstance
     fg_cfg.brake_zero_cutoff_mps = brake_zero_cutoff_mps;
     finish_guard.set_config(fg_cfg);
 
-    // 8. BevDwaPlanner
+    // 5. BevDwaPlanner
     line_follower::BevDwaConfig bev_cfg{};
     bev_cfg.track_mode = track_mode;
     bev_cfg.wheelbase_m = bev_wheelbase_m;
@@ -616,6 +554,7 @@ struct BrainInstance
     bev_cfg.obstacle_speed_mps = obstacle_speed_mps;
     bev_cfg.no_entry_speed_mps = no_entry_speed_mps;
     bev_cfg.bev_memory_ttl_sec = bev_memory_ttl_sec;
+    bev_cfg.centerline_bias = bev_centerline_bias;
     bev_cfg.rollout_horizon_m = bev_rollout_horizon_m;
     bev_cfg.fork_outer_branch = fork_outer_branch;
     bev_cfg.fork_outer_time_penalty_s = fork_outer_time_penalty_s;
@@ -644,9 +583,8 @@ struct BrainInstance
     curve_assist = line_follower::CurveAssistState{};
     motion_state = line_follower::MotionState{};
     motion_controller.reset();
-    obstacle_memory.reset();
-    corridor_planner.reset();
     finish_guard.reset();
+    bev_dwa_planner.reset(now_sec);
 
     odom_pose = line_follower::VehiclePose2D{};
     odom_pose_seen = false;
@@ -830,10 +768,11 @@ struct BrainInstance
       }
     }
 
-    const int active_branch = corridor_planner.committed_branch(finish_guard.total_arc_m());
     const bool line_detected = (in.lane_valid != 0);
 
-    // 3. Project CV red boxes & run exact OR-fusion (matching lines 1208-1220 & 1940-1998)
+    // 3. Project CV red boxes & count active obstacles
+    int obs_count = 0;
+    bool has_no_entry_ahead = false;
     {
       std::vector<GroundDetection> cv_red_dets;
       if (enable_cv_red_fallback && line_detected &&
@@ -851,88 +790,30 @@ struct BrainInstance
           if (!ground_projector.pixel_to_ground(u_bot, v_raw, d_m, y_m)) {
             continue;
           }
-
-          double dl = 0.0, yl = 0.0, dr = 0.0, yr = 0.0;
-          double est_width_m = 0.135;
-          if (ground_projector.pixel_to_ground(r_img.x, v_raw, dl, yl) &&
-            ground_projector.pixel_to_ground(r_img.x + r_img.w, v_raw, dr, yr))
-          {
-            est_width_m = std::clamp(std::abs(yl - yr), 0.10, 0.26);
-          }
-
-          bool looks_no_entry = false;
-          if (r_img.fill_ratio >= 0.0) {
-            looks_no_entry = (r_img.fill_ratio < 0.42 && r_img.w >= 18.0) || (est_width_m > 0.155);
-          } else {
-            looks_no_entry = (r_img.is_no_entry != 0) || (est_width_m > 0.155);
-          }
-
-          const double crc_pad_y = looks_no_entry ? crc_no_entry_pad_y_px : crc_cone_pad_y_px;
-          const double v_bot = std::clamp(r_img.y + r_img.h + crc_pad_y, 0.0, max_v_px);
-          if (std::abs(v_bot - v_raw) > 1e-6) {
-            if (!ground_projector.pixel_to_ground(u_bot, v_bot, d_m, y_m)) {
-              continue;
-            }
-            if (ground_projector.pixel_to_ground(r_img.x, v_bot, dl, yl) &&
-              ground_projector.pixel_to_ground(r_img.x + r_img.w, v_bot, dr, yr))
-            {
-              est_width_m = std::clamp(std::abs(yl - yr), 0.10, 0.26);
-            }
-          }
-
           if (d_m < 0.02 || d_m > 1.45 || std::abs(y_m) > 0.35) {
             continue;
           }
-
           GroundDetection gd{};
-          gd.type = looks_no_entry ?
+          gd.type = (r_img.is_no_entry != 0) ?
             SemanticObjectType::RED_NO_ENTRY : SemanticObjectType::RED_CONE;
           gd.confidence = (r_img.confidence > 0.0) ? r_img.confidence : 0.60;
           gd.d_bumper_m = d_m;
           gd.y_lat_m = y_m;
           gd.stamp_sec = now_sec;
-          if (looks_no_entry) {
-            gd.half_wid_m = std::clamp(0.5 * est_width_m, 0.065, 0.13);
-            gd.half_len_m = (gd.half_wid_m > 0.095) ? 0.065 : 0.12;
-          } else {
-            gd.half_wid_m = std::clamp(0.5 * est_width_m, 0.0675, 0.10);
-            gd.half_len_m = 0.0675;
-          }
           cv_red_dets.push_back(gd);
         }
       }
-
       const RedFusionSummary red_fusion = fuse_red_obstacles_or(yolo_red_dets, cv_red_dets, 0.24);
       for (const auto & gd : red_fusion.fused_red_detections) {
+        obs_count++;
+        if (gd.type == SemanticObjectType::RED_NO_ENTRY) {
+          has_no_entry_ahead = true;
+        }
         ground_detections.push_back(gd);
       }
     }
 
-    // 4. ObstacleMemory update (matching lines 1314-1335)
-    std::vector<LocalObstacle> local_obstacles;
-    if (enable_obstacle_memory) {
-      obstacle_memory.update(ground_detections, odom_pose, now_sec);
-      local_obstacles = obstacle_memory.get_local_obstacles(odom_pose, now_sec);
-    } else {
-      for (const auto & gd : ground_detections) {
-        if (gd.type == SemanticObjectType::RED_CONE ||
-          gd.type == SemanticObjectType::RED_NO_ENTRY)
-        {
-          LocalObstacle loc{};
-          loc.type = gd.type;
-          loc.d_bumper_m = gd.d_bumper_m;
-          loc.d_min_m = gd.d_bumper_m - gd.half_len_m;
-          loc.d_max_m = gd.d_bumper_m + gd.half_len_m;
-          loc.y_lat_m = gd.y_lat_m;
-          loc.y_min_m = gd.y_lat_m - gd.half_wid_m;
-          loc.y_max_m = gd.y_lat_m + gd.half_wid_m;
-          loc.confidence = gd.confidence;
-          local_obstacles.push_back(loc);
-        }
-      }
-    }
-
-    // 5. Two-stage zero-touch yellow line stop & FinishGuard gating (matching lines 1340-1390)
+    // 5. Two-stage zero-touch yellow line stop & FinishGuard gating
     const bool raw_yellow_detected = (in.yellow_detected != 0);
     const bool dead_end = (in.yellow_dead_end != 0);
 
@@ -970,14 +851,15 @@ struct BrainInstance
       (finish_guard.is_yellow_rearmed() && yellow_advice.trigger_stop);
     const bool external_is_finish = yellow_advice.is_finish_line;
 
-    // 6. TrackStateMachine step & yellow brake / friction adaptation (matching lines 1391-1504)
+    // 6. TrackStateMachine step & yellow brake / friction adaptation
     const TrackStepEvents step_events =
       track_state_machine.step(sm_yellow_trigger, line_detected, now_sec, external_is_finish);
     const auto & sm_state = track_state_machine.state();
 
     if (step_events.yellow_stop_begin) {
       finish_guard.mark_yellow_stop_triggered();
-      corridor_planner.reset_fork_votes();
+      bev_dwa_planner.notify_yellow_stop_triggered(now_sec);
+      bev_dwa_planner.clear_fork_votes();
 
       yellow_brake_entry_speed_mps = sm_state.odom_seen ?
         sm_state.odom_speed : std::abs(motion_state.last_linear);
@@ -1004,35 +886,29 @@ struct BrainInstance
 
     if (step_events.yellow_stop_end) {
       yellow_brake_active = false;
-      const int chosen = corridor_planner.finalize_fork_decision(finish_guard.total_arc_m());
+      const int chosen = bev_dwa_planner.finalize_fork_decision();
       if (chosen != 0) {
         finish_guard.mark_fork_passed();
       }
     }
 
     if (step_events.yellow_hold_stop && !sm_state.permanent_stop) {
-      corridor_planner.update_fork_static_votes(ground_detections, now_sec);
+      bev_dwa_planner.update_fork_votes(ground_detections, true);
     }
 
-    // 7. Control hierarchy: Yellow Stop > Finals Corridor > Lost-Line Safety
+    // 7. Control hierarchy: Yellow Stop > MotionController > Lost-Line Safety
     double linear_speed = 0.0;
     double yaw_rate = 0.0;
     TrackState current_state = TrackState::LOST;
     bool publish_stop_cmd = false;
 
-    double y_lane_left_m = 0.5 * corridor_planner.config().default_lane_width_m;
+    double y_lane_left_m = 0.5 * default_lane_width_m;
     double y_lane_right_m = -y_lane_left_m;
-    CorridorPlan plan{};
-    plan.safe_y_max_m = y_lane_left_m;
-    plan.safe_y_min_m = y_lane_right_m;
-    plan.target_y_m = 0.0;
-    plan.speed_cap_mps = target_speed;
-    plan.preferred_branch = corridor_planner.committed_branch(finish_guard.total_arc_m());
-    plan.active_mode_tag = "lost";
-
-    bool cbf_intervened = false;
-    double cbf_min_clearance_m = 0.0;
-    std::string cbf_limiting_source = "none";
+    double safe_y_max_m = y_lane_left_m;
+    double safe_y_min_m = y_lane_right_m;
+    double target_y_m = 0.0;
+    double speed_cap_mps = target_speed;
+    std::string active_mode_tag = "lost";
 
     const double a_eff_now = finish_guard.effective_brake_decel_mps2(now_sec);
     double v_safe_cap_mps = 0.0;
@@ -1044,8 +920,8 @@ struct BrainInstance
       linear_speed = 0.0;
       yaw_rate = 0.0;
       publish_stop_cmd = true;
-      plan.active_mode_tag = sm_state.permanent_stop ? "finish_stop" : "yellow_stop";
-      plan.speed_cap_mps = 0.0;
+      active_mode_tag = sm_state.permanent_stop ? "finish_stop" : "yellow_stop";
+      speed_cap_mps = 0.0;
 
       if (yellow_brake_active) {
         const double brake_elapsed = now_sec - yellow_brake_start_sec;
@@ -1063,7 +939,6 @@ struct BrainInstance
             yellow_brake_active = false;
           }
         } else {
-          // Signed velocity zero-reverse guard (matching line_follower_node.cpp)
           const bool reverse_guard =
             sm_state.odom_seen && sm_state.odom_linear_x <= 0.01;
           const bool slow_enough =
@@ -1092,7 +967,6 @@ struct BrainInstance
       const double near_err = near_valid ? in.near_error : 0.0;
       const double far_err = far_valid ? in.far_error : 0.0;
 
-      // Update CurveAssistState (matching lane_geometry.cpp lines 332-384)
       curve_assist.near_valid = near_valid;
       curve_assist.far_valid = far_valid;
       curve_assist.near_error = near_err;
@@ -1104,376 +978,43 @@ struct BrainInstance
       if (far_valid) {
         curve_assist.curve_level = std::max(curve_assist.curve_level, std::abs(far_err));
       }
-
-      if (in.use_external_reverse_curve != 0) {
-        curve_assist.reverse_curve_active = (in.reverse_curve_active != 0);
-      } else {
-        bool reverse_curve_candidate = false;
-        if (enable_continuous_curve_assist && near_valid && far_valid) {
-          const bool opposite_direction = (near_err * far_err) < 0.0;
-          const bool both_significant =
-            std::abs(near_err) >= reverse_curve_min_error &&
-            std::abs(far_err) >= reverse_curve_min_error;
-          const bool large_difference =
-            std::abs(far_err - near_err) >= reverse_curve_threshold;
-          reverse_curve_candidate = opposite_direction && both_significant && large_difference;
-        }
-
-        if (!enable_continuous_curve_assist) {
-          curve_assist.reverse_curve_active = false;
-          curve_assist.reverse_confirm_count = 0;
-          curve_assist.reverse_clear_count = 0;
-        } else if (reverse_curve_candidate) {
-          curve_assist.reverse_clear_count = 0;
-          curve_assist.reverse_confirm_count++;
-          if (!curve_assist.reverse_curve_active &&
-            curve_assist.reverse_confirm_count >= reverse_curve_confirm_frames)
-          {
-            curve_assist.reverse_curve_active = true;
-            curve_assist.reverse_confirm_count = reverse_curve_confirm_frames;
-          }
-        } else {
-          curve_assist.reverse_confirm_count = 0;
-          if (curve_assist.reverse_curve_active) {
-            curve_assist.reverse_clear_count++;
-            if (curve_assist.reverse_clear_count >= reverse_curve_clear_frames) {
-              curve_assist.reverse_curve_active = false;
-              curve_assist.reverse_clear_count = 0;
-            }
-          } else {
-            curve_assist.reverse_clear_count = 0;
-          }
-        }
-      }
-
       double lane_width_ratio = in.lane_width_ratio;
       if (lane_width_ratio < 0.0) {
-        if (near_valid && far_valid) {
-          lane_width_ratio = 0.5 * (in.near_width_ratio + in.far_width_ratio);
-        } else if (near_valid) {
-          lane_width_ratio = in.near_width_ratio;
-        } else if (far_valid) {
-          lane_width_ratio = in.far_width_ratio;
-        } else {
-          lane_width_ratio = 0.0;
-        }
+        lane_width_ratio = (near_valid && far_valid) ?
+          0.5 * (in.near_width_ratio + in.far_width_ratio) : 0.5;
       }
-      curve_assist.last_lane_width_ratio = lane_width_ratio;
-      curve_assist.last_confidence = in.confidence;
-      curve_assist.last_heading_proxy = in.heading_error;
-
-      double curvature_proxy = in.curvature_proxy;
-      if (curvature_proxy < 0.0) {
-        double base_curve = (near_valid && far_valid) ?
-          std::abs(far_err - near_err) : std::abs(in.heading_error);
-        if (enable_width_adaptive_fusion) {
-          const double max_w = std::max(in.near_width_ratio, in.far_width_ratio);
-          if (max_w > wide_road_ratio_threshold) {
-            const double w_excess =
-              (max_w - wide_road_ratio_threshold) /
-              std::max(1e-3, 1.0 - wide_road_ratio_threshold);
-            base_curve = std::max(base_curve, 0.35 * clamp_value(w_excess, 0.0, 1.0));
-          }
-        }
-        curvature_proxy = clamp_value(base_curve, 0.0, 1.0);
-      }
-      curve_assist.last_curvature_proxy = curvature_proxy;
-
-      const bool has_fork_split = (in.fork_detected != 0);
-      if (has_fork_split) {
-        finish_guard.mark_fork_passed();
+      double curvature_proxy = (in.curvature_proxy >= 0.0) ? in.curvature_proxy : std::abs(in.heading_error);
+      active_mode_tag = "cruise";
+      speed_cap_mps = motion_controller.config().enable_clear_path_speed ?
+        std::max(target_speed, motion_controller.config().clear_straight_speed) : target_speed;
+      if (finish_guard.is_yellow_rearmed() && yellow_advice.pre_brake && !yellow_advice.trigger_stop) {
+        speed_cap_mps = std::min(speed_cap_mps, yellow_advice.speed_cap_mps);
       }
 
-      // Compute centroid_x in pixels
-      double lateral_err = in.lateral_error;
-      if (in.has_lateral_error == 0) {
-        if (near_valid && far_valid) {
-          if (enable_continuous_curve_assist && curve_assist.reverse_curve_active) {
-            lateral_err = near_err;
-          } else {
-            double wn = std::max(0.0, near_band_weight);
-            double wf = std::max(0.0, far_band_weight);
-            const double wsum = wn + wf;
-            if (wsum <= 1e-9) {
-              wn = 0.60;
-              wf = 0.40;
-            } else {
-              wn /= wsum;
-              wf /= wsum;
-            }
-            lateral_err = wn * near_err + wf * far_err;
-          }
-        } else if (near_valid) {
-          lateral_err = near_err;
-        } else if (far_valid) {
-          lateral_err = far_err;
-        } else {
-          lateral_err = 0.0;
-        }
-      }
-      lateral_err = clamp_value(lateral_err, -1.0, 1.0);
-      const double centroid_x_px = clamp_value(
-        image_center_x + lateral_err * image_center_x,
-        0.0,
-        static_cast<double>(img_w - 1));
-
-      // Project near-band lane edges into vehicle bumper frame (matching lines 1548-1595)
-      const int roi_top = std::clamp(
-        static_cast<int>(static_cast<double>(img_h) * (1.0 - roi_top_ratio)),
-        0,
-        img_h - 1);
-      const int roi_bottom = std::clamp(
-        img_h - static_cast<int>(static_cast<double>(img_h) * roi_bottom_ratio),
-        roi_top + 1,
-        img_h);
-      const double roi_h = static_cast<double>(roi_bottom - roi_top);
-      const double v_near =
-        static_cast<double>(roi_top) +
-        0.5 * (near_band_top_ratio + near_band_bottom_ratio) * roi_h;
-      const double half_w_def = 0.5 * corridor_planner.config().default_lane_width_m;
-
-      double d_tmp = 0.0;
-      double y_center_m = 0.0;
-      const bool center_ok = ground_projector.pixel_to_ground(centroid_x_px, v_near, d_tmp, y_center_m);
-
-      const double left_edge_px = (in.edges_are_px != 0) ?
-        in.left_edge :
-        clamp_value((in.left_edge + 1.0) * image_center_x, 0.0, static_cast<double>(img_w - 1));
-      const double right_edge_px = (in.edges_are_px != 0) ?
-        in.right_edge :
-        clamp_value((in.right_edge + 1.0) * image_center_x, 0.0, static_cast<double>(img_w - 1));
-
-      const bool near_left_valid = near_valid && (in.has_left_edge != 0);
-      const bool near_right_valid = near_valid && (in.has_right_edge != 0);
-      const bool left_clipped = near_valid && (in.has_left_edge == 0);
-      const bool right_clipped = near_valid && (in.has_right_edge == 0);
-
-      // Prevent far-band lookahead from shifting near corridor center onto the inside apex
-      // when both near edges clip on a tight curve (matching line_follower_node.cpp)
-      if (center_ok && !has_fork_split && active_branch == 0 &&
-        near_valid && left_clipped && right_clipped &&
-        lane_width_ratio < wide_road_ratio_threshold &&
-        std::abs(far_err) > std::abs(near_err) + 0.15)
-      {
-        const double near_cx_px = clamp_value(
-          image_center_x + near_err * image_center_x,
-          0.0,
-          static_cast<double>(img_w - 1));
-        double d_near_tmp = 0.0;
-        double y_near_m = 0.0;
-        if (ground_projector.pixel_to_ground(near_cx_px, v_near, d_near_tmp, y_near_m)) {
-          y_center_m = y_near_m;
-        }
-      }
-
-      y_lane_left_m = center_ok ? (y_center_m + half_w_def) : half_w_def;
-      y_lane_right_m = center_ok ? (y_center_m - half_w_def) : -half_w_def;
-
-      double d_l = 0.0, y_l = 0.0;
-      double d_r = 0.0, y_r = 0.0;
-      const bool left_proj_ok = near_left_valid &&
-        ground_projector.pixel_to_ground(left_edge_px, v_near, d_l, y_l);
-      const bool right_proj_ok = near_right_valid &&
-        ground_projector.pixel_to_ground(right_edge_px, v_near, d_r, y_r);
-
-      const double measured_span = y_l - y_r;
-      if (!has_fork_split && left_proj_ok && right_proj_ok &&
-        measured_span >= 0.30 && measured_span <= 0.52 &&
-        (active_branch == 0 ||
-          (center_ok && std::abs(y_center_m - 0.5 * (y_l + y_r)) <= 0.04)))
-      {
-        y_lane_left_m = y_l;
-        y_lane_right_m = y_r;
-      } else if (!has_fork_split && active_branch == 0 && left_proj_ok && right_proj_ok &&
-        measured_span > 0.52 && measured_span <= 0.68 &&
-        lane_width_ratio < wide_road_ratio_threshold)
-      {
-        const double y_mid = 0.5 * (y_l + y_r);
-        y_lane_left_m = y_mid + half_w_def;
-        y_lane_right_m = y_mid - half_w_def;
-      } else if (!has_fork_split && active_branch == 0 && near_valid) {
-        const double def_w = corridor_planner.config().default_lane_width_m;
-        if (left_clipped && !right_clipped && right_proj_ok) {
-          double d_clip = 0.0;
-          double y_l_clip = 0.0;
-          const bool clip_ok = ground_projector.pixel_to_ground(0.0, v_near, d_clip, y_l_clip);
-          const double vis_span = y_l_clip - y_r;
-          if (clip_ok && lane_width_ratio < wide_road_ratio_threshold &&
-            vis_span > def_w && vis_span <= 0.68)
-          {
-            const double y_mid = 0.5 * (y_l_clip + y_r);
-            y_lane_left_m = y_mid + half_w_def;
-            y_lane_right_m = y_mid - half_w_def;
-          } else if (y_r >= -0.45 && y_r <= 0.25 && y_r > y_lane_right_m) {
-            y_lane_right_m = y_r;
-            y_lane_left_m = y_r + def_w;
-          }
-        } else if (right_clipped && !left_clipped && left_proj_ok) {
-          double d_clip = 0.0;
-          double y_r_clip = 0.0;
-          const double max_u_px = static_cast<double>(std::max(1, img_w - 1));
-          const bool clip_ok = ground_projector.pixel_to_ground(max_u_px, v_near, d_clip, y_r_clip);
-          const double vis_span = y_l - y_r_clip;
-          if (clip_ok && lane_width_ratio < wide_road_ratio_threshold &&
-            vis_span > def_w && vis_span <= 0.68)
-          {
-            const double y_mid = 0.5 * (y_l + y_r_clip);
-            y_lane_left_m = y_mid + half_w_def;
-            y_lane_right_m = y_mid - half_w_def;
-          } else if (y_l >= -0.25 && y_l <= 0.45 && y_l < y_lane_left_m) {
-            y_lane_left_m = y_l;
-            y_lane_right_m = y_l - def_w;
-          }
-        }
-      }
-
-      double eff_curve_lvl = std::max(curvature_proxy, curve_assist.curve_level);
-      if (lane_width_ratio >= 0.85 ||
-        (motion_controller.config().low_confidence_threshold > 0.0 &&
-        in.confidence < motion_controller.config().low_confidence_threshold))
-      {
-        eff_curve_lvl = std::max(eff_curve_lvl, 0.85);
-      }
-
-      const double curve_hdg_for_apex =
-        (!has_fork_split && active_branch == 0 &&
-        lane_width_ratio < wide_road_ratio_threshold &&
-        std::abs(far_err) >= std::abs(near_err)) ?
-        in.heading_error : 0.0;
-
-      plan = corridor_planner.plan(
-        y_lane_left_m,
-        y_lane_right_m,
-        0.0,
-        local_obstacles,
-        ground_detections,
-        false,
-        finish_guard.total_arc_m(),
-        now_sec,
-        eff_curve_lvl,
-        curve_hdg_for_apex);
-
-      const bool corridor_event_active =
-        plan.has_blocking_obstacle ||
-        plan.near_obstacle_count > 0 ||
-        plan.far_obstacle_count > 0 ||
-        plan.digit_target_active ||
-        plan.preferred_branch != 0 ||
-        plan.active_mode_tag != "cruise";
-
-      double eff_speed_cap = corridor_event_active ?
-        plan.speed_cap_mps :
-        (motion_controller.config().enable_clear_path_speed ?
-          std::max(target_speed, motion_controller.config().clear_straight_speed) :
-          plan.speed_cap_mps);
-      if (finish_guard.is_yellow_rearmed() &&
-        yellow_advice.pre_brake &&
-        !yellow_advice.trigger_stop)
-      {
-        eff_speed_cap = std::min(eff_speed_cap, yellow_advice.speed_cap_mps);
-      }
-
-      double eff_preview_m = motion_controller.config().clear_preview_dist_m;
-      if (!curve_assist.far_valid) {
-        eff_preview_m = std::min(eff_preview_m, 0.50 * motion_controller.config().clear_preview_dist_m);
-      }
-      if (in.confidence < 0.70) {
-        eff_preview_m *= clamp_value(in.confidence / 0.70, 0.35, 1.0);
-      }
-      if (has_metric_dist && yellow_d_bumper_m > 0.0 && finish_guard.is_yellow_rearmed()) {
-        eff_preview_m = std::min(eff_preview_m, yellow_d_bumper_m);
-      }
-      v_safe_cap_mps = finish_guard.compute_safe_speed_ceiling(eff_preview_m, 0.0, now_sec);
-      bool has_no_entry_ahead = false;
-      for (const auto & loc : local_obstacles) {
-        if (loc.type == SemanticObjectType::RED_NO_ENTRY &&
-          loc.d_max_m >= -corridor_planner.config().obstacle_rear_keep_m &&
-          loc.d_min_m <= corridor_planner.config().obstacle_lookahead_m)
-        {
-          has_no_entry_ahead = true;
-        }
-        if (loc.d_min_m > 0.0 && loc.d_min_m <= eff_preview_m) {
-          const double obs_end_v = (loc.type == SemanticObjectType::RED_NO_ENTRY) ?
-            corridor_planner.config().no_entry_speed_mps :
-            corridor_planner.config().obstacle_speed_mps;
-          v_safe_cap_mps = std::min(
-            v_safe_cap_mps,
-            finish_guard.compute_safe_speed_ceiling(loc.d_min_m, obs_end_v, now_sec));
-        }
-      }
-
+      v_safe_cap_mps = finish_guard.compute_safe_speed_ceiling(clear_preview_dist_m, 0.0, now_sec);
       ClearPathInput cp_in{};
-      cp_in.has_active_obstacle =
-        plan.has_blocking_obstacle ||
-        plan.near_obstacle_count > 0 ||
-        plan.far_obstacle_count > 0;
+      cp_in.has_active_obstacle = (obs_count > 0);
       cp_in.has_no_entry_ahead = has_no_entry_ahead;
       cp_in.has_yellow_ahead =
         finish_guard.is_yellow_rearmed() &&
         (raw_yellow_detected || yellow_advice.pre_brake || yellow_advice.trigger_stop);
-      cp_in.has_digit_target = plan.digit_target_active;
-      cp_in.has_fork_context = (plan.preferred_branch != 0) || has_fork_split;
       cp_in.confidence = in.confidence;
       cp_in.curvature_proxy = curvature_proxy;
       cp_in.heading_proxy = in.heading_error;
-      cp_in.lateral_err_m = plan.target_y_m;
+      cp_in.lateral_err_m = target_y_m;
       cp_in.lane_width_ratio = lane_width_ratio;
-      cp_in.reverse_curve_active = curve_assist.reverse_curve_active;
       cp_in.v_safe_cap_mps = v_safe_cap_mps;
       cp_in.odom_linear_x = sm_state.odom_linear_x;
       cp_in.odom_valid = sm_state.odom_seen;
 
       const AdaptiveSpeedResult adaptive_res = motion_controller.step_adaptive_corridor_command(
-        plan.target_y_m,
-        0.0,
-        in.heading_error,
-        curvature_proxy,
-        in.confidence,
-        eff_speed_cap,
-        curve_assist,
-        motion_state,
-        cp_in,
-        now_sec);
-
-      const MotionCommand & cmd = adaptive_res.command;
+        target_y_m, 0.0, in.heading_error, curvature_proxy, in.confidence,
+        speed_cap_mps, curve_assist, motion_state, cp_in, now_sec);
       clear_path_score = adaptive_res.clear_path_score;
-      plan.speed_cap_mps = adaptive_res.effective_speed_cap_mps;
-
-      linear_speed = cmd.linear_speed;
-      yaw_rate = cmd.yaw_rate;
-      publish_stop_cmd = cmd.publish_stop;
-
-      if (enable_cbf_shield) {
-        const CbfShieldResult cbf = cbf_shield.filter(
-          linear_speed,
-          yaw_rate,
-          y_lane_left_m,
-          y_lane_right_m,
-          local_obstacles);
-        cbf_intervened = cbf.intervened;
-        cbf_min_clearance_m = cbf.min_clearance_m;
-        cbf_limiting_source = cbf.limiting_source;
-        if (cbf.intervened) {
-          linear_speed = cbf.linear_speed;
-          yaw_rate = cbf.yaw_rate;
-          if (linear_speed <= 1e-6 && std::abs(yaw_rate) <= 1e-6) {
-            publish_stop_cmd = true;
-          }
-        }
-      }
-
-      out.corridor_row_y = static_cast<int32_t>(std::round(v_near));
-      const double d_ref = center_ok ? std::max(0.15, d_tmp) : 0.35;
-      double u_l = 0.0, v_l = 0.0, u_r = 0.0, v_r = 0.0, u_ref = 0.0, v_ref = 0.0;
-      if (ground_projector.ground_to_pixel(d_ref, plan.safe_y_max_m, u_l, v_l)) {
-        out.corridor_left_px = static_cast<int32_t>(std::round(u_l));
-      }
-      if (ground_projector.ground_to_pixel(d_ref, plan.safe_y_min_m, u_r, v_r)) {
-        out.corridor_right_px = static_cast<int32_t>(std::round(u_r));
-      }
-      if (ground_projector.ground_to_pixel(d_ref, plan.target_y_m, u_ref, v_ref)) {
-        out.corridor_ref_px = static_cast<int32_t>(std::round(u_ref));
-      }
+      speed_cap_mps = adaptive_res.effective_speed_cap_mps;
+      linear_speed = adaptive_res.command.linear_speed;
+      yaw_rate = adaptive_res.command.yaw_rate;
+      publish_stop_cmd = adaptive_res.command.publish_stop;
     } else {
       current_state = step_events.base_state;
       const MotionCommand cmd =
@@ -1481,65 +1022,28 @@ struct BrainInstance
       linear_speed = cmd.linear_speed;
       yaw_rate = cmd.yaw_rate;
       publish_stop_cmd = cmd.publish_stop;
-      plan.active_mode_tag = "lost";
-      plan.speed_cap_mps = linear_speed;
+      active_mode_tag = "lost";
+      speed_cap_mps = linear_speed;
       v_safe_cap_mps = linear_speed;
       motion_controller.notify_external_speed(linear_speed, now_sec);
     }
 
     const bool yellow_stop_now = step_events.yellow_stop_now;
-
-    // Final safety lock (matching line_follower_node.cpp)
-    if (step_events.yellow_hold_stop) {
-      current_state = TrackState::YELLOW_LINE_DETECTED;
-      yaw_rate = 0.0;
-      if (yellow_brake_active) {
-        const double brake_elapsed = now_sec - yellow_brake_start_sec;
-        if (finish_guard.config().enable_closed_loop_brake && sm_state.odom_seen) {
-          linear_speed = finish_guard.compute_closed_loop_brake_cmd(
-            sm_state.odom_linear_x,
-            brake_elapsed,
-            yellow_brake_speed,
-            yellow_brake_max_time_s);
-        } else {
-          linear_speed = brake_pulse_on(brake_elapsed) ? -yellow_brake_speed : 0.0;
-        }
-        brake_cmd_mps = linear_speed;
-        publish_stop_cmd = (linear_speed >= -1e-9);
-      } else {
-        linear_speed = 0.0;
-        brake_cmd_mps = 0.0;
-        publish_stop_cmd = true;
-      }
-    }
-
     MotionController::record_motion(yellow_stop_now, linear_speed, yaw_rate, motion_state);
     track_state_machine.commit_state(current_state);
 
-    // Populate BrainStepOutput
     out.v_cmd = linear_speed;
     out.w_cmd = yaw_rate;
     out.state = static_cast<int32_t>(current_state);
     out.publish_stop = publish_stop_cmd ? 1 : 0;
-
-    out.corridor_left_m = plan.safe_y_max_m;
-    out.corridor_right_m = plan.safe_y_min_m;
-    out.corridor_target_y_m = plan.target_y_m;
+    out.corridor_left_m = safe_y_max_m;
+    out.corridor_right_m = safe_y_min_m;
+    out.corridor_target_y_m = target_y_m;
     out.lane_left_m = y_lane_left_m;
     out.lane_right_m = y_lane_right_m;
-    out.speed_cap_mps = plan.speed_cap_mps;
-
-    out.active_digit = plan.digit_target_active ? plan.target_digit : 0;
-    out.digit_target_active = plan.digit_target_active ? 1 : 0;
-    out.obstacle_count = static_cast<int32_t>(local_obstacles.size());
-    out.near_obstacle_count = plan.near_obstacle_count;
-    out.far_obstacle_count = plan.far_obstacle_count;
-    out.has_blocking_obstacle = plan.has_blocking_obstacle ? 1 : 0;
-    out.preferred_branch = corridor_planner.committed_branch(finish_guard.total_arc_m());
-
-    out.cbf_active = cbf_intervened ? 1 : 0;
-    out.cbf_min_clearance_m = cbf_min_clearance_m;
-
+    out.speed_cap_mps = speed_cap_mps;
+    out.obstacle_count = obs_count;
+    out.preferred_branch = bev_dwa_planner.committed_branch();
     out.finish_armed = finish_guard.is_finish_armed() ? 1 : 0;
     out.permanent_stop = sm_state.permanent_stop ? 1 : 0;
     out.yellow_stop_active = sm_state.yellow_line_stop_active ? 1 : 0;
@@ -1549,7 +1053,6 @@ struct BrainInstance
     out.yellow_is_finish = yellow_advice.is_finish_line ? 1 : 0;
     out.yellow_rearmed = finish_guard.is_yellow_rearmed() ? 1 : 0;
     out.yellow_d_bumper_m = has_metric_dist ? yellow_d_bumper_m : -1.0;
-
     out.total_arc_m = finish_guard.total_arc_m();
     out.friction_scale = finish_guard.friction_scale();
     out.effective_brake_decel = a_eff_now;
@@ -1572,9 +1075,9 @@ struct BrainInstance
     }
 
     copy_str(out.state_name, sizeof(out.state_name), track_state_to_string(current_state));
-    copy_str(out.active_mode_tag, sizeof(out.active_mode_tag), plan.active_mode_tag);
+    copy_str(out.active_mode_tag, sizeof(out.active_mode_tag), active_mode_tag);
     copy_str(out.yellow_phase, sizeof(out.yellow_phase), yphase);
-    copy_str(out.cbf_limiting_source, sizeof(out.cbf_limiting_source), cbf_limiting_source);
+    copy_str(out.cbf_limiting_source, sizeof(out.cbf_limiting_source), "none");
   }
 };
 
@@ -1816,6 +1319,8 @@ BRAIN_API int32_t brain_set_param_double(void * handle, const char * name, doubl
     inst->bev_max_lat_accel_mps2 = value;
   } else if (k == "bev_memory_ttl_sec") {
     inst->bev_memory_ttl_sec = value;
+  } else if (k == "bev_centerline_bias") {
+    inst->bev_centerline_bias = value;
   } else if (k == "bev_rollout_horizon_m") {
     inst->bev_rollout_horizon_m = value;
   } else if (k == "bev_lookahead_min_m") {
@@ -1986,7 +1491,7 @@ BRAIN_API int32_t brain_get_preferred_branch(void * handle)
   if (inst->params_dirty) {
     inst->sync_configs();
   }
-  return inst->corridor_planner.committed_branch(inst->finish_guard.total_arc_m());
+  return inst->bev_dwa_planner.committed_branch();
 }
 
 BRAIN_API int32_t brain_pixel_to_ground(

@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-面板参数表单的 schema：按“正交层级 (tier)”组织，聚焦 BEV DWA 白盒算法。
+面板参数表单的 schema：按“正交层级 (tier)”组织，聚焦 BEV 2D 两段式状态栅格算法。
 
-三大层级（前端渲染为 3 个独立标签页）：
-    1. bev_core     — ★ 实车核心调参（日常只看这一页：两段时间曲率/净空/停稳/数字/硬件，全部真实生效）
-    2. legacy_core  — ↩ 已停用 / 旁路参数（已锁死或 BEV 模式下不读取，仅保留 YAML 键兼容）
-    3. calibration  — ⚙ 视觉与底层标定（视觉分割、黄线执行层、看门狗，标完即冻结）
+两大层级（前端渲染为 2 个独立标签页，全部参数 100% 真实生效）：
+    1. bev_core     — ★ 实车核心调参（日常只看这一页：两段曲率/净空与居中/黄线停稳/数字/硬件）
+    2. calibration  — ⚙ 视觉与底层标定（视觉分割、黄线执行层、看门狗，标完即冻结）
 
 类型约定：
     float | int | bool | enum
@@ -21,17 +20,12 @@ TIERS = [
     {
         "id": "bev_core",
         "label": "★ 实车核心调参",
-        "subtitle": "两段式阿克曼状态栅格 + 测地线规划：日常赛道只看这一页，所有旋钮真实生效",
-    },
-    {
-        "id": "legacy_core",
-        "label": "↩ 已停用 / 旁路参数",
-        "subtitle": "⚠ 已锁死或 BEV 模式下旁路：bev_planner_mode 强制 bev_dwa，以下参数改了不生效，仅保留 YAML 键兼容",
+        "subtitle": "两段式阿克曼状态栅格 + 盲区滚动局部地图：日常赛道只看这一页，所有旋钮真实生效",
     },
     {
         "id": "calibration",
         "label": "⚙ 视觉与底层标定",
-        "subtitle": "视觉标定、反拖执行层、Tier 1 安全护栏与看门狗（标完即冻结）",
+        "subtitle": "视觉标定、反拖执行层与看门狗（标完即冻结）",
     },
 ]
 
@@ -68,22 +62,24 @@ SCHEMA = [
     {
         "tier": "bev_core",
         "section": "line_follower_node",
-        "group": "② 安全净空与避障限速（S 弯绕障实时生效）",
-        "desc": "蓝边/红锥/禁行区以真实米数削切 2D BEV 栅格；嫌贴弯直接调大 border_margin_m",
+        "group": "② 安全净空、居中偏好与盲区记忆（全物理实时生效）",
+        "desc": "硬碰撞底线锁在精确物理车宽，此处留白均为软偏好（窄缝自动让步，绝不锁死无解）",
         "default_open": True,
         "items": [
-            ("border_margin_m", "蓝边安全留白 (m)", "float", 0.00, 0.08, 0.005,
-             "车身外缘到蓝色赛道边界的最小安全距离；急弯贴内弯可上调到 0.025~0.030（默认 0.020）"),
-            ("cone_margin_m", "红锥侧向留白 (m)", "float", 0.00, 0.10, 0.005,
-             "安全走廊绕开红锥的额外侧向留白（+10s，默认 0.025m）"),
-            ("no_entry_margin_m", "禁行区侧向留白 (m)", "float", 0.00, 0.12, 0.005,
-             "安全走廊绕开 +30s 红禁行区的更高优先级留白（默认 0.035m）"),
+            ("border_margin_m", "蓝边软留白偏好 (m)", "float", 0.00, 0.08, 0.005,
+             "软留白偏好（窄缝自动让步，绝不锁死无解）；急弯贴内弯可上调到 0.025~0.035（默认 0.020）"),
+            ("cone_margin_m", "红锥软留白偏好 (m)", "float", 0.00, 0.10, 0.005,
+             "绕开 +10s 红锥的软留白偏好（窄缝自动让步，绝不锁死无解；默认 0.025m）"),
+            ("no_entry_margin_m", "禁行区软留白偏好 (m)", "float", 0.00, 0.12, 0.005,
+             "最高优先级绕开 +30s 红禁行区的软留白偏好（窄缝优先退让，绝不锁死无解；默认 0.035m）"),
+            ("bev_centerline_bias", "弯道/通道居中偏好", "float", 0.00, 1.50, 0.05,
+             "有界中线引导强度：越大越居中稳健（Run 1 推荐 0.60），越小越允许贴内弯提速（Run 2 可降到 0.25–0.35）；绝不导致窄缝无解"),
             ("obstacle_speed_mps", "红锥绕行限速 (m/s)", "float", 0.08, 0.60, 0.01,
              "BEV 栅格内出现红锥时的独立速度上限（默认 0.26）"),
             ("no_entry_speed_mps", "禁行区绕行限速 (m/s)", "float", 0.08, 0.50, 0.01,
              "绕行 +30s 红禁行区时的独立速度上限（宁慢勿碰，默认 0.22）"),
-            ("bev_memory_ttl_sec", "后轮盲区障碍记忆 TTL (s)", "float", 0.10, 1.50, 0.05,
-             "仅保留红障在后轮盲区的短时记忆，防后轮切内蹭锥桶（默认 0.45s）"),
+            ("bev_memory_ttl_sec", "车侧/后轮盲区地图记忆 TTL (s)", "float", 0.30, 3.00, 0.05,
+             "在相机两侧与车尾盲区保留蓝墙与红障局部记忆，实时白道立即覆盖旧记忆（默认 1.50s）"),
         ],
     },
     {
@@ -169,65 +165,16 @@ SCHEMA = [
     },
 
     # =====================================================================
-    # TIER 2: ↩ 已停用 / 旁路参数（锁死 + BEV 下不读取，仅保留 YAML 键兼容）
-    # =====================================================================
-    {
-        "tier": "legacy_core",
-        "section": "line_follower_node",
-        "group": "⚠ 已锁死 / 已旁路：改了不生效，请勿在现场调这些",
-        "desc": "bev_planner_mode 强制 bev_dwa；4 项纯跟踪旋钮与 5 项旧走廊参数在当前两段式状态栅格下全部旁路",
-        "default_open": False,
-        "items": [
-            ("bev_planner_mode", "核心规划架构模式（已强制 bev_dwa）", "enum",
-             ["bev_dwa", "legacy"], None, None,
-             "⚠ 节点强制锁定 bev_dwa，此项改了不生效；仅保留 YAML 键兼容"),
-            ("bev_lookahead_min_m", "最小前瞻距离 Ld_min (m)【已旁路】", "float", 0.16, 0.55, 0.01,
-             "⚠ 两段式状态栅格不再读取；原急弯最短前瞻（默认 0.28）"),
-            ("bev_lookahead_time_s", "速度前瞻系数 Ld_t (s)【已旁路】", "float", 0.00, 1.50, 0.05,
-             "⚠ 两段式状态栅格不再读取；原 Ld=min+t·v（默认 0.65）"),
-            ("bev_curv_ff_gain", "弯道弧度前馈增益【已旁路】", "float", 0.00, 1.50, 0.05,
-             "⚠ 入弯提前打角已由两段 κ1/κ2 状态栅格统一求解（默认 0.55）"),
-            ("bev_stanley_k_y", "近车头横向拉回增益【已旁路】", "float", 0.00, 4.00, 0.05,
-             "⚠ Stanley 横向纠偏已被测地线软墙惩罚替代（默认 1.20）"),
-            ("speed_gain_damping", "弯道自适应降速比例（仅 legacy）", "float", 0.00, 0.90, 0.05,
-             "0=弯道不降速，0.5=满弯降一半；BEV 模式下无效"),
-            ("corridor_kp_y", "走廊横向刚度 (rad/s/m)（仅 legacy）", "float", 0.5, 8.0, 0.1,
-             "↑更紧贴目标轨迹；BEV 模式下无效"),
-            ("corridor_heading_gain", "航向阻尼增益（仅 legacy）", "float", 0.0, 3.0, 0.05,
-             "抑制过弯摆头；BEV 模式下无效"),
-            ("digit_approach_speed_mps", "吃数字接近限速 (m/s)（仅 legacy）", "float", 0.08, 0.60, 0.01,
-             "直道对准高分数字时的独立速度上限；BEV 模式下无效"),
-            ("finish_min_dist_m", "终点门控最短里程 (m)（仅 legacy）", "float", 4.0, 15.0, 0.1,
-             "累计里程未达该值前，任何黄线只做临时停车不判终点；BEV 模式下改用累计偏航+视觉死胡同"),
-        ],
-    },
-
-    # =====================================================================
-    # TIER 2: ⚙ 开关与标定（模式开关、B1/B3/B5 标定、B10 红障应急、看门狗）
+    # TIER 2: ⚙ 视觉与底层标定（模式开关、B1/B3 标定、B10 红障、看门狗）
     # =====================================================================
     {
         "tier": "calibration",
         "section": "line_follower_node",
-        "group": "Tier 1 增强功能开关（安全盾 / 摩擦自适应 / 风险决策）",
-        "desc": "高频 A/B 对比开关：3-圆盘 DCBF 默认关闭，基础跑稳后再一键开启对比；γ 越小越保守",
+        "group": "模式总开关与 B10 白道 CV 红障参数",
         "default_open": True,
         "items": [
-            ("enable_cbf_shield", "启用 3-圆盘阿克曼 DCBF 安全盾", "bool", 0, 1, 1,
-             "默认 false 供实车安全 A/B 对比；开启后在转向/速度层硬拦截碰红框与车尾出界"),
-            ("cbf_gamma", "DCBF 保守程度 γ（仅开盾生效）", "float", 0.10, 1.00, 0.05,
-             "约束 h(k+1) >= (1-γ)h(k)；越小越提前温柔介入，越大越允许贴近（默认 0.60）"),
             ("enable_brake_adaptation", "启用黄线 1 参摩擦自适应 (EMA)", "bool", 0, 1, 1,
              "仅在黄线真正停稳后反算减速度微调摩擦系数（严钳位 [0.65, 1.25]）"),
-            ("enable_risk_aware_decision", "启用风险感知 Bonus/岔路决策", "bool", 0, 1, 1,
-             "岔路按置信一致度折减，直道按净空与偏移综合评分（不破坏硬安全红线）"),
-        ],
-    },
-    {
-        "tier": "calibration",
-        "section": "line_follower_node",
-        "group": "模式总开关与 B10 白道 CV 红障兜底",
-        "default_open": True,
-        "items": [
             ("brake_min_cmd_mps", "黄线反拖死区下限 (m/s)", "float", 0.00, 0.40, 0.02,
              "越过 Wheeltec 电机 ~0.09 m/s 静摩擦死区，杜绝黄线刹车 timeout 滑行（默认 0.20）"),
             ("lane_seg_mode", "车道视觉分割模式", "enum",
@@ -238,8 +185,6 @@ SCHEMA = [
              "geometric_cv 横向几何+底边精准测距；11类 YOLO 就绪后可切 yolo_cv_hybrid"),
             ("enable_semantic_hole_fill", "启用语义回填(防数字挖洞)", "bool", 0, 1, 1,
              "把检测到的彩色/涂鸦数字区域回填白色，防止赛道二值图断裂"),
-            ("enable_obstacle_memory", "启用障碍物世界坐标记忆", "bool", 0, 1, 1,
-             "在 /odom_combined 保留车侧后轮区间障碍，防后轮切内蹭 +30s 禁行区"),
             ("use_homography", "启用 4 点 IPM 单应矩阵", "bool", 0, 1, 1,
              "true 使用 calibrate_homography.py 标定的矩阵；false 用针孔模型回退"),
             ("yellow_require_odom_still", "黄线严格要求里程计停稳", "bool", 0, 1, 1,
@@ -261,18 +206,12 @@ SCHEMA = [
     {
         "tier": "calibration",
         "section": "line_follower_node",
-        "group": "底盘、刹车与避障视野标定（B3 / B5，实测一次即冻结）",
-        "desc": "由 speed_step.py / brake_probe.py 一次测准，与后轴几何/避障前瞻一起冻结",
+        "group": "底盘与刹车标定（实测一次即冻结）",
+        "desc": "由 speed_step.py / brake_probe.py 一次测准，标定后冻结",
         "default_open": False,
         "items": [
             ("odom_scale_factor", "里程计卷尺标定比例", "float", 0.70, 1.30, 0.005,
              "实测卷尺距离 / 里程计读数；修正终点门控与障碍记忆漂移"),
-            ("obstacle_steer_horizon_m", "B5 走廊避障前瞻距离 (m)", "float", 0.25, 1.20, 0.05,
-             "走廊只优先响应前瞻地平线内的障碍，避免远处障碍过早偏离（默认 0.65m）"),
-            ("obstacle_curve_min_horizon_m", "B5 急弯最小避障前瞻 (m)", "float", 0.20, 1.00, 0.05,
-             "弯道内动态收紧的避障前瞻下限（默认 0.45m）"),
-            ("obstacle_stagger_gap_m", "B5 错位双障纵向净距 (m)", "float", 0.05, 0.60, 0.05,
-             "左右错位双障碍纵向间距大于该值时先绕近处再绕远处（默认 0.25m）"),
             ("yellow_brake_decel_mps2", "实测刹车减速度 (m/s²)", "float", 0.3, 5.0, 0.1,
              "用于物理公式 v²/(2a) 计算刹车触发距离；由 brake_probe.py 测得"),
             ("yellow_final_ramp_dist_m", "Tier 1 黄线近线斜坡减速距离 (m)", "float", 0.10, 0.80, 0.05,
@@ -293,27 +232,6 @@ SCHEMA = [
              "0 = 每帧连续发"),
             ("yellow_brake_pulse_s", "每周期反拖时长 (s)", "float", 0.0, 1.0, 0.02,
              "0 或 ≥周期 = 连续反拖"),
-        ],
-    },
-    {
-        "tier": "calibration",
-        "section": "line_follower_node",
-        "group": "Tier 1 底层标定与硬件常量（标完即冻结，日常勿改）",
-        "desc": "阿克曼底盘物理常量与离线 calibrate_crc.py 标定值；默认全部安全中性",
-        "default_open": False,
-        "items": [
-            ("cbf_wheelbase_m", "DCBF 阿克曼轴距 (m)", "float", 0.08, 0.30, 0.002,
-             "底盘前后轴距 L（硬件固定 0.142m，非换底盘勿改）"),
-            ("cbf_max_steer_deg", "DCBF 最大前轮转角 (°)", "float", 15.0, 55.0, 1.0,
-             "物理舵机转角硬上限（默认 35.0°）"),
-            ("cbf_horizon_steps", "DCBF 前滚预测步数", "int", 2, 12, 1,
-             "多步阿克曼弧段前滚步数（默认 6 步，勿随意拉大以免 CPU 波动）"),
-            ("cbf_step_dt_sec", "DCBF 单步前滚步长 (s)", "float", 0.02, 0.15, 0.01,
-             "单步前滚时间间隔（默认 0.06s）"),
-            ("crc_no_entry_pad_y_px", "CRC 红禁行区框底外扩 (px)", "float", 0.0, 40.0, 0.5,
-             "由 calibrate_crc.py 标定：向下外扩 v_bot 保守估计近距（默认 0.0 中性）"),
-            ("crc_cone_pad_y_px", "CRC 红锥框底外扩 (px)", "float", 0.0, 40.0, 0.5,
-             "由 calibrate_crc.py 标定：向下外扩 v_bot 保守估计近距（默认 0.0 中性）"),
             ("crc_yellow_pad_y_px", "CRC 黄线框底外扩 (px)", "float", 0.0, 40.0, 0.5,
              "由 calibrate_crc.py 标定：向下外扩 v_bot 防止低估黄线距离（默认 0.0 中性）"),
         ],

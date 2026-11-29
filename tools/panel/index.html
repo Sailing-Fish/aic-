@@ -1229,8 +1229,7 @@
               <span class="atelier-title">星海调参工坊</span>
               <div class="tier-pills" id="paramTabs">
                 <button class="ptab active" data-tier="bev_core">★ BEV 白盒核心<span class="dot-dirty"></span></button>
-                <button class="ptab" data-tier="legacy_core">↩ 旧算法兼容<span class="dot-dirty"></span></button>
-                <button class="ptab" data-tier="calibration">⚙ 开关与标定<span class="dot-dirty"></span></button>
+                <button class="ptab" data-tier="calibration">⚙ 视觉与底层标定<span class="dot-dirty"></span></button>
               </div>
               <span id="paramTag">-</span>
             </div>
@@ -1351,7 +1350,7 @@
     <h4>一、怎么用才最顺手</h4>
     <ul>
       <li><b>平时看「✦ 实况伴行」</b>：小车一切正常时，右侧诊室保持安静不刷屏；只要出现丢线、卡顿、节点掉线或兜底急刹，诊室会立刻用直观中文告诉您哪里出了问题，并附带一键跳转日志按钮。</li>
-      <li><b>调参数切「⚙ 星海调参」</b>：首屏是 BEV 白盒核心（曲率/栅格/数字经济学/终点脱困），旧算法参数收进「旧算法兼容」标签且 BEV 模式下无效；支持<b>紫蓝滑块拖拽</b>与 <b><code>−</code>/<code>+</code> 精密步进</b>（<code>Shift+点击</code> 5 倍速）。</li>
+      <li><b>调参数切「⚙ 星海调参」</b>：调参页只保留全部真实生效的「★ BEV 白盒核心」与「⚙ 视觉与底层标定」两页；支持<b>紫蓝滑块拖拽</b>与 <b><code>−</code>/<code>+</code> 精密步进</b>（<code>Shift+点击</code> 5 倍速）。</li>
       <li><b>BEV 白盒 HUD</b>：实况页右侧常驻显示 DWA 决策（拓扑罗盘、选中弧代价分解、数字投票、安全标志）；双击 HUD 直达调参。</li>
       <li><b>停车</b>：右上发车按钮再点一次即停车；已移除冗余的「立即停车」按钮。</li>
       <li><b>切 WiFi 切「WiFi 网络」</b>：附近网络与已保存网络都能一键连接；切换会断 SSH 隧道，面板重连后自动显示最终结果。</li>
@@ -1722,11 +1721,8 @@ function renderMilestoneStrip(d, milestones){
     if(kv.best) pills.push(`<span class="mile-pill gem">🔢 数字 ${escHtml(kv.best)}</span>`);
   }
   const t1 = d.tier1 || {};
-  const cbfOn = Number(lastEff.enable_cbf_shield) === 1;
   if(t1.cbf_count > 0){
     pills.push(`<span class="mile-pill ${t1.cbf_hard_stop ? 'gold' : 'lit'}">🛡️ 安全盾已介入 ${t1.cbf_count} 次</span>`);
-  } else if(cbfOn){
-    pills.push(`<span class="mile-pill">🛡️ DCBF 护航已开</span>`);
   }
   if(t1.brake_updates > 0 && typeof t1.brake_scale === 'number'){
     pills.push(`<span class="mile-pill">🛞 摩擦×${t1.brake_scale.toFixed(2)}</span>`);
@@ -2363,7 +2359,7 @@ function refreshMapWarn(){
 function isoHms(s){ const m=/(\d\d:\d\d:\d\d)/.exec(s||''); return m ? m[1] : '--:--:--'; }
 
 let activeTier = 'bev_core';
-const TIER_IDS = ['bev_core', 'legacy_core', 'calibration'];
+const TIER_IDS = ['bev_core', 'calibration'];
 
 function tierMeta(id){
   const list = (paramsState && paramsState.tiers) || [];

@@ -112,7 +112,7 @@ void BevDwaPlanner::set_config(const BevDwaConfig & config)
   }
   config_.rollout_horizon_m = std::clamp(config_.rollout_horizon_m, 0.40, 1.20);
   config_.rollout_step_m = std::clamp(config_.rollout_step_m, 0.015, 0.05);
-  config_.bev_memory_ttl_sec = std::clamp(config_.bev_memory_ttl_sec, 0.10, 1.50);
+  config_.bev_memory_ttl_sec = std::clamp(config_.bev_memory_ttl_sec, 0.10, 3.50);
   config_.cruise_speed_mps = std::clamp(config_.cruise_speed_mps, 0.10, config_.max_speed_mps);
   config_.clear_straight_speed_mps = std::clamp(
     config_.clear_straight_speed_mps, config_.cruise_speed_mps, config_.max_speed_mps);
@@ -545,7 +545,7 @@ bool BevDwaPlanner::check_bev_dead_end_ahead(double d_yellow_m) const
 }
 
 void BevDwaPlanner::warp_and_fuse_bev(
-  const std::array<uint8_t, kBevCells> & live_grid,
+  const std::array<uint8_t, kBevCells> & clean_live,
   const VehiclePose2D & pose,
   double dt)
 {
@@ -555,7 +555,7 @@ void BevDwaPlanner::warp_and_fuse_bev(
   warped_age.fill(10.0f);
 
   const float dt_f = static_cast<float>(clamp_d(dt, 0.0, 0.25));
-  const float ttl_f = static_cast<float>(config_.bev_memory_ttl_sec);
+  const float ttl_f = static_cast<float>(clamp_d(config_.bev_memory_ttl_sec, 0.20, 3.50));
 
   if (has_prev_pose_ && pose.valid && dt > 0.0 && dt < 0.35) {
     // Transform from current bumper frame to previous bumper frame
@@ -571,51 +571,42 @@ void BevDwaPlanner::warp_and_fuse_bev(
     const double sd = std::sin(dth);
     const double r2b = config_.rear_axle_to_bumper_m;
 
-    // Keep short-window rolling memory primarily for RED OBSTACLES in the rear blind spot
-    // (d in [-0.28, +0.26]m) so rear wheels never cut back into passed cones/no-entry, while
-    // keeping blue wall memory strictly behind the live camera FOV (d <= +0.02m, max 0.25s)
-    // so stale blue walls never trap the front bumper.
-    const float wall_ttl_f = std::min(ttl_f, 0.25f);
-    for (int r = 0; r < kBevRows; ++r) {
-      const double d_cur = kBevDMin + (static_cast<double>(r) + 0.5) * kBevRes;
-      if (d_cur < -0.28 || d_cur > 0.26) {
-        continue;
-      }
-      const double x_axle_cur = d_cur + r2b;
-      for (int c = 0; c < kBevCols; ++c) {
-        const double y_cur = kBevYMax - (static_cast<double>(c) + 0.5) * kBevRes;
-        // Point in previous rear-axle frame
-        const double x_axle_prev = dx_prev + cd * x_axle_cur - sd * y_cur;
-        const double y_prev = dy_prev + sd * x_axle_cur + cd * y_cur;
-        const double d_prev = x_axle_prev - r2b;
+    // Seamless blind-zone rolling local map across side & rear wheels (d in [-0.32, +0.55]m)
+    // for BOTH blue track borders and red obstacles; erased instantly when re-entered into live FOV.
+    if (std::hypot(dx_prev, dy_prev) <= 0.25 && std::abs(dth) <= 0.65) {
+      for (int r = 0; r < kBevRows; ++r) {
+        const double d_cur = kBevDMin + (static_cast<double>(r) + 0.5) * kBevRes;
+        if (d_cur < -0.32 || d_cur > 0.55) {
+          continue;
+        }
+        const double x_axle_cur = d_cur + r2b;
+        for (int c = 0; c < kBevCols; ++c) {
+          const double y_cur = kBevYMax - (static_cast<double>(c) + 0.5) * kBevRes;
+          // Point in previous rear-axle frame
+          const double x_axle_prev = dx_prev + cd * x_axle_cur - sd * y_cur;
+          const double y_prev = dy_prev + sd * x_axle_cur + cd * y_cur;
+          const double d_prev = x_axle_prev - r2b;
 
-        int pr = 0, pc = 0;
-        if (metric_to_cell(d_prev, y_prev, pr, pc)) {
-          const size_t pidx = static_cast<size_t>(pr * kBevCols + pc);
-          const uint8_t prev_cell = mem_grid_[pidx];
-          const float new_age = mem_age_[pidx] + dt_f;
-          const bool is_red_obs =
-            (prev_cell == BEV_OBS_CONE || prev_cell == BEV_OBS_NO_ENTRY);
-          if (is_red_obs && new_age <= ttl_f) {
-            const size_t idx = static_cast<size_t>(r * kBevCols + c);
-            warped_grid[idx] = prev_cell;
-            warped_age[idx] = new_age;
-          } else if (!is_red_obs && prev_cell != BEV_UNKNOWN &&
-            d_cur <= 0.02 && new_age <= wall_ttl_f)
-          {
-            const size_t idx = static_cast<size_t>(r * kBevCols + c);
-            warped_grid[idx] = prev_cell;
-            warped_age[idx] = new_age;
+          int pr = 0, pc = 0;
+          if (metric_to_cell(d_prev, y_prev, pr, pc)) {
+            const size_t pidx = static_cast<size_t>(pr * kBevCols + pc);
+            const uint8_t prev_cell = mem_grid_[pidx];
+            const float new_age = mem_age_[pidx] + dt_f;
+            if (prev_cell != BEV_UNKNOWN && new_age <= ttl_f) {
+              const size_t idx = static_cast<size_t>(r * kBevCols + c);
+              warped_grid[idx] = prev_cell;
+              warped_age[idx] = new_age;
+            }
           }
         }
       }
     }
   }
 
-  // Fuse current live camera observation (instant free-space erasure!)
+  // Overlay live camera observation unconditionally (instant free-space erasure!)
   for (int i = 0; i < kBevCells; ++i) {
     const size_t idx = static_cast<size_t>(i);
-    const uint8_t obs = live_grid[idx];
+    const uint8_t obs = clean_live[idx];
     if (obs != BEV_UNKNOWN) {
       warped_grid[idx] = obs;
       warped_age[idx] = 0.0f;
@@ -627,10 +618,12 @@ void BevDwaPlanner::warp_and_fuse_bev(
   fused_grid_ = warped_grid;
 }
 
-void BevDwaPlanner::filter_connected_free_space()
+std::array<uint8_t, kBevCells> BevDwaPlanner::clean_live_grid(
+  const std::array<uint8_t, kBevCells> & live_grid) const
 {
-  // Keep ONLY the single connected FREE road component anchored near the front bumper!
-  // Physically prevents jumping across a blue roundabout island or locking onto off-track glare.
+  // Clean ONLY the single-frame live grid BEFORE fusing blind-zone memory so warped
+  // under-car FREE cells behind d = +0.02m are NEVER turned into ghost WALL_BLUE!
+  std::array<uint8_t, kBevCells> clean = live_grid;
   std::array<uint8_t, kBevCells> visited{};
   visited.fill(0);
 
@@ -649,8 +642,7 @@ void BevDwaPlanner::filter_connected_free_space()
   for (int r = r0; r <= r1; ++r) {
     for (int c = c0; c <= c1; ++c) {
       const int idx = r * kBevCols + c;
-      const uint8_t cell = fused_grid_[static_cast<size_t>(idx)];
-      if (cell == BEV_FREE) {
+      if (clean[static_cast<size_t>(idx)] == BEV_FREE) {
         visited[static_cast<size_t>(idx)] = 1;
         queue.push_back(idx);
       }
@@ -668,7 +660,7 @@ void BevDwaPlanner::filter_connected_free_space()
       }
       for (int c = 0; c < kBevCols; ++c) {
         const int idx = r * kBevCols + c;
-        if (fused_grid_[static_cast<size_t>(idx)] != BEV_FREE) {
+        if (clean[static_cast<size_t>(idx)] != BEV_FREE) {
           continue;
         }
         const double y_m = kBevYMax - (static_cast<double>(c) + 0.5) * kBevRes;
@@ -685,7 +677,7 @@ void BevDwaPlanner::filter_connected_free_space()
     }
   }
 
-  // 4-connected BFS through FREE cells (also bridge tiny 1-cell red obstacle gaps only via FREE)
+  // 4-connected BFS through FREE cells
   size_t head = 0;
   constexpr int dr[4] = {-1, 1, 0, 0};
   constexpr int dc[4] = {0, 0, -1, 1};
@@ -701,7 +693,7 @@ void BevDwaPlanner::filter_connected_free_space()
       }
       const int nidx = nr * kBevCols + nc;
       if (!visited[static_cast<size_t>(nidx)] &&
-        fused_grid_[static_cast<size_t>(nidx)] == BEV_FREE)
+        clean[static_cast<size_t>(nidx)] == BEV_FREE)
       {
         visited[static_cast<size_t>(nidx)] = 1;
         queue.push_back(nidx);
@@ -709,26 +701,33 @@ void BevDwaPlanner::filter_connected_free_space()
     }
   }
 
-  // Turn any disconnected FREE blob (e.g. opposite side of blue island) into WALL_BLUE
+  // Turn disconnected FREE blobs strictly in forward FOV (d >= 0.02m, e.g. opposite side of
+  // blue roundabout island) into WALL_BLUE, NEVER converting cells under/behind bumper!
   if (!queue.empty()) {
-    for (int i = 0; i < kBevCells; ++i) {
-      const size_t idx = static_cast<size_t>(i);
-      if (fused_grid_[idx] == BEV_FREE && !visited[idx]) {
-        fused_grid_[idx] = BEV_WALL_BLUE;
+    for (int r = 0; r < kBevRows; ++r) {
+      const double d_m = kBevDMin + (static_cast<double>(r) + 0.5) * kBevRes;
+      if (d_m < 0.02) {
+        continue;
+      }
+      const int row_off = r * kBevCols;
+      for (int c = 0; c < kBevCols; ++c) {
+        const size_t idx = static_cast<size_t>(row_off + c);
+        if (clean[idx] == BEV_FREE && !visited[idx]) {
+          clean[idx] = BEV_WALL_BLUE;
+        }
       }
     }
   }
 
   // Heal tiny enclosed WALL_BLUE islands (< 120 cells ~= 11x11cm, NOT touching FOV/grid border)
-  // caused by dark-blue printed digit stickers or specular chromatic noise inside white road.
-  // Real outer blue mat and roundabout islands (2000+ cells or touching border) stay solid WALL_BLUE!
+  // and tiny bottom-edge specks (< 45 cells) while preserving all real outer blue mat borders.
   std::array<uint8_t, kBevCells> wall_vis{};
   wall_vis.fill(0);
   std::vector<int> comp;
   comp.reserve(256);
   for (int i = 0; i < kBevCells; ++i) {
     const size_t start_idx = static_cast<size_t>(i);
-    if (fused_grid_[start_idx] != BEV_WALL_BLUE || wall_vis[start_idx]) {
+    if (clean[start_idx] != BEV_WALL_BLUE || wall_vis[start_idx]) {
       continue;
     }
     comp.clear();
@@ -750,7 +749,7 @@ void BevDwaPlanner::filter_connected_free_space()
           continue;
         }
         const int nidx = nr * kBevCols + nc;
-        const uint8_t ncell = fused_grid_[static_cast<size_t>(nidx)];
+        const uint8_t ncell = clean[static_cast<size_t>(nidx)];
         if (ncell == BEV_UNKNOWN) {
           touches_outer_or_unknown = true;
         } else if (ncell == BEV_WALL_BLUE && !wall_vis[static_cast<size_t>(nidx)]) {
@@ -759,16 +758,15 @@ void BevDwaPlanner::filter_connected_free_space()
         }
       }
     }
-    // Heal enclosed blue digit/noise islands (< 120 cells) and tiny bottom-edge specks (< 45 cells)
-    // while preserving all real outer blue mat borders & roundabout islands (500-5000+ cells).
     const bool tiny_enclosed = (!touches_outer_or_unknown && comp.size() < 120U);
     const bool tiny_speck = (comp.size() < 45U);
     if (tiny_enclosed || tiny_speck) {
       for (int idx_i : comp) {
-        fused_grid_[static_cast<size_t>(idx_i)] = BEV_FREE;
+        clean[static_cast<size_t>(idx_i)] = BEV_FREE;
       }
     }
   }
+  return clean;
 }
 
 void BevDwaPlanner::compute_distance_fields()
@@ -1790,10 +1788,13 @@ void BevDwaPlanner::check_chosen_arc_clearance(
   double & out_min_obs_clr_m) const
 {
   const double r_car = 0.5 * config_.car_width_m;
-  const double wall_hard = r_car + config_.wall_hard_margin_m;
-  const double cone_hard = r_car + config_.cone_hard_margin_m;
-  const double ne_hard = r_car + config_.no_entry_hard_margin_m;
-  constexpr double kBodyOffsets[3] = {0.0, -0.10, -0.22};
+  const double wall_hard_f = r_car + config_.wall_hard_margin_m;
+  const double cone_hard_f = r_car + config_.cone_hard_margin_m;
+  const double ne_hard_f = r_car + config_.no_entry_hard_margin_m;
+  const double wall_hard_r = r_car + config_.rear_wall_hard_margin_m;
+  const double cone_hard_r = r_car + config_.rear_cone_hard_margin_m;
+  const double ne_hard_r = r_car + config_.rear_no_entry_hard_margin_m;
+  constexpr double kBodyOffsets[3] = {-0.04, -0.12, -0.20};
 
   const double ds = 0.025;
   const int max_steps = static_cast<int>(std::ceil(config_.rollout_horizon_m / ds));
@@ -1812,9 +1813,8 @@ void BevDwaPlanner::check_chosen_arc_clearance(
     y += ds * std::sin(th + 0.5 * dth);
     th += dth;
 
-    double dw = 1.0;
-    double dc = 1.0;
-    double dne = 1.0;
+    double dw_f = 1.0, dc_f = 1.0, dne_f = 1.0;
+    double dw_r = 1.0, dc_r = 1.0, dne_r = 1.0;
     bool out_front = false;
     const double cth = std::cos(th);
     const double sth = std::sin(th);
@@ -1830,27 +1830,41 @@ void BevDwaPlanner::check_chosen_arc_clearance(
       }
       const size_t idx = static_cast<size_t>(r * kBevCols + c);
       const uint8_t cell = fused_grid_[idx];
-      // Check wall distance strictly in live forward FOV (bx >= 0.02) to avoid blind-spot traps
-      if (bx >= 0.02 && cell != BEV_UNKNOWN) {
+      if (bx >= -0.28 && cell != BEV_UNKNOWN) {
         const double signed_w = (cell == BEV_WALL_BLUE) ?
           -static_cast<double>(dist_free_m_[idx]) :
           static_cast<double>(dist_wall_m_[idx]);
-        dw = std::min(dw, signed_w);
+        if (b == 0) {
+          dw_f = std::min(dw_f, signed_w);
+        } else {
+          dw_r = std::min(dw_r, signed_w);
+        }
       }
-      // Check red obstacles across full 3-circle chassis (protects rear wheels!)
-      if (bx >= -0.24) {
-        dc = std::min(dc, static_cast<double>(dist_cone_m_[idx]));
-        dne = std::min(dne, static_cast<double>(dist_no_entry_m_[idx]));
+      if (bx >= -0.28) {
+        const double dc_val = static_cast<double>(dist_cone_m_[idx]);
+        const double dne_val = static_cast<double>(dist_no_entry_m_[idx]);
+        if (b == 0) {
+          dc_f = std::min(dc_f, dc_val);
+          dne_f = std::min(dne_f, dne_val);
+        } else {
+          dc_r = std::min(dc_r, dc_val);
+          dne_r = std::min(dne_r, dne_val);
+        }
       }
     }
     if (out_front) {
       break;
     }
 
+    const double dw = std::min(dw_f, dw_r);
+    const double dc = std::min(dc_f, dc_r);
+    const double dne = std::min(dne_f, dne_r);
     out_min_wall_clr_m = std::min(out_min_wall_clr_m, dw - r_car);
     out_min_obs_clr_m = std::min(out_min_obs_clr_m, std::min(dc, dne) - r_car);
 
-    if (!hit && (dw < wall_hard || dc < cone_hard || dne < ne_hard)) {
+    const bool hit_f = (dw_f < wall_hard_f || dc_f < cone_hard_f || dne_f < ne_hard_f);
+    const bool hit_r = (dw_r < wall_hard_r || dc_r < cone_hard_r || dne_r < ne_hard_r);
+    if (!hit && (hit_f || hit_r)) {
       hit = true;
       break;
     }
@@ -2118,6 +2132,10 @@ void BevDwaPlanner::compute_geodesic_progress_field(
         if (nr < 0 || nr >= kBevRows || nc < 0 || nc >= kBevCols) {
           continue;
         }
+        const double nd_m = kBevDMin + (static_cast<double>(nr) + 0.5) * kBevRes;
+        if (nd_m < -0.12) {
+          continue;
+        }
         const int nidx = nr * kBevCols + nc;
         const size_t nu = static_cast<size_t>(nidx);
         if (fused_grid_[nu] != BEV_FREE || blocked_branch_grid_[nu] != 0) {
@@ -2172,6 +2190,7 @@ void BevDwaPlanner::evaluate_two_stage_candidate(
   double & out_soft_cone) const
 {
   (void)branch_bias;
+  (void)clean_straight;
   out_cand = BevArcCandidate{};
   out_cand.kappa = kappa1;
   out_cand.kappa2 = kappa2;
@@ -2182,16 +2201,17 @@ void BevDwaPlanner::evaluate_two_stage_candidate(
   const double horizon = std::max(0.65, config_.rollout_horizon_m);
   const double ds = 0.035;
   const int max_steps = std::max(1, static_cast<int>(std::floor((horizon + 1e-6) / ds)));
-  constexpr double kBodyOffsets[3] = {0.0, -0.10, -0.22};
+  constexpr double kBodyOffsets[3] = {-0.04, -0.12, -0.20};
 
   // Exact rear-axle Ackermann kinematics: rear axle at -L_r moves tangent to th;
   // front bumper at +L_r ahead captures inner rear-wheel off-tracking on tight bends.
   const double L_r = std::max(0.05, config_.rear_axle_to_bumper_m);
-  const double wall_soft_lim = clean_straight ?
-    std::max(0.105, config_.border_margin_m + 0.085) :
-    std::max(0.075, config_.border_margin_m + 0.055);
-  const double cone_soft_lim = std::max(0.065, config_.cone_margin_m + 0.040);
-  const double ne_soft_lim = std::max(0.085, config_.no_entry_margin_m + 0.050);
+  const double bm = clamp_d(config_.border_margin_m, 0.005, 0.080);
+  const double cm = clamp_d(config_.cone_margin_m, 0.005, 0.100);
+  const double nm = clamp_d(config_.no_entry_margin_m, 0.008, 0.120);
+  const double wall_soft_lim = bm + 0.050;
+  const double cone_soft_lim = cm + 0.045;
+  const double ne_soft_lim = nm + 0.050;
 
   double rx = -L_r;
   double ry = 0.0;
@@ -2214,6 +2234,7 @@ void BevDwaPlanner::evaluate_two_stage_candidate(
   double soft_wall_sum = 0.0;
   double soft_cone_sum = 0.0;
   double soft_ne_sum = 0.0;
+  double center_clr_sum = 0.0;
   int soft_steps = 0;
 
   double best_progress = 0.0;
@@ -2224,6 +2245,43 @@ void BevDwaPlanner::evaluate_two_stage_candidate(
 
   double best_digit_bonus = 0.0;
   int best_digit_id = 0;
+
+  double curr_dw_f = 1.0, curr_dc_f = 1.0, curr_dne_f = 1.0;
+  double curr_dw_r = 1.0, curr_dc_r = 1.0, curr_dne_r = 1.0;
+  for (int b = 0; b < 3; ++b) {
+    int r = 0, c = 0;
+    if (!metric_to_cell(kBodyOffsets[b], 0.0, r, c)) {
+      continue;
+    }
+    const size_t idx = static_cast<size_t>(r * kBevCols + c);
+    const uint8_t cell = fused_grid_[idx];
+    if (cell != BEV_UNKNOWN) {
+      const double signed_w = (cell == BEV_WALL_BLUE) ?
+        -static_cast<double>(dist_free_m_[idx]) :
+        static_cast<double>(dist_wall_m_[idx]);
+      if (b == 0) {
+        curr_dw_f = std::min(curr_dw_f, signed_w);
+      } else {
+        curr_dw_r = std::min(curr_dw_r, signed_w);
+      }
+    }
+    const double dc_val = static_cast<double>(dist_cone_m_[idx]);
+    const double dne_val = static_cast<double>(dist_no_entry_m_[idx]);
+    if (b == 0) {
+      curr_dc_f = std::min(curr_dc_f, dc_val);
+      curr_dne_f = std::min(curr_dne_f, dne_val);
+    } else {
+      curr_dc_r = std::min(curr_dc_r, dc_val);
+      curr_dne_r = std::min(curr_dne_r, dne_val);
+    }
+  }
+  const double curr_eff_clr = std::min({
+    (curr_dw_f - r_car) - config_.wall_hard_margin_m,
+    (curr_dc_f - r_car) - config_.cone_hard_margin_m,
+    (curr_dne_f - r_car) - config_.no_entry_hard_margin_m,
+    (curr_dw_r - r_car) - config_.rear_wall_hard_margin_m,
+    (curr_dc_r - r_car) - config_.rear_cone_hard_margin_m,
+    (curr_dne_r - r_car) - config_.rear_no_entry_hard_margin_m});
 
   for (int step = 1; step <= max_steps; ++step) {
     const double s = static_cast<double>(step) * ds;
@@ -2236,9 +2294,8 @@ void BevDwaPlanner::evaluate_two_stage_candidate(
     const double x = rx + L_r * std::cos(th);
     const double y = ry + L_r * std::sin(th);
 
-    double dw = 1.0;
-    double dc = 1.0;
-    double dne = 1.0;
+    double dw_f = 1.0, dc_f = 1.0, dne_f = 1.0;
+    double dw_r = 1.0, dc_r = 1.0, dne_r = 1.0;
     bool out_front = false;
     const double cth = std::cos(th);
     const double sth = std::sin(th);
@@ -2254,7 +2311,7 @@ void BevDwaPlanner::evaluate_two_stage_candidate(
       }
       const size_t idx = static_cast<size_t>(r * kBevCols + c);
       const uint8_t cell = fused_grid_[idx];
-      if (bx >= 0.02 && cell != BEV_UNKNOWN) {
+      if (bx >= -0.28 && cell != BEV_UNKNOWN) {
         double signed_w = 1.0;
         if (bx >= 0.14 && blocked_branch_grid_[idx] != 0) {
           signed_w = -0.05;
@@ -2263,11 +2320,22 @@ void BevDwaPlanner::evaluate_two_stage_candidate(
             -static_cast<double>(dist_free_m_[idx]) :
             static_cast<double>(dist_wall_m_[idx]);
         }
-        dw = std::min(dw, signed_w);
+        if (b == 0) {
+          dw_f = std::min(dw_f, signed_w);
+        } else {
+          dw_r = std::min(dw_r, signed_w);
+        }
       }
-      if (bx >= -0.24) {
-        dc = std::min(dc, static_cast<double>(dist_cone_m_[idx]));
-        dne = std::min(dne, static_cast<double>(dist_no_entry_m_[idx]));
+      if (bx >= -0.28) {
+        const double dc_val = static_cast<double>(dist_cone_m_[idx]);
+        const double dne_val = static_cast<double>(dist_no_entry_m_[idx]);
+        if (b == 0) {
+          dc_f = std::min(dc_f, dc_val);
+          dne_f = std::min(dne_f, dne_val);
+        } else {
+          dc_r = std::min(dc_r, dc_val);
+          dne_r = std::min(dne_r, dne_val);
+        }
       }
     }
     if (out_front) {
@@ -2275,13 +2343,22 @@ void BevDwaPlanner::evaluate_two_stage_candidate(
     }
 
     rolled_len = s;
+    const double dw = std::min(dw_f, dw_r);
+    const double dc = std::min(dc_f, dc_r);
+    const double dne = std::min(dne_f, dne_r);
     const double w_clr = dw - r_car;
     const double c_clr = dc - r_car;
     const double ne_clr = dne - r_car;
-    const double step_eff = std::min({
-      w_clr - config_.wall_hard_margin_m,
-      c_clr - config_.cone_hard_margin_m,
-      ne_clr - config_.no_entry_hard_margin_m});
+
+    const double step_eff_f = std::min({
+      (dw_f - r_car) - config_.wall_hard_margin_m,
+      (dc_f - r_car) - config_.cone_hard_margin_m,
+      (dne_f - r_car) - config_.no_entry_hard_margin_m});
+    const double step_eff_r = std::min({
+      (dw_r - r_car) - config_.rear_wall_hard_margin_m,
+      (dc_r - r_car) - config_.rear_cone_hard_margin_m,
+      (dne_r - r_car) - config_.rear_no_entry_hard_margin_m});
+    const double step_eff = std::min(step_eff_f, step_eff_r);
 
     if (s <= 0.11) {
       clr_start = std::min(clr_start, step_eff);
@@ -2340,17 +2417,19 @@ void BevDwaPlanner::evaluate_two_stage_candidate(
       min_safe_ne_clr = std::min(min_safe_ne_clr, ne_clr);
 
       if (w_clr < wall_soft_lim) {
-        const double pen = (wall_soft_lim - std::max(0.0, w_clr)) / wall_soft_lim;
+        const double pen = clamp_d((wall_soft_lim - w_clr) / wall_soft_lim, 0.0, 1.3);
         soft_wall_sum += pen * pen;
       }
       if (c_clr < cone_soft_lim) {
-        const double pen = (cone_soft_lim - std::max(0.0, c_clr)) / cone_soft_lim;
+        const double pen = clamp_d((cone_soft_lim - c_clr) / cone_soft_lim, 0.0, 1.3);
         soft_cone_sum += pen * pen;
       }
       if (ne_clr < ne_soft_lim) {
-        const double pen = (ne_soft_lim - std::max(0.0, ne_clr)) / ne_soft_lim;
+        const double pen = clamp_d((ne_soft_lim - ne_clr) / ne_soft_lim, 0.0, 1.3);
         soft_ne_sum += pen * pen;
       }
+      const double step_clr = std::min({w_clr, c_clr, ne_clr});
+      center_clr_sum += clamp_d(step_clr / 0.115, 0.0, 1.0);
       soft_steps++;
 
       if (allow_digit_bonus && !straight_digits.empty() && x >= 0.14 && x <= 0.85) {
@@ -2375,14 +2454,18 @@ void BevDwaPlanner::evaluate_two_stage_candidate(
   }
 
   const double inv_steps = 1.0 / static_cast<double>(std::max(1, soft_steps));
-  const double pw_75 = std::max(0.0, (0.075 - std::max(0.0, min_safe_wall_clr)) / 0.075);
-  const double pw_35 = std::max(0.0, (0.035 - std::max(0.0, min_safe_wall_clr)) / 0.035);
-  const double pc_65 = std::max(0.0, (0.065 - std::max(0.0, min_safe_cone_clr)) / 0.065);
-  const double pne_85 = std::max(0.0, (0.085 - std::max(0.0, min_safe_ne_clr)) / 0.085);
+  const double pw_out = clamp_d((wall_soft_lim - min_safe_wall_clr) / wall_soft_lim, 0.0, 1.3);
+  const double pw_in = clamp_d((bm - min_safe_wall_clr) / bm, 0.0, 1.5);
+  const double pc_out = clamp_d((cone_soft_lim - min_safe_cone_clr) / cone_soft_lim, 0.0, 1.3);
+  const double pc_in = clamp_d((cm - min_safe_cone_clr) / cm, 0.0, 1.5);
+  const double pne_out = clamp_d((ne_soft_lim - min_safe_ne_clr) / ne_soft_lim, 0.0, 1.3);
+  const double pne_in = clamp_d((nm - min_safe_ne_clr) / nm, 0.0, 1.5);
 
-  out_soft_wall = 2.2 * soft_wall_sum * inv_steps + 7.0 * (pw_75 * pw_75) + 16.0 * (pw_35 * pw_35);
-  out_soft_cone = 6.0 * soft_cone_sum * inv_steps + 12.0 * (pc_65 * pc_65);
-  out_soft_ne = 10.0 * soft_ne_sum * inv_steps + 18.0 * (pne_85 * pne_85);
+  // Strict crunch hierarchy (+30s NE max ~50 > blue wall max ~28.5 > +10s cone max ~23),
+  // with strong outer cone cushion (pc_out=9) so open-lane curves carve clean S-bypasses around cones.
+  out_soft_ne = 12.0 * soft_ne_sum * inv_steps + 14.0 * (pne_out * pne_out) + 24.0 * (pne_in * pne_in);
+  out_soft_wall = 3.5 * soft_wall_sum * inv_steps + 7.0 * (pw_out * pw_out) + 18.0 * (pw_in * pw_in);
+  out_soft_cone = 6.0 * soft_cone_sum * inv_steps + 9.0 * (pc_out * pc_out) + 8.0 * (pc_in * pc_in);
 
   const double progress_m = 0.70 * last_safe_progress + 0.30 * best_progress;
   const bool hard_ok = (!first_hit && rolled_len >= std::min(0.32, horizon - 0.15));
@@ -2410,19 +2493,24 @@ void BevDwaPlanner::evaluate_two_stage_candidate(
     0.03 * std::abs(kappa2 - kappa1) +
     0.025 * std::abs(kappa1);
 
+  const double c_bias = clamp_d(config_.centerline_bias, 0.0, 1.5);
+  const double c_scale = (allow_digit_bonus && !straight_digits.empty()) ? 0.35 : 1.0;
+  const double center_reward = c_bias * c_scale * 2.2 * (center_clr_sum * inv_steps);
+
   const double soft_total = out_soft_wall + out_soft_cone + out_soft_ne;
   double score = 0.0;
   if (hard_ok) {
     score = 20.0 +
       6.5 * progress_m +
-      2.2 * safe_len -
+      2.2 * safe_len +
+      center_reward -
       soft_total -
       cost_heading -
       cost_branch +
       best_digit_bonus -
       smooth_pen;
-  } else {
-    // Lexicographic recovery: reward continuous clearance gain & getting back onto BEV_FREE
+  } else if (curr_eff_clr < 0.005) {
+    // Off-track / wall-graze recovery: prioritize immediate near-field clearance gain back onto BEV_FREE
     const double eff_prog = std::max(progress_m, rec_progress);
     const double rec_delta = clr_near_end - clr_start;
     score = 16.0 * clr_near_end +
@@ -2434,6 +2522,17 @@ void BevDwaPlanner::evaluate_two_stage_candidate(
       3.5 * cost_heading -
       cost_branch -
       0.3 * smooth_pen;
+  } else {
+    // On-road tight-bend fallback (candidate-independent, curr_eff_clr >= 5mm):
+    // maximize collision-free safe_len & progress while strongly penalizing deep wall plunges and heading error.
+    const double eff_prog = std::max(progress_m, rec_progress);
+    score = 10.0 * safe_len +
+      6.0 * eff_prog +
+      28.0 * min_eff_clr -
+      0.4 * soft_total -
+      3.5 * cost_heading -
+      cost_branch -
+      0.2 * smooth_pen;
   }
 
   out_cand.progress_m = progress_m;
@@ -2477,9 +2576,9 @@ BevDwaPlanResult BevDwaPlanner::step(
     }
   }
 
-  // 1) Warp short-window EKF BEV obstacle memory & overlay current live frame
-  warp_and_fuse_bev(live_grid, pose, dt);
-  filter_connected_free_space();
+  // 1) Clean live frame BEFORE fusing blind-zone memory, then warp & overlay live FOV
+  const auto clean_live = clean_live_grid(live_grid);
+  warp_and_fuse_bev(clean_live, pose, dt);
   compute_distance_fields();
 
   // 2) Measure BEV lane geometry & update self-zeroing heading compass + topology phase
@@ -2963,6 +3062,15 @@ BevDwaPlanResult BevDwaPlanner::step(
     0.65 * std::abs(kappa_init)});
   double v_curve = std::sqrt(config_.max_lat_accel_mps2 / (k_speed + 0.15));
   v_target = std::min(v_target, v_curve);
+
+  // Proactive steering-reversal slowdown: during large curvature reversals (S-bend / roundabout switchback),
+  // front wheels must slew across zero under STM32 lag; cap speed to avoid blind overshoot.
+  const double k_rev = std::abs(kappa_star - kappa_init);
+  if (k_rev > 1.5) {
+    const double rev_frac = clamp_d((k_rev - 1.5) / 3.0, 0.0, 1.0);
+    const double v_rev = config_.cruise_speed_mps - (config_.cruise_speed_mps - 0.22) * rev_frac;
+    v_target = std::min(v_target, v_rev);
+  }
 
   if (chosen_snap.min_wall_clr_m < 0.065) {
     const double clr_frac = clamp_d(chosen_snap.min_wall_clr_m / 0.065, 0.0, 1.0);

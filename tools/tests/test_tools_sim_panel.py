@@ -79,18 +79,19 @@ class TestYamlAndSchemaParity(unittest.TestCase):
             self.assertEqual(lf["lane_seg_mode"], "relative_border")
             self.assertEqual(lf["yellow_detect_mode"], "geometric_cv")
             self.assertTrue(lf["enable_semantic_hole_fill"])
-            self.assertTrue(lf["enable_obstacle_memory"])
             self.assertTrue(lf["enable_cv_red_fallback"])
             self.assertTrue(lf["yellow_require_odom_still"])
             self.assertTrue(lf["lost_line_safe_mode"])
             self.assertEqual(len(lf["homography_matrix"]), 9)
+            self.assertAlmostEqual(lf["bev_memory_ttl_sec"], 1.50)
+            self.assertAlmostEqual(lf["bev_centerline_bias"], 0.60)
+            for k in ("enable_cbf_shield", "enable_obstacle_memory", "bev_planner_mode",
+                      "clear_preview_dist_m", "active_decel_kp", "corridor_kp_y"):
+                self.assertNotIn(k, lf)
 
-            # B1 / B3 / B5 parameters
+            # B1 / B3 parameters
             self.assertAlmostEqual(lf["yellow_roi_bottom_ratio"], 0.0)
             self.assertAlmostEqual(lf["rear_axle_to_bumper_m"], 0.18)
-            self.assertAlmostEqual(lf["obstacle_steer_horizon_m"], 0.65)
-            self.assertAlmostEqual(lf["obstacle_curve_min_horizon_m"], 0.45)
-            self.assertAlmostEqual(lf["obstacle_stagger_gap_m"], 0.25)
 
             # B10 red fallback HSV parameters
             for k in ("red_h_low_1", "red_h_high_1", "red_h_low_2", "red_h_high_2",
@@ -395,11 +396,10 @@ class TestPanelAndTelemetry(unittest.TestCase):
 
         required_keys = {
             "lane_seg_mode", "yellow_detect_mode",
-            "enable_semantic_hole_fill", "enable_obstacle_memory",
+            "enable_semantic_hole_fill",
             "enable_cv_red_fallback", "allow_dual_digit_cover",
             "yellow_roi_bottom_ratio", "rear_axle_to_bumper_m",
-            "obstacle_steer_horizon_m", "obstacle_curve_min_horizon_m",
-            "obstacle_stagger_gap_m",
+            "bev_centerline_bias", "bev_memory_ttl_sec",
             "yellow_h_low", "yellow_h_high", "yellow_s_min", "yellow_v_min",
             "red_h_low_1", "red_h_high_1", "red_h_low_2", "red_h_high_2",
             "red_s_min", "red_v_min", "red_cone_area_ratio_threshold",
@@ -442,7 +442,7 @@ class TestPanelAndTelemetry(unittest.TestCase):
         self.assertIn("finals_roundabout", html)
         self.assertIn("it.type==='enum'", html)
         self.assertIn('data-tier="bev_core"', html)
-        self.assertIn('data-tier="legacy_core"', html)
+        self.assertNotIn('data-tier="legacy_core"', html)
         self.assertIn('data-tier="calibration"', html)
         self.assertNotIn("bevTopPill", html)
         self.assertIn("bevHud", html)
@@ -455,10 +455,10 @@ class TestPanelAndTelemetry(unittest.TestCase):
         payload = panel_server.load_params("finals_fork")
         self.assertEqual(
             [t["id"] for t in payload["tiers"]],
-            ["bev_core", "legacy_core", "calibration"],
+            ["bev_core", "calibration"],
         )
 
-        by_tier = {"bev_core": set(), "legacy_core": set(), "calibration": set()}
+        by_tier = {"bev_core": set(), "calibration": set()}
         for g in payload["groups"]:
             self.assertIn(g["tier"], by_tier)
             for it in g["items"]:
@@ -469,7 +469,7 @@ class TestPanelAndTelemetry(unittest.TestCase):
                          "enable_clear_path_speed", "clear_straight_speed",
                          "bev_wheelbase_m", "bev_kappa_max_left",
                          "bev_kappa_max_right", "bev_steer_launch_v_floor",
-                         "bev_memory_ttl_sec",
+                         "bev_memory_ttl_sec", "bev_centerline_bias",
                          "border_margin_m", "cone_margin_m", "no_entry_margin_m",
                          "obstacle_speed_mps", "no_entry_speed_mps",
                          "detection_timeout_sec",
@@ -478,14 +478,7 @@ class TestPanelAndTelemetry(unittest.TestCase):
                          "fork_outer_branch", "fork_outer_time_penalty_s", "fork_min_votes"):
             self.assertIn(core_key, by_tier["bev_core"], f"Missing BEV key: {core_key}")
 
-        for legacy_key in ("bev_planner_mode", "bev_lookahead_min_m", "bev_lookahead_time_s",
-                           "bev_curv_ff_gain", "bev_stanley_k_y",
-                           "speed_gain_damping", "corridor_kp_y", "corridor_heading_gain",
-                           "digit_approach_speed_mps", "finish_min_dist_m"):
-            self.assertIn(legacy_key, by_tier["legacy_core"], f"Missing legacy key: {legacy_key}")
-
-        for b_key in ("yellow_roi_bottom_ratio", "obstacle_steer_horizon_m",
-                      "obstacle_curve_min_horizon_m", "obstacle_stagger_gap_m"):
+        for b_key in ("yellow_roi_bottom_ratio", "crc_yellow_pad_y_px", "enable_brake_adaptation"):
             self.assertIn(b_key, by_tier["calibration"])
         self.assertIn("rear_axle_to_bumper_m", by_tier["bev_core"])
 
@@ -506,11 +499,13 @@ class TestPanelAndTelemetry(unittest.TestCase):
         )
 
         # No deleted legacy keys remain in schema
-        all_keys = by_tier["bev_core"] | by_tier["legacy_core"] | by_tier["calibration"]
+        all_keys = by_tier["bev_core"] | by_tier["calibration"]
         for removed in ("seg1_target_speed", "seg2_start_count", "planner_mode",
                         "enable_red_filter", "enable_soft_red_avoidance",
                         "enable_detection_override", "turn_duration",
-                        "yellow_area_ratio_threshold", "yellow_permanent_count"):
+                        "yellow_area_ratio_threshold", "yellow_permanent_count",
+                        "bev_planner_mode", "enable_cbf_shield", "enable_obstacle_memory",
+                        "clear_preview_dist_m", "active_decel_kp", "corridor_kp_y"):
             self.assertNotIn(removed, all_keys)
 
     def test_b6_explicit_final_stop_ignores_long_temp_yellow_stop(self):
@@ -864,10 +859,8 @@ class TestPanelAndTelemetry(unittest.TestCase):
             "brake_zero_cutoff_mps": ("float", 0.005, 0.08),
             "enable_clear_path_speed": ("bool", 0, 1),
             "clear_straight_speed": ("float", 0.35, 0.95),
-            "clear_preview_dist_m": ("float", 0.45, 1.50),
             "max_accel_mps2": ("float", 0.3, 2.5),
             "max_decel_mps2": ("float", 0.8, 4.0),
-            "active_decel_kp": ("float", 0.0, 1.2),
         }
 
         for map_name in ("finals_fork", "finals_roundabout"):
@@ -907,10 +900,8 @@ class TestPanelAndTelemetry(unittest.TestCase):
                     {"brake_damping_gain": 2.5},
                     {"brake_zero_cutoff_mps": 0.001},
                     {"clear_straight_speed": 1.20},
-                    {"clear_preview_dist_m": 0.20},
                     {"max_accel_mps2": 3.0},
                     {"max_decel_mps2": 0.4},
-                    {"active_decel_kp": 1.8},
                 ):
                     ok_bad, _ = panel_server.save_params("finals_fork", {"line_follower_node": bad_kv})
                     self.assertFalse(ok_bad, f"Expected range rejection for {bad_kv}")
@@ -924,10 +915,8 @@ class TestPanelAndTelemetry(unittest.TestCase):
                         "brake_zero_cutoff_mps": 0.03,
                         "enable_clear_path_speed": True,
                         "clear_straight_speed": 0.74,
-                        "clear_preview_dist_m": 1.10,
                         "max_accel_mps2": 1.10,
                         "max_decel_mps2": 2.80,
-                        "active_decel_kp": 0.60,
                     }
                 })
                 self.assertTrue(ok_good, msg_good)
@@ -936,7 +925,6 @@ class TestPanelAndTelemetry(unittest.TestCase):
                 self.assertAlmostEqual(kv["brake_damping_gain"], 1.15, places=6)
                 self.assertAlmostEqual(kv["brake_zero_cutoff_mps"], 0.03, places=6)
                 self.assertAlmostEqual(kv["clear_straight_speed"], 0.74, places=6)
-                self.assertAlmostEqual(kv["active_decel_kp"], 0.60, places=6)
 
                 # Apply preset run2_fast and legacy_compat
                 ok_p1, msg_p1 = panel_server.apply_preset("finals_fork", "run2_fast")
@@ -1645,10 +1633,11 @@ class TestPanelBevWhitebox(unittest.TestCase):
         for hook in (
             'id="bevHud"', 'id="bevHudPhase"',
             'id="bevHudFlags"', 'id="bevCostBars"', 'id="btnLogFollowHud"',
-            'data-lvl="bev"', 'data-tier="bev_core"', 'data-tier="legacy_core"',
+            'data-lvl="bev"', 'data-tier="bev_core"',
             "applyViewLoadPolicy", "area=bev", "setStreamActive",
         ):
             self.assertIn(hook, html, f"Missing BEV/term UI hook: {hook}")
+        self.assertNotIn('data-tier="legacy_core"', html)
         self.assertNotIn('id="estop"', html)
 
 
