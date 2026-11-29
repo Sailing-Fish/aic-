@@ -165,7 +165,8 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     ap.add_argument("--data", required=True, help="dataset.yaml 路径")
-    ap.add_argument("--model", default="yolov8n.pt", help="起始预训练权重（默认自动查找 yolov8n.pt）")
+    ap.add_argument("--model", default="yolov8n.pt", help="起始预训练权重（或 --resume 时传入 last.pt）")
+    ap.add_argument("--resume", action="store_true", help="从 --model 指定的 last.pt 断点恢复训练")
     ap.add_argument("--epochs", type=int, default=70, help="训练轮数")
     ap.add_argument("--batch", type=int, default=16, help="Batch size（RTX 5060 8GB 推荐 16 或 32）")
     ap.add_argument("--imgsz", type=int, default=640, help="训练与导出输入分辨率（须与 BPU 640x640 一致）")
@@ -225,26 +226,42 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     print(f"[TRAIN] base_model={model_path} epochs={args.epochs} batch={args.batch} imgsz={args.imgsz} device={args.device}")
     print(f"[TRAIN] forced_aug={FORCED_TRAIN_AUG_KWARGS}")
 
-    model = YOLO(model_path)
-    results = model.train(
-        data=str(data_yaml),
-        epochs=args.epochs,
-        batch=args.batch,
-        imgsz=args.imgsz,
-        device=args.device,
-        workers=args.workers,
-        project=args.project,
-        name=args.name,
-        optimizer=args.optimizer,
-        lr0=args.lr0,
-        patience=args.patience,
-        cos_lr=args.cos_lr,
-        translate=0.12,
-        scale=0.35,
-        mosaic=0.8,
-        exist_ok=True,
-        **FORCED_TRAIN_AUG_KWARGS,
-    )
+    if args.resume:
+        import torch
+        ckpt_path = Path(model_path).resolve()
+        if not ckpt_path.is_file():
+            raise FileNotFoundError(f"--resume 需要有效的断点权重: {ckpt_path}")
+        # 修复 Windows + RTX 50 系列 cuDNN deterministic/多进程共享内存偶发崩溃
+        ckpt = torch.load(str(ckpt_path), map_location="cpu", weights_only=False)
+        t_args = ckpt.get("train_args")
+        if isinstance(t_args, dict):
+            t_args["deterministic"] = False
+            t_args["workers"] = min(2, int(args.workers))
+            t_args["amp"] = False
+            torch.save(ckpt, str(ckpt_path))
+        model = YOLO(str(ckpt_path))
+        results = model.train(resume=True, workers=min(2, int(args.workers)), deterministic=False, amp=False)
+    else:
+        model = YOLO(model_path)
+        results = model.train(
+            data=str(data_yaml),
+            epochs=args.epochs,
+            batch=args.batch,
+            imgsz=args.imgsz,
+            device=args.device,
+            workers=args.workers,
+            project=args.project,
+            name=args.name,
+            optimizer=args.optimizer,
+            lr0=args.lr0,
+            patience=args.patience,
+            cos_lr=args.cos_lr,
+            translate=0.12,
+            scale=0.35,
+            mosaic=0.8,
+            exist_ok=True,
+            **FORCED_TRAIN_AUG_KWARGS,
+        )
 
     save_dir = Path(getattr(results, "save_dir", Path(args.project) / args.name)).resolve()
     best_pt = save_dir / "weights" / "best.pt"

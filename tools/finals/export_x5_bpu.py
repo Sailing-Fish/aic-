@@ -235,10 +235,12 @@ def cosine(a, b):
 for idx, vp in enumerate(verify_imgs):
     bgr = cv2.imread(vp)
     rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
-    # CRITICAL: original_float_model.onnx already has data_scale=1/255 baked inside -> feed [0, 255] float32!
+    # original_float_model.onnx 已内嵌 data_scale=1/255，喂 [0, 255] float32 NCHW RGB
     inp_f32 = np.expand_dims(np.transpose(rgb.astype(np.float32), (2, 0, 1)), 0)
-    # CRITICAL: quantized_model.onnx expects int8 NHWC (rgb - 128)
-    inp_i8 = np.expand_dims((rgb.astype(np.int16) - 128).astype(np.int8), 0)
+    # quantized_model.onnx 首层 HzSQuantizedPreprocess 要求 YUV_BT601_FULL_RANGE_128 (NHWC int8)，
+    # 与 bpu_yolov8_node.py 的 BGR->YUV 保持一致；用 RGB-128 会造成色域错乱、假性精度崩塌
+    yuv444 = cv2.cvtColor(bgr, cv2.COLOR_BGR2YUV)
+    inp_i8 = np.expand_dims((yuv444.astype(np.int16) - 128).astype(np.int8), 0)
 
     fo = float_sess.run(f_outs, {f_in: inp_f32})
     qo = quant_sess.run(q_outs, {q_in: inp_i8})

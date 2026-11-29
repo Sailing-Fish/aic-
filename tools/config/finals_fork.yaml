@@ -225,3 +225,5 @@ bpu_yolov8_digit_node:
     cls_list_path: ""
     conf_thresh: 0.25
     class_conf_overrides: "{}"
+    # v4 训练/量化按 640x480 裁顶 160px 再拉伸到 640x640；节点须同参数，否则送 BPU 的布局与训练不一致
+    roi_crop_top_px: 160
