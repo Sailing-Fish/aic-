@@ -59,11 +59,18 @@ class CameraV4L2Policy:
         exposure_dynamic_framerate=0,
         unlock_on_stop=True,
         cmd_timeout_sec=0.5,
+        exposure_lock_scale=1.0,
         runner=None,
         logger=None,
     ):
         self.device = str(device)
         self.power_line_frequency = int(power_line_frequency)
+        # P3: darken the auto-exposure read-back when locking on the start edge.
+        # 1.0 = legacy behaviour (no scaling). Finals set ~0.70 (30% darker) to
+        # stop window-side glare from blowing out the white lane into pure white.
+        # Only the "no explicit exposure cap" path uses this scale, so a
+        # configured exposure_time_absolute > 0 still wins via min().
+        self.exposure_lock_scale = min(1.0, max(0.05, float(exposure_lock_scale)))
         mode = str(ae_awb_mode or 'auto').strip().lower()
         if mode not in VALID_AE_AWB_MODES:
             mode = 'auto'
@@ -272,10 +279,16 @@ class CameraV4L2Policy:
 
             target_exp = cur_exp
             if self.exposure_time_absolute > 0:
+                # Explicit exposure cap wins: keep legacy min() semantics.
                 if target_exp is None:
                     target_exp = self.exposure_time_absolute
                 else:
                     target_exp = min(target_exp, self.exposure_time_absolute)
+            elif target_exp is not None and self.exposure_lock_scale < 1.0:
+                # P3: no explicit cap -> darken the auto-exposure read-back by
+                # the configured scale (e.g. 166 * 0.70 = 116) so strong
+                # window-side glare no longer saturates the white lane.
+                target_exp = max(1, int(round(target_exp * self.exposure_lock_scale)))
 
             target_wb = cur_wb if cur_wb is not None else (
                 self.white_balance_temperature if self.white_balance_temperature > 0 else None
@@ -334,6 +347,7 @@ class CameraPublisher(Node):
         self.declare_parameter('backlight_compensation', 0)
         self.declare_parameter('exposure_dynamic_framerate', 0)
         self.declare_parameter('unlock_on_stop', True)
+        self.declare_parameter('exposure_lock_scale', 0.70)
         self.declare_parameter('start_cmd_topic', 'line_follower/start_cmd')
 
         device = self.get_parameter('video_device').get_parameter_value().string_value
@@ -355,6 +369,7 @@ class CameraPublisher(Node):
         backlight_compensation = int(self.get_parameter('backlight_compensation').value)
         exposure_dynamic_framerate = int(self.get_parameter('exposure_dynamic_framerate').value)
         unlock_on_stop = bool(self.get_parameter('unlock_on_stop').value)
+        exposure_lock_scale = float(self.get_parameter('exposure_lock_scale').value)
         start_cmd_topic = str(self.get_parameter('start_cmd_topic').value)
 
         # 创建 ROS 2 图像话题发布者（默认队列深度 1，避免旧帧堆积）
@@ -385,6 +400,7 @@ class CameraPublisher(Node):
             backlight_compensation=backlight_compensation,
             exposure_dynamic_framerate=exposure_dynamic_framerate,
             unlock_on_stop=unlock_on_stop,
+            exposure_lock_scale=exposure_lock_scale,
             logger=lambda m: self.get_logger().info(m),
         )
         self.v4l2_policy.apply_startup()

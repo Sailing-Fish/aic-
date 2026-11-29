@@ -83,6 +83,73 @@ void compute_chamfer_dt(
   }
 }
 
+// Task6: the single-lane constant-width / smooth-boundary geometric prior is a WHITELIST of
+// single-lane bend phases only. It must NOT run in CRUISE_START / approach / fork / T / active
+// roundabout phases: those contain genuinely wide or split corridors (e.g. a 90-degree bend
+// cross-arm ~1.0m wide), and cropping them back to nominal width would erase valid road and
+// make every rollout arc hard-infeasible (feas=0). This exact false positive was observed on
+// the (7c/8b) 90-degree-bend unit tests when the guard was applied to CRUISE_START.
+bool glare_prior_phase_allowed(TopologyPhase phase)
+{
+  switch (phase) {
+    case TopologyPhase::FORK_RIGHT_STEM:
+    case TopologyPhase::FORK_S_CURVE:
+    case TopologyPhase::FORK_LEFT_UTURN:
+    case TopologyPhase::RB_UTURN:
+    case TopologyPhase::RB2_EXIT:
+      return true;
+    default:
+      return false;
+  }
+}
+
+// Task7: distance-dependent vote weight. Far blurry discs must never out-vote the clear
+// near-range frames once the car closes in (so a distant mis-read of "8" can be flipped).
+double digit_dist_weight(double d_m)
+{
+  if (d_m > 0.55) {
+    return 0.20;
+  }
+  if (d_m >= 0.44) {
+    return 0.20 + (0.55 - d_m) / (0.55 - 0.44) * 0.80;  // 0.20 -> 1.0
+  }
+  if (d_m >= 0.16) {
+    return 1.50;  // golden high-definition zone
+  }
+  return 0.60;  // very close / partly cropped: still usable but no longer decisive
+}
+
+// Task7 (fork hardening): from a weighted digit histogram, return the effective value. If the
+// dominant mode holds >=55% of the vote, trust it; otherwise fall back to the posterior
+// expectation E[D] so a near-tie cannot be decided by a couple of stray far-range detections.
+double fork_effective_value(
+  const std::array<double, 9> & votes,
+  int & out_mode,
+  double & out_mode_share)
+{
+  double sum = 0.0;
+  double exp_d = 0.0;
+  int mode = 0;
+  double mode_v = 0.0;
+  for (int c = 1; c <= 8; ++c) {
+    const double v = votes[static_cast<size_t>(c)];
+    sum += v;
+    exp_d += static_cast<double>(c) * v;
+    if (v > mode_v) {
+      mode_v = v;
+      mode = c;
+    }
+  }
+  out_mode = mode;
+  if (sum <= 1e-9) {
+    out_mode_share = 0.0;
+    return 0.0;
+  }
+  exp_d /= sum;
+  out_mode_share = mode_v / sum;
+  return (out_mode_share >= 0.55) ? static_cast<double>(mode) : exp_d;
+}
+
 }  // namespace
 
 BevDwaPlanner::BevDwaPlanner()
@@ -149,6 +216,12 @@ void BevDwaPlanner::reset(double now_sec, const VehiclePose2D & start_pose)
   locked_digit_misses_ = 0;
   cand_digit_val_ = 0;
   cand_digit_streak_ = 0;
+  digit_slots_.clear();
+  frame_ds_ = 0.0;
+  frame_dlat_ = 0.0;
+  frame_dyaw_ = 0.0;
+  digit_slowdown_cap_mps_ = 1e9;
+  split_dual_branch_frames_ = 0;
 
   has_prev_pose_ = start_pose.valid;
   prev_pose_ = start_pose;
@@ -414,9 +487,17 @@ int BevDwaPlanner::finalize_fork_decision()
     return 0;
   }
 
-  // Single-side missing-digit fallback uses E[missing] = 4.5
-  const double eff_left = left_ok ? static_cast<double>(best_left_digit_) : 4.5;
-  const double eff_right = right_ok ? static_cast<double>(best_right_digit_) : 4.5;
+  // Task7: ambiguous /胶着 fork votes decide by posterior expectation E[D] instead of a bare
+  // argmax that a couple of stray far-range detections could swing. Single-side missing still
+  // uses the documented E[missing] = 4.5 fallback.
+  int left_mode = 0;
+  int right_mode = 0;
+  double left_share = 0.0;
+  double right_share = 0.0;
+  const double left_ev = fork_effective_value(left_digit_votes_, left_mode, left_share);
+  const double right_ev = fork_effective_value(right_digit_votes_, right_mode, right_share);
+  const double eff_left = left_ok ? left_ev : 4.5;
+  const double eff_right = right_ok ? right_ev : 4.5;
 
   const double left_pen = (config_.fork_outer_branch < 0) ? config_.fork_outer_time_penalty_s : 0.0;
   const double right_pen = (config_.fork_outer_branch > 0) ? config_.fork_outer_time_penalty_s : 0.0;
@@ -557,19 +638,47 @@ void BevDwaPlanner::warp_and_fuse_bev(
   const float dt_f = static_cast<float>(clamp_d(dt, 0.0, 0.25));
   const float ttl_f = static_cast<float>(clamp_d(config_.bev_memory_ttl_sec, 0.20, 3.50));
 
+  // Task7: capture this frame's body-frame motion for digit-slot dead-reckoning. step() updates
+  // prev_pose_ later than the digit filter, so the tracker must consume these cached values.
+  frame_ds_ = 0.0;
+  frame_dlat_ = 0.0;
+  frame_dyaw_ = 0.0;
+
   if (has_prev_pose_ && pose.valid && dt > 0.0 && dt < 0.35) {
+    // Task1: switching between /odom_combined and /odom (or a single-frame yaw spike) injects a
+    // bogus +/-90deg step because the two topics have different yaw zero points. In that case do
+    // NOT difference the two poses; integrate the IMU/odom rates instead so the warp gate stays
+    // true and the blind-zone memory (mem_grid_) is NOT wiped by an all-UNKNOWN warped_grid.
+    const double raw_dth = wrap_angle_rad(pose.yaw - prev_pose_.yaw);
+    const bool cross_source = (pose.source_id != 0 && prev_pose_.source_id != 0 &&
+                               pose.source_id != prev_pose_.source_id);
+    const bool yaw_spike = (dt < 0.25 && std::abs(raw_dth) > 0.55);
+    const bool use_odom_fallback = (cross_source || yaw_spike);
+
     // Transform from current bumper frame to previous bumper frame
-    const double dth = wrap_angle_rad(pose.yaw - prev_pose_.yaw);
+    const double dth = use_odom_fallback
+      ? clamp_d(pose.angular_w * dt, -0.30, 0.30)
+      : raw_dth;
     const double dx_w = pose.x - prev_pose_.x;
     const double dy_w = pose.y - prev_pose_.y;
     const double cp = std::cos(prev_pose_.yaw);
     const double sp = std::sin(prev_pose_.yaw);
     // Motion of rear axle in previous vehicle frame
-    const double dx_prev = dx_w * cp + dy_w * sp;
-    const double dy_prev = -dx_w * sp + dy_w * cp;
+    double dx_prev = dx_w * cp + dy_w * sp;
+    double dy_prev = -dx_w * sp + dy_w * cp;
+    if (use_odom_fallback) {
+      dx_prev = pose.linear_v * dt;
+      dy_prev = 0.0;
+    }
     const double cd = std::cos(dth);
     const double sd = std::sin(dth);
     const double r2b = config_.rear_axle_to_bumper_m;
+
+    // Cache body-frame increment (dx_prev points along +d forward, dy_prev along +y left).
+    // This is the same increment used by the warp gate below, so it stays valid in fallback mode.
+    frame_ds_ = dx_prev;
+    frame_dlat_ = dy_prev;
+    frame_dyaw_ = dth;
 
     // Seamless blind-zone rolling local map across side & rear wheels (d in [-0.32, +0.55]m)
     // for BOTH blue track borders and red obstacles; erased instantly when re-entered into live FOV.
@@ -592,7 +701,13 @@ void BevDwaPlanner::warp_and_fuse_bev(
             const size_t pidx = static_cast<size_t>(pr * kBevCols + pc);
             const uint8_t prev_cell = mem_grid_[pidx];
             const float new_age = mem_age_[pidx] + dt_f;
-            if (prev_cell != BEV_UNKNOWN && new_age <= ttl_f) {
+            // Task6: keep full TTL only in the side/rear blind zone (|d|<=0.30m). Cells well
+            // ahead of the car use a short TTL so rotated memory cannot leave stair-step
+            // saw-tooth blue spikes in the forward lane.
+            const float cell_ttl = (d_cur > 0.30)
+              ? static_cast<float>(clamp_d(config_.forward_memory_ttl_sec, 0.20, 1.50))
+              : ttl_f;
+            if (prev_cell != BEV_UNKNOWN && new_age <= cell_ttl) {
               const size_t idx = static_cast<size_t>(r * kBevCols + c);
               warped_grid[idx] = prev_cell;
               warped_age[idx] = new_age;
@@ -771,6 +886,44 @@ std::array<uint8_t, kBevCells> BevDwaPlanner::clean_live_grid(
 
 void BevDwaPlanner::compute_distance_fields()
 {
+  // Task6: one-round 3x3 majority filter on the fused grid before the chamfer distance
+  // transforms. Nearest-neighbour rotation of the 1.5s memory map leaves 1-2 cell blue spikes
+  // along an otherwise clean white lane; those single spikes make dist_wall_m_ ~ 0 and reject
+  // every rollout arc (feas=0). A single majority pass removes isolated specks without
+  // eroding real continuous walls: change a WALL_BLUE cell only when >=5 of its 8 neighbours
+  // are FREE, and fill a FREE hole only when >=6 neighbours are WALL_BLUE.
+  std::array<uint8_t, kBevCells> filtered = fused_grid_;
+  for (int r = 1; r < kBevRows - 1; ++r) {
+    for (int c = 1; c < kBevCols - 1; ++c) {
+      const size_t idx = static_cast<size_t>(r * kBevCols + c);
+      const uint8_t center = fused_grid_[idx];
+      if (center != BEV_WALL_BLUE && center != BEV_FREE) {
+        continue;
+      }
+      int free_neighbors = 0;
+      int wall_neighbors = 0;
+      for (int dr = -1; dr <= 1; ++dr) {
+        for (int dc = -1; dc <= 1; ++dc) {
+          if (dr == 0 && dc == 0) {
+            continue;
+          }
+          const uint8_t nb = fused_grid_[static_cast<size_t>((r + dr) * kBevCols + (c + dc))];
+          if (nb == BEV_FREE) {
+            ++free_neighbors;
+          } else if (nb == BEV_WALL_BLUE) {
+            ++wall_neighbors;
+          }
+        }
+      }
+      if (center == BEV_WALL_BLUE && free_neighbors >= 5) {
+        filtered[idx] = BEV_FREE;
+      } else if (center == BEV_FREE && wall_neighbors >= 6) {
+        filtered[idx] = BEV_WALL_BLUE;
+      }
+    }
+  }
+  fused_grid_ = filtered;
+
   compute_chamfer_dt(fused_grid_, BEV_WALL_BLUE, dist_wall_m_);
   compute_chamfer_dt(fused_grid_, BEV_FREE, dist_free_m_);
   compute_chamfer_dt(fused_grid_, BEV_OBS_CONE, dist_cone_m_);
@@ -918,8 +1071,15 @@ void BevDwaPlanner::update_heading_and_topology(
   if (has_prev_pose_ && pose.valid && dt > 0.0 && dt < 0.35) {
     const double raw_dyaw = wrap_angle_rad(pose.yaw - prev_pose_.yaw);
     const double bias_corr = preflight_.gyro_calibrated ? (preflight_.gyro_bias_rps * dt) : 0.0;
-    dyaw = raw_dyaw - bias_corr;
-    if (std::abs(pose.linear_v) >= 0.015 || std::abs(raw_dyaw) >= 0.004) {
+    // Task1: never inject a +90deg step from /odom_combined <-> /odom source switching (the two
+    // topics have different yaw zeros) nor a single-frame spike. Integrate angular_w/linear_v.
+    const bool cross_source = (pose.source_id != 0 && prev_pose_.source_id != 0 &&
+                               pose.source_id != prev_pose_.source_id);
+    const bool yaw_spike = (dt < 0.25 && std::abs(raw_dyaw) > 0.55);
+    const bool use_odom_fallback = (cross_source || yaw_spike);
+    const double eff_raw_dyaw = use_odom_fallback ? pose.angular_w * dt : raw_dyaw;
+    dyaw = eff_raw_dyaw - bias_corr;
+    if (std::abs(pose.linear_v) >= 0.015 || std::abs(eff_raw_dyaw) >= 0.004) {
       rel_yaw_rad_ = wrap_angle_rad(rel_yaw_rad_ + dyaw);
       cum_abs_yaw_rad_ += std::abs(dyaw);
       phase_abs_yaw_rad_ += std::abs(dyaw);
@@ -928,7 +1088,7 @@ void BevDwaPlanner::update_heading_and_topology(
     const double dx = pose.x - prev_pose_.x;
     const double dy = pose.y - prev_pose_.y;
     const double ds_pos = std::hypot(dx, dy);
-    if (ds_pos > 1e-4 && ds_pos < 0.5) {
+    if (!use_odom_fallback && ds_pos > 1e-4 && ds_pos < 0.5) {
       ds_fwd = std::max(0.0, dx * std::cos(pose.yaw) + dy * std::sin(pose.yaw));
     } else if (pose.linear_v > 0.015) {
       ds_fwd = pose.linear_v * dt;
@@ -1068,19 +1228,37 @@ std::vector<GroundDetection> BevDwaPlanner::filter_and_lock_straight_digits(
   bool allow_digit_bonus)
 {
   std::vector<GroundDetection> out;
+  // Task7: no approach slowdown unless a disc is actually in the decision window this frame.
+  digit_slowdown_cap_mps_ = 1e9;
+
   if (!allow_digit_bonus) {
-    locked_digit_val_ = 0;
-    locked_digit_hits_ = 0;
-    locked_digit_misses_ = 0;
-    cand_digit_val_ = 0;
-    cand_digit_streak_ = 0;
+    // Bonus steering is disabled (yellow line / fork / near obstacle). Drop the tracker so a
+    // stale target cannot reappear when the gate reopens a few frames later.
+    digit_slots_.clear();
     return out;
   }
 
-  // Pick highest valid in-range straight digit this frame
-  int best_val = 0;
-  double best_y = 0.0;
-  double best_d = 0.0;
+  // --- 1) Dead-reckon each tracked disc into the current bumper frame ------------------------
+  // A world-fixed point at (d_old,y_old) last frame appears at (d_new,y_new) now after the body
+  // moved (frame_ds_ forward, frame_dlat_ left) and rotated (frame_dyaw_, CCW positive).
+  const double cd = std::cos(frame_dyaw_);
+  const double sd = std::sin(frame_dyaw_);
+  constexpr size_t kMaxSlots = 3;
+  for (auto & slot : digit_slots_) {
+    const double d_old = slot.d_m - frame_ds_;
+    const double y_old = slot.y_m - frame_dlat_;
+    slot.d_m = d_old * cd + y_old * sd;
+    slot.y_m = -d_old * sd + y_old * cd;
+    slot.miss_frames++;
+  }
+
+  // --- 2) Associate this frame's detections to slots (nearest, Euclid < 0.14 m) -------------
+  struct Obs
+  {
+    GroundDetection gd;
+    double w;
+  };
+  std::vector<Obs> obs;
   for (const auto & gd : valid_digits) {
     if (gd.type != SemanticObjectType::BONUS_DIGIT || gd.digit < 1 || gd.digit > 8) {
       continue;
@@ -1088,103 +1266,156 @@ std::vector<GroundDetection> BevDwaPlanner::filter_and_lock_straight_digits(
     if (gd.confidence < config_.digit_min_conf) {
       continue;
     }
-    if (gd.d_bumper_m < 0.18 || gd.d_bumper_m > 0.90) {
+    // Wider than the old [0.18,0.90]: far frames are low-weight "early warning" observations,
+    // and very close / partly cropped frames are still usable at reduced weight.
+    if (gd.d_bumper_m < 0.06 || gd.d_bumper_m > 1.25) {
       continue;
     }
     if (std::abs(gd.y_lat_m) > config_.max_digit_lateral_shift_m + 0.06) {
       continue;
     }
-    if (gd.digit > best_val) {
-      best_val = gd.digit;
-      best_y = gd.y_lat_m;
-      best_d = gd.d_bumper_m;
-    }
+    const double w = clamp_d(gd.confidence, 0.20, 1.0) * digit_dist_weight(gd.d_bumper_m);
+    obs.push_back({gd, w});
   }
 
-  // Multi-frame lock: require 3 consecutive frames to acquire; once locked, NEVER jump
-  // to a lower same-row digit when YOLO flickers for 1-5 frames!
-  if (locked_digit_val_ > 0) {
-    bool seen_locked = false;
-    for (const auto & gd : valid_digits) {
-      if (gd.type == SemanticObjectType::BONUS_DIGIT && gd.digit == locked_digit_val_ &&
-        gd.confidence >= config_.digit_min_conf && gd.d_bumper_m >= 0.14 && gd.d_bumper_m <= 0.95)
-      {
-        locked_digit_y_ = 0.65 * locked_digit_y_ + 0.35 * gd.y_lat_m;
-        locked_digit_d_ = gd.d_bumper_m;
-        locked_digit_misses_ = 0;
-        locked_digit_hits_++;
-        seen_locked = true;
-        break;
+  for (size_t i = 0; i < obs.size(); ++i) {
+    size_t best_slot = digit_slots_.size();
+    double best_dist2 = 0.14 * 0.14;
+    for (size_t s = 0; s < digit_slots_.size(); ++s) {
+      const double dd = obs[i].gd.d_bumper_m - digit_slots_[s].d_m;
+      const double dy = obs[i].gd.y_lat_m - digit_slots_[s].y_m;
+      const double dist2 = dd * dd + dy * dy;
+      if (dist2 < best_dist2) {
+        best_dist2 = dist2;
+        best_slot = s;
       }
     }
-    if (!seen_locked) {
-      // Only promote to a strictly HIGHER digit if seen 3 frames in a row
-      if (best_val > locked_digit_val_) {
-        if (best_val == cand_digit_val_) {
-          cand_digit_streak_++;
-        } else {
-          cand_digit_val_ = best_val;
-          cand_digit_streak_ = 1;
-        }
-        if (cand_digit_streak_ >= 3) {
-          locked_digit_val_ = best_val;
-          locked_digit_y_ = best_y;
-          locked_digit_d_ = best_d;
-          locked_digit_hits_ = 3;
-          locked_digit_misses_ = 0;
-          cand_digit_val_ = 0;
-          cand_digit_streak_ = 0;
-          seen_locked = true;
-        }
+    if (best_slot == digit_slots_.size()) {
+      if (digit_slots_.size() >= kMaxSlots) {
+        continue;  // no free slot for a brand-new disc
       }
-      if (!seen_locked) {
-        locked_digit_misses_++;
-        if (locked_digit_misses_ >= 6 || locked_digit_d_ < 0.16) {
-          locked_digit_val_ = 0;
-          locked_digit_hits_ = 0;
-          locked_digit_misses_ = 0;
-        }
-      }
+      DigitTrackSlot ns;
+      ns.d_m = obs[i].gd.d_bumper_m;
+      ns.y_m = obs[i].gd.y_lat_m;
+      digit_slots_.push_back(ns);
+      best_slot = digit_slots_.size() - 1;
     }
-  } else if (best_val > 0) {
-    if (best_val == cand_digit_val_) {
-      cand_digit_streak_++;
+    DigitTrackSlot & slot = digit_slots_[best_slot];
+    slot.d_m = 0.55 * slot.d_m + 0.45 * obs[i].gd.d_bumper_m;
+    slot.y_m = 0.55 * slot.y_m + 0.45 * obs[i].gd.y_lat_m;
+    slot.votes[static_cast<size_t>(obs[i].gd.digit)] += obs[i].w;
+    slot.obs_count++;
+    slot.peak_w = std::max(slot.peak_w, obs[i].w);
+    slot.miss_frames = 0;
+  }
+
+  // --- 3) Expire stale slots -----------------------------------------------------------------
+  std::vector<DigitTrackSlot> alive;
+  for (const auto & slot : digit_slots_) {
+    if (slot.d_m < 0.06 || slot.miss_frames >= 8) {
+      continue;
+    }
+    alive.push_back(slot);
+  }
+  digit_slots_.swap(alive);
+
+  // --- 4) Per-slot estimate: dominant mode vs. posterior expectation -------------------------
+  struct Cand
+  {
+    size_t slot;
+    double value;
+    double conf;
+  };
+  std::vector<Cand> cands;
+  for (size_t s = 0; s < digit_slots_.size(); ++s) {
+    DigitTrackSlot & slot = digit_slots_[s];
+    double sum = 0.0;
+    int mode = 0;
+    double mode_v = 0.0;
+    double exp_d = 0.0;
+    for (int c = 1; c <= 8; ++c) {
+      const double v = slot.votes[static_cast<size_t>(c)];
+      sum += v;
+      if (v > mode_v) {
+        mode_v = v;
+        mode = c;
+      }
+      exp_d += static_cast<double>(c) * v;
+    }
+    if (sum <= 1e-9 || slot.d_m > 0.90) {
+      continue;  // no votes yet, or too far to steer toward
+    }
+    exp_d /= sum;
+    const double p_mode = mode_v / sum;
+
+    // Freeze identity once we are in decision range so last-10cm crop / label flicker cannot
+    // flip the choice. A once-only distant "8" never freezes (peak_w stays tiny).
+    if (slot.d_m <= 0.28 && slot.locked_digit == 0 && slot.peak_w >= 0.30) {
+      slot.locked_digit = mode;
+    }
+
+    double value;
+    double conf;
+    if (slot.locked_digit > 0) {
+      value = static_cast<double>(slot.locked_digit);
+      conf = 0.90;
+    } else if (p_mode >= 0.55) {
+      value = static_cast<double>(mode);
+      conf = clamp_d(p_mode, 0.0, 1.0);
     } else {
-      cand_digit_val_ = best_val;
-      cand_digit_streak_ = 1;
+      value = exp_d;  // ambiguous: choose by mathematical expectation
+      conf = 0.55;
     }
-    if (cand_digit_streak_ >= 3) {
-      locked_digit_val_ = best_val;
-      locked_digit_y_ = best_y;
-      locked_digit_d_ = best_d;
-      locked_digit_hits_ = 3;
-      locked_digit_misses_ = 0;
-      cand_digit_val_ = 0;
-      cand_digit_streak_ = 0;
+    const bool eligible = (slot.obs_count >= 2) || (slot.peak_w >= 0.30);
+    if (!eligible) {
+      continue;
     }
-  } else {
-    cand_digit_val_ = 0;
-    cand_digit_streak_ = 0;
+    cands.push_back({s, value, conf});
   }
 
-  if (locked_digit_val_ > 0) {
-    GroundDetection locked{};
-    locked.type = SemanticObjectType::BONUS_DIGIT;
-    locked.digit = locked_digit_val_;
-    locked.confidence = 0.90;
-    locked.d_bumper_m = locked_digit_d_;
-    locked.y_lat_m = locked_digit_y_;
-    out.push_back(locked);
+  // --- 5) Approach-window smooth slowdown (consumed by step's speed envelope) ---------------
+  for (const auto & slot : digit_slots_) {
+    if (slot.d_m >= 0.22 && slot.d_m <= 0.60 &&
+      (slot.locked_digit == 0 || slot.d_m > 0.22))
+    {
+      digit_slowdown_cap_mps_ = config_.digit_approach_speed_mps;
+    }
+  }
 
-    // Also pass through any genuinely visible smaller same-row digit for anti-dual-cover
-    for (const auto & gd : valid_digits) {
-      if (gd.type == SemanticObjectType::BONUS_DIGIT &&
-        gd.digit > 0 && gd.digit < locked_digit_val_ &&
-        gd.confidence >= config_.digit_min_conf &&
-        std::abs(gd.d_bumper_m - locked_digit_d_) <= 0.22)
-      {
-        out.push_back(gd);
-      }
+  // --- 6) Press the disc with the highest estimated value -----------------------------------
+  if (cands.empty()) {
+    return out;
+  }
+  size_t best = 0;
+  for (size_t i = 1; i < cands.size(); ++i) {
+    if (cands[i].value > cands[best].value) {
+      best = i;
+    }
+  }
+  const DigitTrackSlot & tgt = digit_slots_[cands[best].slot];
+  GroundDetection main{};
+  main.type = SemanticObjectType::BONUS_DIGIT;
+  main.digit = static_cast<int>(std::lround(cands[best].value));
+  main.digit = std::max(1, std::min(8, main.digit));
+  main.confidence = cands[best].conf;
+  main.d_bumper_m = tgt.d_m;
+  main.y_lat_m = tgt.y_m;
+  out.push_back(main);
+
+  // Same-row neighbours -> anti-dual-cover push-away (downstream only reads y_lat_m).
+  for (size_t i = 0; i < cands.size(); ++i) {
+    if (i == best) {
+      continue;
+    }
+    const DigitTrackSlot & other = digit_slots_[cands[i].slot];
+    if (std::abs(other.d_m - tgt.d_m) <= 0.22) {
+      GroundDetection nb{};
+      nb.type = SemanticObjectType::BONUS_DIGIT;
+      nb.digit = std::max(1, std::min(8, static_cast<int>(std::lround(cands[i].value))));
+      nb.confidence = cands[i].conf;
+      nb.d_bumper_m = other.d_m;
+      nb.y_lat_m = other.y_m;
+      out.push_back(nb);
     }
   }
   return out;
@@ -1964,21 +2195,12 @@ void BevDwaPlanner::compute_geodesic_progress_field(
         }
       }
     }
-  } else if (phase_ != TopologyPhase::FORK_T_RIGHT_TURN) {
-    // Single-sided window glare guard: ONLY trigger on a genuine straight corridor continuing
-    // past d >= 0.78m where one edge stays steady to d >= 0.75m while the opposite edge jumps > 16cm.
-    double glare_straight_len = 0.0;
-    for (double dm = 0.10; dm <= 0.90; dm += 0.02) {
-      int rr = 0, cc = 0;
-      if (!metric_to_cell(dm, 0.0, rr, cc)) {
-        break;
-      }
-      if (fused_grid_[static_cast<size_t>(rr * kBevCols + cc)] == BEV_WALL_BLUE) {
-        break;
-      }
-      glare_straight_len = dm;
-    }
-    if (glare_straight_len >= 0.76) {
+  } else if (glare_prior_phase_allowed(phase_)) {
+    // Task6: local constant-width geometric prior, now active in ALL non-fork/T bend phases
+    // (not only on a 0.76m+ straight). A single-side boundary blowout that makes the lane wider
+    // than nominal+0.08m is treated as glare and cropped back to nominal+0.04m.
+    // (The old glare_straight_len>=0.76 gate is removed; the per-row edge scan below is the guard.)
+    {
       bool has_prev_edges = false;
       double prev_yl = 0.0, prev_yr = 0.0;
       bool glare_left = false;
@@ -2007,9 +2229,13 @@ void BevDwaPlanner::compute_geodesic_progress_field(
             const double d_yl = yl - prev_yl;
             const double d_yr = yr - prev_yr;
             if (!glare_left && !glare_right) {
-              if (d_yl > 0.16 && std::abs(d_yr) < 0.03) {
+              // Task6: require BOTH a single-side edge jump > 0.14m AND an over-wide span
+              // (> nominal+0.08m) so a legitimately wide bend is never cropped.
+              const double row_width = yl - yr;
+              const bool over_wide = row_width > (config_.nominal_lane_width_m + 0.08);
+              if (over_wide && d_yl > 0.14 && std::abs(d_yr) < 0.05) {
                 glare_left = true;
-              } else if (-d_yr > 0.16 && std::abs(d_yl) < 0.03) {
+              } else if (over_wide && -d_yr > 0.14 && std::abs(d_yl) < 0.05) {
                 glare_right = true;
               }
             }
@@ -2275,14 +2501,25 @@ void BevDwaPlanner::evaluate_two_stage_candidate(
       curr_dne_r = std::min(curr_dne_r, dne_val);
     }
   }
-  const double curr_eff_clr = std::min({
+  // Task2: separate FRONT (b=0) from REAR (b=1,2) clearance so a rear inner-wheel graze
+  // cannot be mistaken for the car nose being buried in the wall.
+  const double curr_front_eff_clr = std::min({
     (curr_dw_f - r_car) - config_.wall_hard_margin_m,
     (curr_dc_f - r_car) - config_.cone_hard_margin_m,
-    (curr_dne_f - r_car) - config_.no_entry_hard_margin_m,
+    (curr_dne_f - r_car) - config_.no_entry_hard_margin_m});
+  const double curr_rear_eff_clr = std::min({
     (curr_dw_r - r_car) - config_.rear_wall_hard_margin_m,
     (curr_dc_r - r_car) - config_.rear_cone_hard_margin_m,
     (curr_dne_r - r_car) - config_.rear_no_entry_hard_margin_m});
+  const double curr_eff_clr = std::min(curr_front_eff_clr, curr_rear_eff_clr);
 
+  // Two-stage candidate: curvature steps at s_split (the servo lag is already
+  // modelled by s_lag and the execution-layer Smith predictor). A steering-rate
+  // ramp was tried here (Task3 in the AIC 2026 checklist) but withdrawn: the
+  // checklist's 8.0 was (1/m)/s mislabelled as (1/m)/m, which at v~0.30 m/s is
+  // ~26 (1/m)/m. Using 8.0 made the planner believe a full -2.80 -> +2.38 swing
+  // needs ~65 cm, so tight S-curves were predicted infeasible (feas=0) and the
+  // car drove off track in closed-loop sim. Keep smooth_pen / v_bend only.
   for (int step = 1; step <= max_steps; ++step) {
     const double s = static_cast<double>(step) * ds;
     const double prev_s = static_cast<double>(step - 1) * ds;
@@ -2490,8 +2727,14 @@ void BevDwaPlanner::evaluate_two_stage_candidate(
 
   const double smooth_pen =
     0.07 * std::abs(kappa1 - prev_kappa_) +
-    0.03 * std::abs(kappa2 - kappa1) +
+    0.10 * std::abs(kappa2 - kappa1) +   // Task3: was 0.03, discourages "straight then yank" trajectories
     0.025 * std::abs(kappa1);
+
+  // Task2: a large k1 opposite in sign to k2 is a violent counter-steer that kicks the car
+  // nose toward the OUTER wall (the classic inner-rear-wheel-graze overreaction). Penalize it.
+  const double reverse_steer_pen =
+    (kappa1 * kappa2 < -1.0) ? 8.0 * std::abs(kappa1) :
+    ((kappa1 * kappa2 < 0.0) ? 4.0 * std::abs(kappa1) : 0.0);
 
   const double c_bias = clamp_d(config_.centerline_bias, 0.0, 1.5);
   const double c_scale = (allow_digit_bonus && !straight_digits.empty()) ? 0.35 : 1.0;
@@ -2509,30 +2752,41 @@ void BevDwaPlanner::evaluate_two_stage_candidate(
       cost_branch +
       best_digit_bonus -
       smooth_pen;
-  } else if (curr_eff_clr < 0.005) {
-    // Off-track / wall-graze recovery: prioritize immediate near-field clearance gain back onto BEV_FREE
+  } else if (curr_eff_clr < 0.005 && curr_front_eff_clr < 0.005) {
+    // Task2 scenario B: FRONT wheel genuinely buried in the wall/obstacle (both the combined
+    // s=0 clearance and the front-only clearance are negative). Recovery is dominated by getting
+    // the FRONT back onto BEV_FREE plus forward geodesic progress; rear clearance weight is
+    // reduced, and violent reverse-steer is penalized so the nose does not pile into the
+    // opposite outer wall.
     const double eff_prog = std::max(progress_m, rec_progress);
     const double rec_delta = clr_near_end - clr_start;
-    score = 16.0 * clr_near_end +
-      10.0 * rec_delta +
-      8.0 * min_eff_clr +
-      5.5 * safe_len +
-      4.0 * eff_prog -
+    score = 12.0 * clr_near_end +
+      6.0 * rec_delta +
+      4.0 * min_eff_clr +
+      4.0 * safe_len +
+      7.0 * eff_prog -
       0.5 * soft_total -
       3.5 * cost_heading -
       cost_branch -
-      0.3 * smooth_pen;
+      0.3 * smooth_pen -
+      reverse_steer_pen;
   } else {
-    // On-road tight-bend fallback (candidate-independent, curr_eff_clr >= 5mm):
-    // maximize collision-free safe_len & progress while strongly penalizing deep wall plunges and heading error.
+    // Task2 scenario A: front wheel is still on the white lane (curr_front_eff_clr >= 0.005).
+    // Either only the mid/rear wheels grazed the INNER wall on a tight bend (curr_rear_eff_clr
+    // < 0.005), or the car is clear at s=0 but a distant hit made hard_ok false. In both cases
+    // stay in the bend (keep steering with k2), never counter-steer the nose into the outer
+    // wall just to buy 2cm of rear clearance.
     const double eff_prog = std::max(progress_m, rec_progress);
+    const double rear_graze_boost = (curr_rear_eff_clr < 0.005) ? 2.0 : 0.0;
     score = 10.0 * safe_len +
       6.0 * eff_prog +
       28.0 * min_eff_clr -
       0.4 * soft_total -
       3.5 * cost_heading -
       cost_branch -
-      0.2 * smooth_pen;
+      0.2 * smooth_pen -
+      reverse_steer_pen +
+      rear_graze_boost;
   }
 
   out_cand.progress_m = progress_m;
@@ -2623,7 +2877,15 @@ BevDwaPlanResult BevDwaPlanner::step(
     (phase_ == TopologyPhase::RB1_APPROACH) ||
     (phase_ == TopologyPhase::RB2_APPROACH);
   if (waiting_decision_phase && !is_holding_yellow_stop && !yellow_ahead) {
-    const bool split_open = (width_m > 0.56) || (left_branch_open && right_branch_open);
+    // Task6: a single oversized white blob (e.g. glare) must NOT be read as a fork. Require a
+    // genuine left+right separated dual branch that persists for >= 3 consecutive frames.
+    const bool dual_branch = left_branch_open && right_branch_open;
+    if (dual_branch) {
+      split_dual_branch_frames_ = std::min(split_dual_branch_frames_ + 1, 3);
+    } else {
+      split_dual_branch_frames_ = 0;
+    }
+    const bool split_open = (split_dual_branch_frames_ >= 3) && (width_m > 0.56);
     const bool votes_ready =
       (best_left_votes_ >= config_.fork_min_votes) ||
       (best_right_votes_ >= config_.fork_min_votes);
@@ -3096,6 +3358,30 @@ BevDwaPlanResult BevDwaPlanner::step(
   }
   if (!res.has_feasible_arc) {
     v_target = std::min(v_target, config_.creep_speed_mps);
+  }
+
+  // Task3: in a curve (or when the straight-ahead view is short) the second half of the bend
+  // is outside the FOV. Cap by the visible straight run so the car does not blindly accelerate
+  // to cruise speed in the middle of a U-turn / S-curve and overshoot into the outer wall.
+  const bool in_curve_phase =
+    (phase_ == TopologyPhase::RB_UTURN) ||
+    (phase_ == TopologyPhase::FORK_S_CURVE) ||
+    (phase_ == TopologyPhase::FORK_LEFT_UTURN) ||
+    (phase_ == TopologyPhase::RB1_ACTIVE) ||
+    (phase_ == TopologyPhase::RB2_ACTIVE);
+  if ((in_curve_phase || straight_free_len_m < 0.70) && straight_free_len_m < 0.95) {
+    const double v_bend = clamp_d(
+      config_.creep_speed_mps + (config_.cruise_speed_mps - config_.creep_speed_mps) *
+        (straight_free_len_m / 0.95),
+      config_.creep_speed_mps, config_.cruise_speed_mps);
+    v_target = std::min(v_target, v_bend);
+  }
+
+  // Task7: while a Bonus disc sits in the [0.22,0.60] decision window, slow down smoothly so
+  // the near-range (clear) frames can out-vote a distant mis-read before we commit. Applied via
+  // min() and the existing monotonic slew limiter => no discontinuity in vehicle motion.
+  if (digit_slowdown_cap_mps_ < 1e8) {
+    v_target = std::min(v_target, digit_slowdown_cap_mps_);
   }
 
   // Yellow line smooth pre-brake envelope

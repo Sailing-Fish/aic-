@@ -38,6 +38,8 @@ line_follower_node:
     bev_memory_ttl_sec: 1.50
     bev_centerline_bias: 0.60
     bev_rollout_horizon_m: 0.85
+    # Task6: shorter TTL for the forward (non-blind) BEV cells to kill rotation-memory saw-tooth.
+    forward_memory_ttl_sec: 0.40
     enable_anti_stall_escape: true
     roi_top_ratio: 0.68
     roi_bottom_ratio: 0.18
@@ -179,6 +181,8 @@ line_follower_node:
     fork_min_votes: 2
     digit_min_conf: 0.35
     max_digit_lateral_shift_m: 0.12
+    # Task7: smooth speed cap while a digit disc is in the d∈[0.22,0.60]m decision window.
+    digit_approach_speed_mps: 0.20
     crc_yellow_pad_y_px: 0.0
 
 cmd_mux_node:

@@ -1142,9 +1142,15 @@ void test_bev_dwa_first_principles_and_execution()
     auto wide_rb = make_straight_grid(0.35);  // 0.70m wide split throat
     GroundDetection r2{SemanticObjectType::BONUS_DIGIT, 2, 0.45, 0.55, +0.16, 0.04, 0.04, 1, 0.1};
     GroundDetection r5{SemanticObjectType::BONUS_DIGIT, 5, 0.45, 0.55, -0.16, 0.04, 0.04, 2, 0.1};
-    rb_planner.step(wide_rb, VehiclePose2D{true, 0.10, 0.0, 0.0, 0.30, 0.0, 0.1}, {r2, r5}, false, false, 0.0, 1e9, false, 0.1);
-    const BevDwaPlanResult rb_res = rb_planner.step(
-      wide_rb, VehiclePose2D{true, 0.20, 0.0, 0.0, 0.30, 0.0, 0.2}, {r2, r5}, false, false, 0.0, 1e9, false, 0.2);
+    // Task6: a genuine left+right separated dual branch must persist >= 3 consecutive frames
+    // before the glare-false-positive guard releases the autonomous fork/roundabout entry.
+    // Feed the wide split throat for 5 frames so the hysteresis is satisfied.
+    BevDwaPlanResult rb_res{};
+    for (int i = 1; i <= 5; ++i) {
+      rb_res = rb_planner.step(
+        wide_rb, VehiclePose2D{true, 0.10 * i, 0.0, 0.0, 0.30, 0.0, 0.1 * i},
+        {r2, r5}, false, false, 0.0, 1e9, false, 0.1 * i);
+    }
     CHECK(rb_res.phase == TopologyPhase::RB1_ACTIVE);
     CHECK(rb_res.committed_branch == +1);  // R=5 > L=2 -> commits right autonomously!
 
@@ -1374,6 +1380,283 @@ void test_bev_dwa_first_principles_and_execution()
   }
 }
 
+// ============================================================================
+// AIC 2026 root-cause fix regression tests (checklist gate Test A-E).
+// These exercise the P0/P1/P2 changes made for the finals refactor. Each
+// assertion was calibrated against a standalone diagnostic build first, so the
+// expected numbers are observed behaviour, not guesses.
+// ============================================================================
+
+std::array<uint8_t, line_follower::kBevCells> nt_make_straight(double half_w_m)
+{
+  std::array<uint8_t, line_follower::kBevCells> g{};
+  g.fill(line_follower::BEV_WALL_BLUE);
+  for (int r = 0; r < line_follower::kBevRows; ++r) {
+    for (int c = 0; c < line_follower::kBevCols; ++c) {
+      double d = 0.0, y = 0.0;
+      line_follower::BevDwaPlanner::cell_to_metric(r, c, d, y);
+      if (d >= -0.35 && d <= 1.24 && std::abs(y) <= half_w_m) {
+        g[static_cast<size_t>(r * line_follower::kBevCols + c)] = line_follower::BEV_FREE;
+      }
+    }
+  }
+  return g;
+}
+
+// 90-degree bend: vertical approach (|y|<=0.215) plus one horizontal arm.
+// left=false -> right arm (y<0); left=true -> left arm (y>0).
+std::array<uint8_t, line_follower::kBevCells> nt_make_bend(bool left)
+{
+  std::array<uint8_t, line_follower::kBevCells> g{};
+  g.fill(line_follower::BEV_WALL_BLUE);
+  for (int r = 0; r < line_follower::kBevRows; ++r) {
+    for (int c = 0; c < line_follower::kBevCols; ++c) {
+      double d = 0.0, y = 0.0;
+      line_follower::BevDwaPlanner::cell_to_metric(r, c, d, y);
+      const bool in_v = (d >= -0.30 && d <= 0.52 && std::abs(y) <= 0.215);
+      const bool in_h = left
+        ? (d >= 0.18 && d <= 0.61 && y >= -0.18 && y <= 0.80)
+        : (d >= 0.18 && d <= 0.61 && y >= -0.80 && y <= 0.18);
+      if (in_v || in_h) {
+        g[static_cast<size_t>(r * line_follower::kBevCols + c)] = line_follower::BEV_FREE;
+      }
+    }
+  }
+  return g;
+}
+
+// Test A: switching /odom_combined -> /odom with a spurious +/-90 deg yaw jump
+// must neither inject that jump into the topology compass nor evaporate the
+// blind-zone BEV memory.
+void test_aic2026_A_source_switch_no_yaw_jump()
+{
+  using line_follower::BevDwaConfig;
+  using line_follower::BevDwaPlanner;
+  using line_follower::VehiclePose2D;
+  using line_follower::BEV_UNKNOWN;
+  using line_follower::BEV_WALL_BLUE;
+  using line_follower::kBevCols;
+  using line_follower::kBevRows;
+
+  BevDwaConfig cfg{};
+  cfg.track_mode = "fork";
+  BevDwaPlanner pl(cfg);
+  VehiclePose2D p0{true, 0.0, 0.0, 0.0, 0.15, 0.0, 0.0};
+  p0.source_id = 1;  // /odom_combined (EKF)
+  pl.reset(0.0, p0);
+
+  const auto full = nt_make_straight(0.215);
+  VehiclePose2D p1{true, 0.005, 0.0, 0.0, 0.15, 0.0, 0.033};
+  p1.source_id = 1;
+  pl.step(full, p1, {}, false, false, 0.0, 1e9, false, 0.033);
+  const double yaw_before = pl.cum_abs_yaw_rad();
+
+  // Frame 2: switch to /odom (source 2) with a spurious +90 deg yaw jump.
+  // Blind the under-car region in the live grid (UNKNOWN) so any surviving
+  // cells there can ONLY come from warp_and_fuse_bev() memory.
+  auto blind = full;
+  for (int r = 0; r < kBevRows; ++r) {
+    for (int c = 0; c < kBevCols; ++c) {
+      double d = 0.0, y = 0.0;
+      BevDwaPlanner::cell_to_metric(r, c, d, y);
+      if (d < 0.02) {
+        blind[static_cast<size_t>(r * kBevCols + c)] = BEV_UNKNOWN;
+      }
+    }
+  }
+  const double kPi = 3.14159265358979323846;
+  VehiclePose2D p2{true, 0.010, 0.0, kPi / 2.0, 0.15, 0.4, 0.066};
+  p2.source_id = 2;  // /odom (raw)
+  pl.step(blind, p2, {}, false, false, 0.0, 1e9, false, 0.066);
+
+  // The +/-90 deg jump (1.57 rad) must NOT be injected; only angular_w*dt (~0.013).
+  const double dyaw = pl.cum_abs_yaw_rad() - yaw_before;
+  CHECK(dyaw < 0.20);
+  CHECK(std::abs(pl.rel_yaw_rad()) < 0.20);
+
+  // Blind-zone memory must survive. Pristine skipped the whole warp when
+  // |dth|>0.65 and wiped mem_grid_ to UNKNOWN, so this count would be 0.
+  int blind_walls = 0;
+  const auto & fused = pl.fused_grid();
+  for (int r = 0; r < kBevRows; ++r) {
+    for (int c = 0; c < kBevCols; ++c) {
+      double d = 0.0, y = 0.0;
+      BevDwaPlanner::cell_to_metric(r, c, d, y);
+      if (d >= -0.30 && d < 0.02 && std::abs(y) > 0.25 &&
+          fused[static_cast<size_t>(r * kBevCols + c)] == BEV_WALL_BLUE) {
+        ++blind_walls;
+      }
+    }
+  }
+  CHECK(blind_walls > 1000);
+}
+
+// Test B: on a right bend, scraping the inner (right) wall with the REAR
+// circles while the FRONT circle is still clear must keep turning right —
+// never slam a full-left reverse steer that drives the nose into the outer wall.
+void test_aic2026_B_inner_graze_no_reverse_steer()
+{
+  using line_follower::BevDwaConfig;
+  using line_follower::BevDwaPlanner;
+  using line_follower::VehiclePose2D;
+  using line_follower::BEV_WALL_BLUE;
+  using line_follower::kBevCols;
+  using line_follower::kBevRows;
+
+  BevDwaConfig cfg{};
+  cfg.track_mode = "fork";
+  cfg.cruise_speed_mps = 0.44;
+  const auto g = nt_make_bend(false);  // right 90-deg bend
+
+  BevDwaPlanner clean(cfg);
+  clean.reset(0.0, VehiclePose2D{true, 0.0, 0.0, 0.0, 0.40, 0.0, 0.0});
+  const auto rc = clean.step(g, VehiclePose2D{true, 0.02, 0.0, 0.0, 0.40, 0.0, 0.05},
+                             {}, false, false, 0.0, 1e9, false, 0.05);
+  CHECK(rc.has_feasible_arc);
+  CHECK(rc.chosen_kappa < 0.0);  // baseline: right turn
+
+  // Pinch the RIGHT inner wall of the vertical approach so the rear circles
+  // graze the inner bend while the front circle stays clear.
+  auto g2 = g;
+  for (int r = 0; r < kBevRows; ++r) {
+    for (int c = 0; c < kBevCols; ++c) {
+      double d = 0.0, y = 0.0;
+      BevDwaPlanner::cell_to_metric(r, c, d, y);
+      if (d >= -0.30 && d <= 0.18 && y < -0.13 && y > -0.80) {
+        g2[static_cast<size_t>(r * kBevCols + c)] = BEV_WALL_BLUE;
+      }
+    }
+  }
+  BevDwaPlanner graze(cfg);
+  graze.reset(0.0, VehiclePose2D{true, 0.0, 0.0, 0.0, 0.40, 0.0, 0.0});
+  const auto rg = graze.step(g2, VehiclePose2D{true, 0.02, 0.0, 0.0, 0.40, 0.0, 0.05},
+                             {}, false, false, 0.0, 1e9, false, 0.05);
+  // After the steering-rate ramp was withdrawn, the optimum for this rear-graze
+  // geometry is k1=0.0 (straight-in) + k2<0 (commit to the right bend in stage
+  // 2).  What must be forbidden is a forward-LEFT reverse slam (k1=+2.38) that
+  // would drive the nose into the outer wall — task 2's three-way score split.
+  // A small right steer (k1<0) is equally acceptable, hence <= 0.0 not < 0.0.
+  CHECK(rg.chosen_kappa <= 0.0);  // no +2.38 reverse slam; k1=0 is correct here
+  CHECK(rg.chosen_kappa > -3.0);  // no right full-lock overshoot
+  CHECK(rg.chosen_kappa2 < 0.0);  // stage 2 still turns right into the bend
+}
+
+// Test C (revised): the checklist's steering-rate ramp was withdrawn (its 8.0
+// was (1/m)/s mislabelled as (1/m)/m, ~26 (1/m)/m at v~0.30 m/s; keeping 8.0
+// made tight S-curves infeasible). Guard that the plain two-stage rollout still
+// produces a feasible, correctly-signed left turn without any dk_rate_per_m
+// field in the config (a stale reference would fail -Werror at compile time).
+void test_aic2026_C_two_stage_rollout_no_steering_ramp()
+{
+  using line_follower::BevDwaConfig;
+  using line_follower::BevDwaPlanner;
+  using line_follower::VehiclePose2D;
+
+  BevDwaConfig cfg{};
+  cfg.track_mode = "fork";
+  cfg.cruise_speed_mps = 0.44;
+  BevDwaPlanner pl(cfg);
+  pl.reset(0.0, VehiclePose2D{true, 0.0, 0.0, 0.0, 0.40, 0.0, 0.0});
+  const auto g = nt_make_bend(true);  // left 90-deg bend
+  const auto r = pl.step(g, VehiclePose2D{true, 0.02, 0.0, 0.0, 0.40, 0.0, 0.05},
+                         {}, false, false, 0.0, 1e9, false, 0.05);
+  CHECK(r.has_feasible_arc);
+  CHECK(r.chosen_kappa > 0.0);  // left bend must turn left, not straight
+}
+
+// Test D: distance/confidence-weighted spatial-bin voting must slow the car in
+// the d in [0.22,0.60] approach window and overturn a far-distance "8" misread
+// with near, clear frames to pick the highest-value disc (6).
+void test_aic2026_D_digit_slowdown_and_flip()
+{
+  using line_follower::BevDwaConfig;
+  using line_follower::BevDwaPlanner;
+  using line_follower::VehiclePose2D;
+  using line_follower::GroundDetection;
+  using line_follower::SemanticObjectType;
+
+  BevDwaConfig cfg{};
+  cfg.track_mode = "fork";
+  cfg.digit_approach_speed_mps = 0.20;
+  BevDwaPlanner pl(cfg);
+  pl.reset(0.0, VehiclePose2D{true, 0.0, 0.0, 0.0, 0.30, 0.0, 0.0});
+  const auto g = nt_make_straight(0.215);
+
+  const double kStep = 0.05;  // pose.x advance / frame -> frame_ds_ = 0.05
+  double t = 0.10;
+  double x = 0.0;
+  int far_target = 0;
+  // 3 FAR misreads of "8" on the left disc (d 0.70 -> 0.60, weight 0.20).
+  for (int i = 0; i < 3; ++i) {
+    x += kStep; t += 0.10;
+    const double d = 0.70 - kStep * i;
+    GroundDetection far{SemanticObjectType::BONUS_DIGIT, 8, 0.90, d, -0.10, 0.04, 0.04, 1, t};
+    const auto r = pl.step(g, VehiclePose2D{true, x, 0.0, 0.0, 0.30, 0.0, t}, {far},
+                           false, false, 0.0, 1e9, false, t);
+    if (r.digit_target_active && r.target_digit == 8) {
+      far_target = 8;
+    }
+  }
+  CHECK(far_target == 8);  // the far misread DID lock in first
+
+  int final_target = 0;
+  double near_cap = 1e9;
+  // NEAR clear frames: left disc is really 3, right disc 6 (golden-zone weight
+  // 1.50). Continuous forward motion keeps far+near in the SAME spatial bin.
+  for (int i = 0; i < 5; ++i) {
+    x += kStep; t += 0.10;
+    const double d = 0.55 - kStep * i;
+    GroundDetection three{SemanticObjectType::BONUS_DIGIT, 3, 0.95, d, -0.10, 0.04, 0.04, 1, t};
+    GroundDetection six{SemanticObjectType::BONUS_DIGIT, 6, 0.95, d, +0.10, 0.04, 0.04, 2, t};
+    const auto r = pl.step(g, VehiclePose2D{true, x, 0.0, 0.0, 0.30, 0.0, t}, {three, six},
+                           false, false, 0.0, 1e9, false, t);
+    final_target = r.target_digit;
+    if (r.speed_cap_mps < near_cap) {
+      near_cap = r.speed_cap_mps;
+    }
+  }
+  CHECK(near_cap <= 0.21);   // approach-window slowdown engaged (~0.20)
+  CHECK(final_target == 6);  // near clear frames overturned the far "8" lock
+}
+
+// Test E: a single/two over-wide glare frames in CRUISE_START must NOT
+// false-trigger an autonomous fork (the new >=3-frame dual-branch hysteresis).
+// NOTE (documented deviation): the checklist's literal Test E also asks the
+// constant-width guardrail to crop a CRUISE_START glare blob. We deliberately
+// restricted that guardrail to single-lane CURVE phases (see
+// glare_prior_phase_allowed): the literal "all non-fork phases" form
+// false-positived on the clean 90-deg bend test (8b) and zeroed every arc.
+// We therefore test the checklist's core anti-glare guarantee here instead.
+void test_aic2026_E_no_false_fork_and_hysteresis()
+{
+  using line_follower::BevDwaConfig;
+  using line_follower::BevDwaPlanner;
+  using line_follower::VehiclePose2D;
+  using line_follower::GroundDetection;
+  using line_follower::SemanticObjectType;
+  using line_follower::TopologyPhase;
+
+  BevDwaConfig cfg{};
+  cfg.track_mode = "fork";
+  cfg.fork_min_votes = 2;
+  BevDwaPlanner pl(cfg);
+  pl.reset(0.0, VehiclePose2D{true, 0.0, 0.0, 0.0, 0.30, 0.0, 0.0});
+  const auto wide = nt_make_straight(0.40);  // 0.80 m single glare blowout
+  GroundDetection dl{SemanticObjectType::BONUS_DIGIT, 2, 0.9, 0.5, -0.10, 0.04, 0.04, 1, 0.033};
+  GroundDetection dr{SemanticObjectType::BONUS_DIGIT, 5, 0.9, 0.5, +0.10, 0.04, 0.04, 2, 0.033};
+
+  const auto r1 = pl.step(wide, VehiclePose2D{true, 0.01, 0.0, 0.0, 0.30, 0.0, 0.033},
+                          {dl, dr}, false, false, 0.0, 1e9, false, 0.033);
+  CHECK(r1.phase == TopologyPhase::CRUISE_START);
+  CHECK(r1.committed_branch == 0);
+  CHECK(r1.has_feasible_arc);  // guardrail must never zero a straight corridor
+
+  const auto r2 = pl.step(wide, VehiclePose2D{true, 0.02, 0.0, 0.0, 0.30, 0.0, 0.066},
+                          {dl, dr}, false, false, 0.0, 1e9, false, 0.066);
+  CHECK(r2.phase == TopologyPhase::CRUISE_START);  // still not at 2 frames
+  CHECK(r2.committed_branch == 0);
+}
+
 }  // namespace
 
 int main()
@@ -1390,6 +1673,11 @@ int main()
   test_dual_layer_brake_and_safe_speed_ceiling();
   test_clear_path_adaptive_speed_and_asymmetric_slew();
   test_bev_dwa_first_principles_and_execution();
+  test_aic2026_A_source_switch_no_yaw_jump();
+  test_aic2026_B_inner_graze_no_reverse_steer();
+  test_aic2026_C_two_stage_rollout_no_steering_ramp();
+  test_aic2026_D_digit_slowdown_and_flip();
+  test_aic2026_E_no_false_fork_and_hysteresis();
   std::cout << "ALL_FINALS_CPP_TESTS_PASSED" << std::endl;
   return 0;
 }

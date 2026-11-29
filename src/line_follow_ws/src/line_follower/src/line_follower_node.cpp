@@ -351,6 +351,8 @@ void LineFollowerNode::declare_parameters()
   this->declare_parameter("bev_memory_ttl_sec", 1.50);
   this->declare_parameter("bev_centerline_bias", 0.60);
   this->declare_parameter("bev_rollout_horizon_m", 0.85);
+  this->declare_parameter("forward_memory_ttl_sec", 0.40);
+  this->declare_parameter("digit_approach_speed_mps", 0.20);
   this->declare_parameter("enable_anti_stall_escape", true);
 
   image_topic_ = this->get_parameter("image_topic").as_string();
@@ -706,6 +708,8 @@ void LineFollowerNode::sync_runtime_parameters()
   bev_cfg.bev_memory_ttl_sec = this->get_parameter("bev_memory_ttl_sec").as_double();
   bev_cfg.centerline_bias = this->get_parameter("bev_centerline_bias").as_double();
   bev_cfg.rollout_horizon_m = this->get_parameter("bev_rollout_horizon_m").as_double();
+  bev_cfg.forward_memory_ttl_sec = this->get_parameter("forward_memory_ttl_sec").as_double();
+  bev_cfg.digit_approach_speed_mps = this->get_parameter("digit_approach_speed_mps").as_double();
   bev_cfg.fork_outer_branch = static_cast<int>(this->get_parameter("fork_outer_branch").as_int());
   bev_cfg.fork_outer_time_penalty_s =
     this->get_parameter("fork_outer_time_penalty_s").as_double();
@@ -938,6 +942,7 @@ void LineFollowerNode::odom_callback(const nav_msgs::msg::Odometry::SharedPtr ms
   odom_pose_.linear_v = msg->twist.twist.linear.x;
   odom_pose_.angular_w = msg->twist.twist.angular.z;
   odom_pose_.stamp_sec = now_sec;
+  odom_pose_.source_id = 2;  // Task1: tag raw /odom for cross-source detection in planner
 
   double dyaw = 0.0;
   if (last_odom_yaw_valid_) {
@@ -950,7 +955,7 @@ void LineFollowerNode::odom_callback(const nav_msgs::msg::Odometry::SharedPtr ms
     const double dt = (now - last_odom_time_).seconds();
     if (dt > 0.0 && dt < 0.2) {
       // Update FinishGuard from /odom only when /odom_combined is not actively updating
-      const bool ekf_active = ekf_pose_seen_ && ((now - last_ekf_odom_time_).seconds() < 0.5);
+      const bool ekf_active = ekf_pose_seen_ && ((now - last_ekf_odom_time_).seconds() < 0.9);
       if (!ekf_active) {
         const double ds_fwd = std::max(0.0, msg->twist.twist.linear.x) * dt;
         finish_guard_.update_motion(ds_fwd, dyaw);
@@ -983,6 +988,7 @@ void LineFollowerNode::ekf_odom_callback(const nav_msgs::msg::Odometry::SharedPt
   ekf_pose_.linear_v = msg->twist.twist.linear.x;
   ekf_pose_.angular_w = msg->twist.twist.angular.z;
   ekf_pose_.stamp_sec = now_sec;
+  ekf_pose_.source_id = 1;  // Task1: tag /odom_combined for cross-source detection in planner
 
   double dyaw = 0.0;
   if (last_ekf_yaw_valid_) {
@@ -1177,7 +1183,7 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
   finals_overlay.lane_seg_mode = lane_seg_mode_;
   finals_overlay.detections = debug_boxes;
 
-  const bool ekf_fresh_now = ekf_pose_seen_ && ((now - last_ekf_odom_time_).seconds() < 0.5);
+  const bool ekf_fresh_now = ekf_pose_seen_ && ((now - last_ekf_odom_time_).seconds() < 0.9);
   const VehiclePose2D & active_pose_now = ekf_fresh_now ? ekf_pose_ : odom_pose_;
 
   std::array<uint8_t, kBevCells> live_bev_grid{};

@@ -333,7 +333,8 @@ struct BrainInstance
   int digit_min_frames{2};
   double digit_lookahead_max_m{1.15};
   double max_digit_lateral_shift_m{0.12};
-  double digit_approach_speed_mps{0.30};
+  double digit_approach_speed_mps{0.20};
+  double forward_memory_ttl_sec{0.40};
   double corridor_kp_y{3.8};
   double corridor_heading_gain{0.85};
 
@@ -556,12 +557,14 @@ struct BrainInstance
     bev_cfg.bev_memory_ttl_sec = bev_memory_ttl_sec;
     bev_cfg.centerline_bias = bev_centerline_bias;
     bev_cfg.rollout_horizon_m = bev_rollout_horizon_m;
+    bev_cfg.forward_memory_ttl_sec = forward_memory_ttl_sec;
     bev_cfg.fork_outer_branch = fork_outer_branch;
     bev_cfg.fork_outer_time_penalty_s = fork_outer_time_penalty_s;
     bev_cfg.fork_min_votes = std::max(1, fork_min_votes);
     bev_cfg.digit_min_conf = digit_min_conf;
     bev_cfg.allow_dual_digit_cover = allow_dual_digit_cover;
     bev_cfg.max_digit_lateral_shift_m = max_digit_lateral_shift_m;
+    bev_cfg.digit_approach_speed_mps = digit_approach_speed_mps;
     bev_cfg.finish_min_cum_yaw_rad =
       (finish_min_cum_yaw_rad > 0.1) ? finish_min_cum_yaw_rad : 2.2;
     bev_cfg.finish_force_dist_m = finish_force_dist_m;
@@ -1251,6 +1254,8 @@ BRAIN_API int32_t brain_set_param_double(void * handle, const char * name, doubl
     inst->max_digit_lateral_shift_m = value;
   } else if (k == "digit_approach_speed_mps") {
     inst->digit_approach_speed_mps = value;
+  } else if (k == "forward_memory_ttl_sec") {
+    inst->forward_memory_ttl_sec = value;
   } else if (k == "corridor_kp_y") {
     inst->corridor_kp_y = value;
   } else if (k == "corridor_heading_gain") {

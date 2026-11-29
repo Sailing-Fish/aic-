@@ -121,6 +121,7 @@ struct BevDwaConfig
 
   // BEV blind-zone rolling local map (covers side + rear wheels, erased instantly by live road)
   double bev_memory_ttl_sec{1.50};
+  double forward_memory_ttl_sec{0.40};  // Task6: shorter TTL for cells ahead of the car (kill rotation saw-tooth)
   double centerline_bias{0.60};
 
   // Corridor rollout geometry & physical-footprint hard margins (zero artificial bloat)
@@ -152,6 +153,8 @@ struct BevDwaConfig
   int fork_min_votes{2};
   double digit_min_conf{0.35};
   double digit_bonus_weight{0.45};
+  // Task7: smooth speed cap while resolving digit identity in the golden window d in [0.22,0.60]m
+  double digit_approach_speed_mps{0.20};
   double digit_repel_weight{0.95};
   bool allow_dual_digit_cover{false};
   double max_digit_lateral_shift_m{0.12};
@@ -481,10 +484,28 @@ private:
   std::array<float, kBevCells> road_progress_m_{};
   std::array<uint8_t, kBevCells> blocked_branch_grid_{};
 
-  // Straight digit multi-frame lock (prevents 60ms YOLO flicker twitching)
+  // Task7: spatial-bucket multi-frame digit voting (replaces single global 3-frame greedy lock).
+  struct DigitTrackSlot
+  {
+    double d_m{0.0};        // odom-reckoned longitudinal distance in current car frame
+    double y_m{0.0};        // odom-reckoned lateral position in current car frame
+    std::array<double, 9> votes{};  // weighted histogram over digit classes 1..8
+    int obs_count{0};
+    int miss_frames{0};
+    int locked_digit{0};    // >0 once identity is frozen near the disc
+    double peak_w{0.0};     // largest single vote weight ever accumulated (golden-zone evidence)
+  };
   std::vector<GroundDetection> filter_and_lock_straight_digits(
     const std::vector<GroundDetection> & valid_digits,
     bool allow_digit_bonus);
+  std::vector<DigitTrackSlot> digit_slots_;
+  // Task7: per-frame odom increment captured in warp_and_fuse_bev (before prev_pose_ is
+  // overwritten in step) so the digit tracker can dead-reckon slots across frames.
+  double frame_ds_{0.0};
+  double frame_dlat_{0.0};
+  double frame_dyaw_{0.0};
+  // Task7: speed ceiling while a disc is in the [0.22,0.60] approach window.
+  double digit_slowdown_cap_mps_{1e9};
   int locked_digit_val_{0};
   double locked_digit_y_{0.0};
   double locked_digit_d_{0.0};
@@ -520,6 +541,8 @@ private:
   int best_left_votes_{0};
   int best_right_digit_{0};
   int best_right_votes_{0};
+  // Task6: require a genuine left+right separated dual branch for >=3 frames before auto-split
+  int split_dual_branch_frames_{0};
 
   // Control & anti-stall state
   double prev_kappa_{0.0};

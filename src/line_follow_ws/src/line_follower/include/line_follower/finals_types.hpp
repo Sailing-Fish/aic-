@@ -55,6 +55,7 @@ struct VehiclePose2D
   double linear_v{0.0};
   double angular_w{0.0};
   double stamp_sec{0.0};
+  int source_id{0};  // 1=/odom_combined(EKF), 2=/odom(raw); 0=unknown.
 };
 
 struct GroundDetection

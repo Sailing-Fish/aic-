@@ -56,6 +56,7 @@ line_follower_node:
     bev_memory_ttl_sec: 1.50
     bev_centerline_bias: 0.60
     bev_rollout_horizon_m: 0.85
+    forward_memory_ttl_sec: 0.40
     enable_anti_stall_escape: true
     roi_top_ratio: 0.68
     roi_bottom_ratio: 0.22
@@ -189,6 +190,7 @@ line_follower_node:
     fork_min_votes: 2
     digit_min_conf: 0.35
     max_digit_lateral_shift_m: 0.12
+    digit_approach_speed_mps: 0.20
     crc_yellow_pad_y_px: 0.0
 
     # 丢线安全减速
@@ -214,6 +216,8 @@ camera_publisher_node:
     backlight_compensation: 0
     exposure_dynamic_framerate: -1
     unlock_on_stop: true
+    # P3 anti-glare: darken the auto-exposure lock read-back by 30% at start.
+    exposure_lock_scale: 0.70
 
 bpu_yolov8_digit_node:
   ros__parameters:

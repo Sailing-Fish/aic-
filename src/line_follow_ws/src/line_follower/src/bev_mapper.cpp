@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <vector>
 
 #include <opencv2/imgproc.hpp>
 
@@ -50,6 +51,171 @@ void stamp_bev_circle(
       }
     }
   }
+}
+
+// True red-pixel test on original BGR pixels, using the same HSV thresholds as the
+// ROI red mask. Used by the "cone body standing above the blob" check (Task 4(2)).
+int count_red_in_rect(
+  const cv::Mat & frame_bgr,
+  const cv::Rect & rect,
+  const BevMapperConfig & cfg)
+{
+  const cv::Rect clipped = rect & cv::Rect(0, 0, frame_bgr.cols, frame_bgr.rows);
+  if (clipped.width <= 0 || clipped.height <= 0) {
+    return 0;
+  }
+  cv::Mat hsv;
+  cv::cvtColor(frame_bgr(clipped), hsv, cv::COLOR_BGR2HSV);
+  cv::Mat m1, m2, red;
+  cv::inRange(
+    hsv,
+    cv::Scalar(cfg.red_h_low_1, cfg.red_s_min, cfg.red_v_min),
+    cv::Scalar(cfg.red_h_high_1, 255, 255),
+    m1);
+  cv::inRange(
+    hsv,
+    cv::Scalar(cfg.red_h_low_2, cfg.red_s_min, cfg.red_v_min),
+    cv::Scalar(cfg.red_h_high_2, 255, 255),
+    m2);
+  cv::bitwise_or(m1, m2, red);
+  return cv::countNonZero(red);
+}
+
+// Task 5: 2D flood fill from the bottom-centre white road seed, blocked by the
+// hard-wall mask (blue mat | dark tape border), hardened for on-car use:
+//  - seal 1-pixel tape pinholes with a 3x3 dilation BEFORE filling (validated
+//    digit sticker boxes are re-carved out AFTER dilation so their ink stays open);
+//  - run the BFS at HALF resolution with ONE preallocated index queue (RDK X5 ARM:
+//    ~50k cells instead of ~200k, a single small allocation per frame);
+//  - use a 4-neighbourhood so a diagonal tape gap can never leak the flood onto
+//    the bright reflective floor beyond the border.
+// Traversal still fills any non-wall cell (small road holes / digit ink), matching the
+// original design; the leak is stopped at its ROOT by the sealed barrier, not by a
+// white_full>0 gate (an overexposed grey floor is itself L>=75, so such a gate would
+// not help and would re-break hole filling). The half-res mask is upscaled with
+// INTER_NEAREST for the downstream full-resolution LUT projection.
+void flood_fill_road(
+  const cv::Mat & white_full,
+  const cv::Mat & hard_wall_mask,
+  const std::vector<cv::Rect> & digit_exempt_rects,
+  int r_top,
+  cv::Mat & road_span)
+{
+  const int img_w = white_full.cols;
+  const int rows = white_full.rows;
+  road_span.create(rows, img_w, CV_8UC1);
+  road_span.setTo(cv::Scalar(0));
+  if (rows <= 0 || img_w <= 0) {
+    return;
+  }
+
+  // Digit sticker boxes: never mark their dark ink as wall; allow them to be
+  // filled as part of the road span. Rect coordinates are full-image pixels.
+  cv::Mat exempt(rows, img_w, CV_8UC1, cv::Scalar(0));
+  for (const auto & rect : digit_exempt_rects) {
+    if (rect.width <= 6 || rect.height <= 6 || rect.width > static_cast<int>(0.35 * img_w)) {
+      continue;
+    }
+    const int x1 = std::clamp(rect.x + 2, 0, img_w);
+    const int x2 = std::clamp(rect.x + rect.width - 2, 0, img_w);
+    const int y1 = std::clamp(rect.y - r_top + 2, 0, rows);
+    const int y2 = std::clamp(rect.y + rect.height - r_top - 2, 0, rows);
+    if (x2 > x1 && y2 > y1) {
+      exempt(cv::Rect(x1, y1, x2 - x1, y2 - y1)).setTo(cv::Scalar(1));
+    }
+  }
+
+  // Seal 1-pixel holes in the black tape / blue border, then re-open the
+  // validated digit boxes (dilation would otherwise grow the border back in).
+  const cv::Mat k_wall = cv::getStructuringElement(cv::MORPH_RECT, cv::Size(3, 3));
+  cv::Mat wall_dilated;
+  cv::dilate(hard_wall_mask, wall_dilated, k_wall);
+  wall_dilated.setTo(cv::Scalar(0), exempt);
+
+  // Conservative half-res downsample: a small cell is WALL if ANY of its 2x2
+  // source pixels is wall (max-pool OR, never drop a thin border), and is
+  // seed-eligible if ANY source pixel is white road or a digit box.
+  const int sw = (img_w + 1) / 2;
+  const int sh = (rows + 1) / 2;
+  cv::Mat wall_s(sh, sw, CV_8UC1, cv::Scalar(0));
+  cv::Mat seed_s(sh, sw, CV_8UC1, cv::Scalar(0));
+  for (int sy = 0; sy < sh; ++sy) {
+    for (int sx = 0; sx < sw; ++sx) {
+      uint8_t wall = 0;
+      uint8_t seed = 0;
+      for (int dy = 0; dy < 2; ++dy) {
+        const int y = sy * 2 + dy;
+        if (y >= rows) { continue; }
+        for (int dx = 0; dx < 2; ++dx) {
+          const int x = sx * 2 + dx;
+          if (x >= img_w) { continue; }
+          const size_t idx = static_cast<size_t>(y) * static_cast<size_t>(img_w) + static_cast<size_t>(x);
+          wall |= wall_dilated.data[idx];
+          seed |= white_full.data[idx];
+          if (exempt.data[idx] != 0) { seed = 255; }
+        }
+      }
+      const size_t sidx = static_cast<size_t>(sy) * static_cast<size_t>(sw) + static_cast<size_t>(sx);
+      wall_s.data[sidx] = wall;
+      seed_s.data[sidx] = seed;
+    }
+  }
+
+  cv::Mat road_s(sh, sw, CV_8UC1, cv::Scalar(0));
+  std::vector<int> queue;
+  queue.reserve(static_cast<size_t>(sh) * static_cast<size_t>(sw));
+  auto enqueue = [&](int idx) {
+    if (road_s.data[idx] != 0 || wall_s.data[idx] != 0) {
+      return;
+    }
+    road_s.data[idx] = 255;
+    queue.push_back(idx);
+  };
+
+  // Single seed: the road pixel nearest the bottom-centre exit. A reflective
+  // patch beyond the (now sealed) tape is a different component, never reached.
+  const int cx = sw / 2;
+  const int cy = sh - 1;
+  long long best_d2 = (1LL << 60);
+  int sx = -1;
+  int sy = -1;
+  for (int y = 0; y < sh; ++y) {
+    for (int x = 0; x < sw; ++x) {
+      const size_t sidx = static_cast<size_t>(y) * static_cast<size_t>(sw) + static_cast<size_t>(x);
+      if (wall_s.data[sidx] != 0 || seed_s.data[sidx] == 0) {
+        continue;
+      }
+      const long long dx = static_cast<long long>(x) - static_cast<long long>(cx);
+      const long long dy = static_cast<long long>(cy) - static_cast<long long>(y);
+      const long long d2 = dx * dx + 4 * dy * dy;
+      if (d2 < best_d2) {
+        best_d2 = d2;
+        sx = x;
+        sy = y;
+      }
+    }
+  }
+  if (sx >= 0) {
+    enqueue(sy * sw + sx);
+  }
+
+  constexpr int dx4[4] = {-1, 1, 0, 0};
+  constexpr int dy4[4] = {0, 0, -1, 1};
+  for (size_t head = 0; head < queue.size(); ++head) {
+    const int idx = queue[head];
+    const int x = idx % sw;
+    const int y = idx / sw;
+    for (int k = 0; k < 4; ++k) {
+      const int nx = x + dx4[k];
+      const int ny = y + dy4[k];
+      if (nx < 0 || nx >= sw || ny < 0 || ny >= sh) {
+        continue;
+      }
+      enqueue(ny * sw + nx);
+    }
+  }
+
+  cv::resize(road_s, road_span, cv::Size(img_w, rows), 0.0, 0.0, cv::INTER_NEAREST);
 }
 
 }  // namespace
@@ -178,6 +344,8 @@ void BevMapper::build_live_grid(
 
   // Exempt validated YOLO digit sticker boxes from blue_mask so dark-blue digits near
   // the bottom FOV wedge edge never create phantom WALL_BLUE dots right ahead of the bumper.
+  // Keep a separate full-frame copy for the hard-wall construction below.
+  cv::Mat blue_mask_full = blue_mask.clone();
   for (const auto & rect : digit_exempt_rects) {
     if (rect.width <= 6 || rect.height <= 6 || rect.width > static_cast<int>(0.35 * img_w)) {
       continue;
@@ -191,36 +359,42 @@ void BevMapper::build_live_grid(
     }
   }
 
-  // Fill non-blue dark digit cards inside horizontal white road spans (including bottom-edge digits!)
-  cv::Mat road_span(full_roi_h, img_w, CV_8UC1, cv::Scalar(0));
+  // Task 5: hard-wall mask = blue mat | dark track border (L < 75). Digit sticker
+  // boxes are carved out so their dark-blue ink cannot sever the white road.
+  cv::Mat hard_wall_mask(full_roi_h, img_w, CV_8UC1, cv::Scalar(0));
   for (int y = 0; y < full_roi_h; ++y) {
-    const uint8_t * wf_row = white_full.ptr<uint8_t>(y);
-    const uint8_t * bl_row = blue_mask.ptr<uint8_t>(y);
-    uint8_t * rs_row = road_span.ptr<uint8_t>(y);
-
-    int x_left = -1;
-    int x_right = -1;
+    const cv::Vec3b * lab_row = lower_lab.ptr<cv::Vec3b>(y);
+    const uint8_t * bl_row = blue_mask_full.ptr<uint8_t>(y);
+    uint8_t * hw_row = hard_wall_mask.ptr<uint8_t>(y);
     for (int x = 0; x < img_w; ++x) {
-      if (wf_row[x] > 0) {
-        if (x_left < 0) {
-          x_left = x;
-        }
-        x_right = x;
-      }
-    }
-    if (x_left >= 0 && (x_right - x_left) >= 14) {
-      // Near the bottom of the image (narrow +-11cm FOV wedge), also allow non-blue dark
-      // digits touching the left/right image border to remain drivable instead of fake walls.
-      const bool near_bottom = (y >= full_roi_h - 48);
-      const int span_l = near_bottom ? 0 : x_left;
-      const int span_r = near_bottom ? (img_w - 1) : x_right;
-      for (int x = span_l; x <= span_r; ++x) {
-        if (bl_row[x] == 0) {
-          rs_row[x] = 255;
-        }
-      }
+      const int l_val = static_cast<int>(lab_row[x][0]);
+      hw_row[x] = (bl_row[x] > 0 || l_val < 75) ? 255 : 0;
     }
   }
+  for (const auto & rect : digit_exempt_rects) {
+    if (rect.width <= 6 || rect.height <= 6 || rect.width > static_cast<int>(0.35 * img_w)) {
+      continue;
+    }
+    const int x1 = std::clamp(rect.x + 2, 0, img_w);
+    const int x2 = std::clamp(rect.x + rect.width - 2, 0, img_w);
+    const int y1 = std::clamp(rect.y - r_top + 2, 0, full_roi_h);
+    const int y2 = std::clamp(rect.y + rect.height - r_top - 2, 0, full_roi_h);
+    if (x2 <= x1 || y2 <= y1) {
+      continue;
+    }
+    const cv::Rect er(x1, y1, x2 - x1, y2 - y1);
+    // Fully clear the hard wall inside a validated digit sticker box, matching the
+    // blue_mask carve-out above: neither the sticker's dark-blue ink nor its dark
+    // card may sever the white road (especially at the narrow bottom FOV wedge).
+    hard_wall_mask(er).setTo(cv::Scalar(0));
+  }
+
+  // Task 5: replace the old per-row x_left..x_right "paint everything between the
+  // extremes" rule with a 2D flood fill from the bottom-centre white road seed.
+  // Flood is blocked by hard_wall_mask, so a bright reflective patch beyond the
+  // black tape border is never swallowed into the road span.
+  cv::Mat road_span;
+  flood_fill_road(white_full, hard_wall_mask, digit_exempt_rects, r_top, road_span);
 
   // Save latest road_span for YOLO digit ground-base footprint gating
   last_road_span_ = road_span.clone();
@@ -297,7 +471,19 @@ void BevMapper::build_live_grid(
         const cv::Rect & b = blobs[j];
         const int dx = std::max(0, std::max(a.x - (b.x + b.width), b.x - (a.x + a.width)));
         const int dy = std::max(0, std::max(a.y - (b.y + b.height), b.y - (a.y + a.height)));
-        if (dx <= 22 && dy <= 16) {
+        const bool base_merge = (dx <= 22 && dy <= 16);
+        // Task 4(1): a white reflective band (or ROI top crop) can split one cone
+        // into an upper body and a lower base blob. Merge them when they are
+        // horizontally overlapping/close (centres within max(24, 0.7*min_w)) and
+        // vertically stacked within 34 px, while keeping all original conditions.
+        const int min_w = std::min(a.width, b.width);
+        const double ua = static_cast<double>(a.x) + 0.5 * static_cast<double>(a.width);
+        const double ub = static_cast<double>(b.x) + 0.5 * static_cast<double>(b.width);
+        const bool horiz_overlap = (dx == 0);
+        const bool cone_split_merge =
+          (horiz_overlap || std::abs(ua - ub) <= std::max(24.0, 0.7 * static_cast<double>(min_w))) &&
+          dy <= 34;
+        if (base_merge || cone_split_merge) {
           const cv::Rect u = a | b;
           if (u.width <= static_cast<int>(0.55 * img_w)) {
             blobs[i] = u;
@@ -359,7 +545,29 @@ void BevMapper::build_live_grid(
     // 3D cone vs flat ground no-entry:
     //   - Tall solid object or extends above ROI top -> 3D cone (project ONLY ground base!)
     //   - Hollow striped / low flat patch -> flat no-entry (project exact ground footprint!)
-    const bool is_3d_cone = red_above_roi || (aspect_hw > 0.68 && fill_ratio > 0.30);
+    bool is_3d_cone = red_above_roi || (aspect_hw > 0.68 && fill_ratio > 0.30);
+
+    // Task 4(2): if this blob was NOT classified as a 3D cone, look at the original
+    // BGR strip immediately above it. A tall cone body crossing the ROI or reflective
+    // gap leaves vivid red pixels above the base; a genuine flat 24x13cm no-entry
+    // frame does not. If enough red is found directly above, force a cone reclass.
+    if (!is_3d_cone) {
+      const int band_top = std::max(0, r_top + r_roi.y - 90);
+      const int band_bot = std::min(img_h, r_top + r_roi.y);
+      if (band_bot > band_top) {
+        const int strip_x = std::clamp(r_roi.x, 0, img_w - 1);
+        const int strip_w = std::clamp(r_roi.width, 1, img_w - strip_x);
+        cv::Rect above_rect(strip_x, band_top, strip_w, band_bot - band_top);
+        const int red_above_count = count_red_in_rect(frame_bgr, above_rect, config_);
+        const int red_here = cv::countNonZero(red_clean(r_roi));
+        const int threshold = std::max(24, (r_roi.width * 18) / 10);
+        if (red_above_count >= threshold &&
+          red_above_count >= std::max(12, red_here / 2))
+        {
+          is_3d_cone = true;
+        }
+      }
+    }
     classified_blobs.push_back(ClassifiedRedBlob{r_roi, is_3d_cone});
   }
 
