@@ -167,6 +167,12 @@ BevDwaPlanner::BevDwaPlanner(const BevDwaConfig & config)
 void BevDwaPlanner::set_config(const BevDwaConfig & config)
 {
   config_ = config;
+  if (config_.steering_controller_mode != "dwa") {
+    config_.steering_controller_mode = "pure_pursuit";
+  }
+  config_.pp_lookahead_base_m = std::clamp(config_.pp_lookahead_base_m, 0.12, 0.60);
+  config_.pp_lookahead_speed_gain = std::clamp(config_.pp_lookahead_speed_gain, 0.0, 1.2);
+  config_.pp_curv_ff_gain = std::clamp(config_.pp_curv_ff_gain, 0.0, 0.8);
   config_.wheelbase_m = std::max(0.05, config_.wheelbase_m);
   config_.car_width_m = std::max(0.08, config_.car_width_m);
   config_.car_length_m = std::max(0.10, config_.car_length_m);
@@ -1492,25 +1498,29 @@ void BevDwaPlanner::extract_safe_corridor(
 
     Run chosen = runs[0];
     if (runs.size() == 1U) {
-      // Wide throat handling (fork entry, T-junction, or glare blowout)
+      // Wide throat handling (fork entry, T-junction, or glare blowout) using normal-compensated lane width
       const double w = chosen.width();
+      const double slope_r = has_prev ? ((chosen.y_right - prev_yr) / d_step) : 0.0;
+      const double slope_l = has_prev ? ((chosen.y_left - prev_yl) / d_step) : 0.0;
+      const double w_eff_r = nom_w * clamp_d(std::hypot(1.0, slope_r), 1.0, 1.45);
+      const double w_eff_l = nom_w * clamp_d(std::hypot(1.0, slope_l), 1.0, 1.45);
       if (w > 0.56 && branch_bias != 0) {
         if (branch_bias < 0) {
-          chosen.y_right = std::max(chosen.y_right, chosen.y_left - nom_w);
+          chosen.y_right = std::max(chosen.y_right, chosen.y_left - w_eff_l);
         } else {
-          chosen.y_left = std::min(chosen.y_left, chosen.y_right + nom_w);
+          chosen.y_left = std::min(chosen.y_left, chosen.y_right + w_eff_r);
         }
       } else if (w > 0.58 && phase_ == TopologyPhase::FORK_T_RIGHT_TURN) {
-        chosen.y_left = std::min(chosen.y_left, chosen.y_right + nom_w);
+        chosen.y_left = std::min(chosen.y_left, chosen.y_right + w_eff_r);
       } else if (allow_glare_guard && w > 0.62 && has_prev) {
         // Single-sided glare blowout guard: if only ONE edge jumped outward abnormally (> 0.14m),
-        // lock the continuous physical border and reconstruct the blown-out side with nominal width.
+        // lock the continuous physical border and reconstruct the blown-out side with normal-projected width.
         const double jump_l = chosen.y_left - prev_yl;
         const double jump_r = prev_yr - chosen.y_right;
         if (jump_l > 0.14 && jump_r < 0.08) {
-          chosen.y_left = chosen.y_right + nom_w;
+          chosen.y_left = chosen.y_right + w_eff_r;
         } else if (jump_r > 0.14 && jump_l < 0.08) {
-          chosen.y_right = chosen.y_left - nom_w;
+          chosen.y_right = chosen.y_left - w_eff_l;
         }
       }
     } else {
@@ -3069,8 +3079,10 @@ BevDwaPlanResult BevDwaPlanner::step(
   const double th0 = clamp_d(w_meas * tau, -0.45, 0.45);
   const double y0 = 0.5 * x0 * std::sin(th0);
 
-  // 6) 1D Corridor extraction retained strictly for whitebox HUD/test telemetry
-  const bool allow_glare_guard = (branch_bias == 0) && (phase_ != TopologyPhase::FORK_T_RIGHT_TURN);
+  // 6) Smooth Corridor & Centerline Extraction (shared by Pure Pursuit & HUD/DWA)
+  const bool allow_glare_guard =
+    (branch_bias == 0) && (phase_ != TopologyPhase::FORK_T_RIGHT_TURN) &&
+    (straight_free_len_m >= 0.72);
   extract_safe_corridor(
     y0, branch_bias, goal_yaw, goal_yaw_active, allow_glare_guard, res.corridor_slices);
 
@@ -3104,10 +3116,8 @@ BevDwaPlanResult BevDwaPlanner::step(
   res.lat_err_m = lat_err_m;
   res.heading_err_rad = heading_err_rad;
 
-  // 7) 2D BEV Geodesic Progress Field + 2-Stage Ackermann State Lattice (kappa1, kappa2)
-  compute_geodesic_progress_field(
-    branch_bias, goal_yaw, goal_yaw_active, forbid_reverse_yaw, reverse_yaw);
-
+  // 7) Steering Controller: Pure Pursuit along smooth corridor centerline OR 2-Stage Ackermann DWA
+  const bool use_pp = (config_.steering_controller_mode == "pure_pursuit");
   const double k_left = std::max(0.5, config_.kappa_max_left);
   const double k_right = std::max(0.5, config_.kappa_max_right);
   const double s_lag = std::max(0.0, v_meas) * tau;
@@ -3115,144 +3125,227 @@ BevDwaPlanResult BevDwaPlanner::step(
     clamp_d(w_meas / v_meas, -k_right, k_left) :
     clamp_d(prev_kappa_, -k_right, k_left);
 
-  std::vector<double> k1_vals;
-  k1_vals.reserve(14);
-  const double neg_fracs[6] = {1.0, 0.82, 0.62, 0.42, 0.24, 0.10};
-  const double pos_fracs[6] = {0.10, 0.24, 0.42, 0.62, 0.82, 1.0};
-  for (double f : neg_fracs) {
-    k1_vals.push_back(-f * k_right);
-  }
-  k1_vals.push_back(0.0);
-  for (double f : pos_fracs) {
-    k1_vals.push_back(f * k_left);
-  }
-  // Include continuous warm-start prev_kappa_ if outside lattice resolution
-  bool has_prev_k = false;
-  for (double kv : k1_vals) {
-    if (std::abs(kv - prev_kappa_) < 0.06) {
-      has_prev_k = true;
-      break;
-    }
-  }
-  if (!has_prev_k) {
-    k1_vals.push_back(clamp_d(prev_kappa_, -k_right, k_left));
-  }
-
-  const double k2_vals[9] = {
-    -k_right, -0.70 * k_right, -0.40 * k_right, -0.15 * k_right,
-    0.0,
-    0.15 * k_left, 0.40 * k_left, 0.70 * k_left, k_left
-  };
-
-  std::vector<double> split_vals;
-  const double s_split_0 = clamp_d(s_lag + 0.16, 0.18, 0.24);
-  const double s_split_1 = clamp_d(std::max(s_lag + 0.14, 0.30), 0.26, 0.44);
-  const double s_split_2 = clamp_d(std::max(s_lag + 0.30, 0.48), 0.38, 0.62);
-  if ((res.has_near_obstacle || std::abs(road_kappa) > 0.8) && s_split_0 + 0.04 < s_split_1) {
-    split_vals.push_back(s_split_0);
-  }
-  split_vals.push_back(s_split_1);
-  if (s_split_2 > s_split_1 + 0.08) {
-    split_vals.push_back(s_split_2);
-  }
-
-  res.candidates.clear();
-  res.candidates.reserve(k1_vals.size() * 9U * split_vals.size());
-
-  int best_hard_idx = -1;
-  double best_hard_score = -1e18;
-  int best_rec_idx = -1;
-  double best_rec_score = -1e18;
+  BevArcCandidate chosen_snap{};
+  int hit_digit = 0;
+  bool has_hard = false;
   int hard_count = 0;
+  double kappa_star = 0.0;
 
-  int best_hard_digit = 0;
-  int best_rec_digit = 0;
+  if (use_pp) {
+    res.candidates.clear();
+    double Ld = clamp_d(
+      config_.pp_lookahead_base_m + config_.pp_lookahead_speed_gain * std::max(0.0, v_meas),
+      0.16, 0.62);
+    if (near_cone || near_no_entry) {
+      Ld = std::min(Ld, 0.34);
+    }
 
-  for (double s_sp : split_vals) {
-    for (double k1 : k1_vals) {
-      for (double k2 : k2_vals) {
-        BevArcCandidate cand{};
-        int cand_hit_digit = 0;
-        double near_min_clr = 0.0;
-        double clr_start = 0.0;
-        double clr_near_end = 0.0;
-        double soft_ne = 0.0;
-        double soft_wall = 0.0;
-        double soft_cone = 0.0;
-
-        evaluate_two_stage_candidate(
-          kappa_init, k1, k2, s_sp, s_lag,
-          allow_digit_bonus, locked_digits, clean_straight,
-          forbid_reverse_yaw, reverse_yaw, branch_bias, goal_yaw, goal_yaw_active,
-          cand, cand_hit_digit, near_min_clr, clr_start, clr_near_end,
-          soft_ne, soft_wall, soft_cone);
-
-        const int idx = static_cast<int>(res.candidates.size());
-        res.candidates.push_back(cand);
-        if (cand.hard_feasible) {
-          hard_count++;
-          if (cand.score > best_hard_score) {
-            best_hard_score = cand.score;
-            best_hard_idx = idx;
-            best_hard_digit = cand_hit_digit;
-          }
+    double tx = Ld;
+    double ty = 0.0;
+    const BevCorridorSlice * first_sl = nullptr;
+    const BevCorridorSlice * last_sl = nullptr;
+    const BevCorridorSlice * prev_sl = nullptr;
+    bool interpolated = false;
+    for (const auto & sl : res.corridor_slices) {
+      if (!sl.valid) {
+        continue;
+      }
+      if (first_sl == nullptr) {
+        first_sl = &sl;
+      }
+      last_sl = &sl;
+      if (!interpolated && sl.d_m >= Ld) {
+        if (prev_sl != nullptr && sl.d_m > prev_sl->d_m + 1e-6) {
+          const double alpha = (Ld - prev_sl->d_m) / (sl.d_m - prev_sl->d_m);
+          tx = Ld;
+          ty = prev_sl->y_target + alpha * (sl.y_target - prev_sl->y_target);
+        } else {
+          tx = sl.d_m;
+          ty = sl.y_target;
         }
-        if (cand.score > best_rec_score) {
-          best_rec_score = cand.score;
-          best_rec_idx = idx;
-          best_rec_digit = cand_hit_digit;
+        interpolated = true;
+      }
+      prev_sl = &sl;
+    }
+    if (!interpolated && last_sl != nullptr) {
+      tx = last_sl->d_m;
+      ty = last_sl->y_target;
+    } else if (first_sl != nullptr && Ld < first_sl->d_m) {
+      tx = first_sl->d_m;
+      ty = first_sl->y_target;
+    }
+
+    const double L_r = std::max(0.05, config_.rear_axle_to_bumper_m);
+    const double dx = tx + L_r;
+    const double dy = ty;
+    const double k_pp = (2.0 * dy) / std::max(0.04, dx * dx + dy * dy);
+    const double k_ff = config_.pp_curv_ff_gain * road_kappa;
+    double kappa_cmd = (valid_slices >= 2) ? (k_pp + k_ff) : prev_kappa_;
+    if (phase_ == TopologyPhase::FORK_T_RIGHT_TURN && straight_free_len_m < 0.40 && kappa_cmd > -1.2) {
+      kappa_cmd = std::min(kappa_cmd, -1.6);
+    }
+    kappa_star = clamp_d(kappa_cmd, -k_right, k_left);
+    prev_kappa_ = kappa_star;
+
+    has_hard = (valid_slices >= 2);
+    hard_count = has_hard ? 1 : 0;
+    hit_digit = hud_hit_digit;
+
+    chosen_snap.kappa = kappa_star;
+    chosen_snap.kappa2 = kappa_star;
+    chosen_snap.s_split_m = Ld;
+    chosen_snap.progress_m = corridor_len_m;
+    chosen_snap.safe_len_m = corridor_len_m;
+    chosen_snap.min_wall_clr_m = 0.08;
+    chosen_snap.min_obs_clr_m = 1.0;
+    chosen_snap.hard_feasible = has_hard;
+
+    res.lookahead_m = Ld;
+    res.lookahead_x_m = tx;
+    res.lookahead_y_m = ty;
+    res.kappa_pp = k_pp;
+    res.kappa_lat = lat_err_m * config_.stanley_k_y;
+    res.kappa_curv_ff = k_ff;
+  } else {
+    compute_geodesic_progress_field(
+      branch_bias, goal_yaw, goal_yaw_active, forbid_reverse_yaw, reverse_yaw);
+
+    std::vector<double> k1_vals;
+    k1_vals.reserve(14);
+    const double neg_fracs[6] = {1.0, 0.82, 0.62, 0.42, 0.24, 0.10};
+    const double pos_fracs[6] = {0.10, 0.24, 0.42, 0.62, 0.82, 1.0};
+    for (double f : neg_fracs) {
+      k1_vals.push_back(-f * k_right);
+    }
+    k1_vals.push_back(0.0);
+    for (double f : pos_fracs) {
+      k1_vals.push_back(f * k_left);
+    }
+    // Include continuous warm-start prev_kappa_ if outside lattice resolution
+    bool has_prev_k = false;
+    for (double kv : k1_vals) {
+      if (std::abs(kv - prev_kappa_) < 0.06) {
+        has_prev_k = true;
+        break;
+      }
+    }
+    if (!has_prev_k) {
+      k1_vals.push_back(clamp_d(prev_kappa_, -k_right, k_left));
+    }
+
+    const double k2_vals[9] = {
+      -k_right, -0.70 * k_right, -0.40 * k_right, -0.15 * k_right,
+      0.0,
+      0.15 * k_left, 0.40 * k_left, 0.70 * k_left, k_left
+    };
+
+    std::vector<double> split_vals;
+    const double s_split_0 = clamp_d(s_lag + 0.16, 0.18, 0.24);
+    const double s_split_1 = clamp_d(std::max(s_lag + 0.14, 0.30), 0.26, 0.44);
+    const double s_split_2 = clamp_d(std::max(s_lag + 0.30, 0.48), 0.38, 0.62);
+    if ((res.has_near_obstacle || std::abs(road_kappa) > 0.8) && s_split_0 + 0.04 < s_split_1) {
+      split_vals.push_back(s_split_0);
+    }
+    split_vals.push_back(s_split_1);
+    if (s_split_2 > s_split_1 + 0.08) {
+      split_vals.push_back(s_split_2);
+    }
+
+    res.candidates.clear();
+    res.candidates.reserve(k1_vals.size() * 9U * split_vals.size());
+
+    int best_hard_idx = -1;
+    double best_hard_score = -1e18;
+    int best_rec_idx = -1;
+    double best_rec_score = -1e18;
+
+    int best_hard_digit = 0;
+    int best_rec_digit = 0;
+
+    for (double s_sp : split_vals) {
+      for (double k1 : k1_vals) {
+        for (double k2 : k2_vals) {
+          BevArcCandidate cand{};
+          int cand_hit_digit = 0;
+          double near_min_clr = 0.0;
+          double clr_start = 0.0;
+          double clr_near_end = 0.0;
+          double soft_ne = 0.0;
+          double soft_wall = 0.0;
+          double soft_cone = 0.0;
+
+          evaluate_two_stage_candidate(
+            kappa_init, k1, k2, s_sp, s_lag,
+            allow_digit_bonus, locked_digits, clean_straight,
+            forbid_reverse_yaw, reverse_yaw, branch_bias, goal_yaw, goal_yaw_active,
+            cand, cand_hit_digit, near_min_clr, clr_start, clr_near_end,
+            soft_ne, soft_wall, soft_cone);
+
+          const int idx = static_cast<int>(res.candidates.size());
+          res.candidates.push_back(cand);
+          if (cand.hard_feasible) {
+            hard_count++;
+            if (cand.score > best_hard_score) {
+              best_hard_score = cand.score;
+              best_hard_idx = idx;
+              best_hard_digit = cand_hit_digit;
+            }
+          }
+          if (cand.score > best_rec_score) {
+            best_rec_score = cand.score;
+            best_rec_idx = idx;
+            best_rec_digit = cand_hit_digit;
+          }
         }
       }
     }
-  }
 
-  const bool has_hard = (best_hard_idx >= 0);
-  const int win_idx = has_hard ? best_hard_idx : best_rec_idx;
-  BevArcCandidate chosen_snap{};
-  int hit_digit = 0;
-  if (win_idx >= 0) {
-    chosen_snap = res.candidates[static_cast<size_t>(win_idx)];
-    hit_digit = has_hard ? best_hard_digit : best_rec_digit;
-  } else {
-    chosen_snap.kappa = (branch_bias > 0 || phase_ == TopologyPhase::FORK_T_RIGHT_TURN) ?
-      -k_right : ((branch_bias < 0) ? k_left : prev_kappa_);
-    chosen_snap.kappa2 = chosen_snap.kappa;
-    chosen_snap.s_split_m = s_split_1;
-  }
-
-  // Topology emergency T-junction right-turn guard when straight corridor is closing fast
-  double kappa_cmd = chosen_snap.kappa;
-  if (phase_ == TopologyPhase::FORK_T_RIGHT_TURN && straight_free_len_m < 0.42 && !has_hard) {
-    kappa_cmd = std::min(kappa_cmd, -1.6);
-  }
-  const double kappa_star = clamp_d(kappa_cmd, -k_right, k_left);
-  prev_kappa_ = kappa_star;
-
-  // Integrate winning 2-stage trajectory out to preview distance for HUD lookahead marker
-  const double Ld = clamp_d(std::max(0.24, 0.70 * chosen_snap.safe_len_m), 0.22, 0.55);
-  res.lookahead_m = Ld;
-  {
-    const double L_r = std::max(0.05, config_.rear_axle_to_bumper_m);
-    double prx = -L_r, pry = 0.0, pth = 0.0;
-    double px = 0.0, py = 0.0;
-    const double pds = 0.025;
-    for (double s = pds; s <= Ld + 1e-5; s += pds) {
-      const double ks = (s <= s_lag) ? kappa_init :
-        ((s <= chosen_snap.s_split_m) ? kappa_star : chosen_snap.kappa2);
-      const double dth = ks * pds;
-      prx += pds * std::cos(pth + 0.5 * dth);
-      pry += pds * std::sin(pth + 0.5 * dth);
-      pth += dth;
-      px = prx + L_r * std::cos(pth);
-      py = pry + L_r * std::sin(pth);
+    has_hard = (best_hard_idx >= 0);
+    const int win_idx = has_hard ? best_hard_idx : best_rec_idx;
+    if (win_idx >= 0) {
+      chosen_snap = res.candidates[static_cast<size_t>(win_idx)];
+      hit_digit = has_hard ? best_hard_digit : best_rec_digit;
+    } else {
+      chosen_snap.kappa = (branch_bias > 0 || phase_ == TopologyPhase::FORK_T_RIGHT_TURN) ?
+        -k_right : ((branch_bias < 0) ? k_left : prev_kappa_);
+      chosen_snap.kappa2 = chosen_snap.kappa;
+      chosen_snap.s_split_m = s_split_1;
     }
-    res.lookahead_x_m = px;
-    res.lookahead_y_m = py;
-  }
 
-  res.kappa_pp = kappa_star;
-  res.kappa_lat = lat_err_m * config_.stanley_k_y;
-  res.kappa_curv_ff = chosen_snap.kappa2 - kappa_star;
+    // Topology emergency T-junction right-turn guard when straight corridor is closing fast
+    double kappa_cmd = chosen_snap.kappa;
+    if (phase_ == TopologyPhase::FORK_T_RIGHT_TURN && straight_free_len_m < 0.42 && !has_hard) {
+      kappa_cmd = std::min(kappa_cmd, -1.6);
+    }
+    kappa_star = clamp_d(kappa_cmd, -k_right, k_left);
+    prev_kappa_ = kappa_star;
+
+    // Integrate winning 2-stage trajectory out to preview distance for HUD lookahead marker
+    const double Ld = clamp_d(std::max(0.24, 0.70 * chosen_snap.safe_len_m), 0.22, 0.55);
+    res.lookahead_m = Ld;
+    {
+      const double L_r = std::max(0.05, config_.rear_axle_to_bumper_m);
+      double prx = -L_r, pry = 0.0, pth = 0.0;
+      double px = 0.0, py = 0.0;
+      const double pds = 0.025;
+      for (double s = pds; s <= Ld + 1e-5; s += pds) {
+        const double ks = (s <= s_lag) ? kappa_init :
+          ((s <= chosen_snap.s_split_m) ? kappa_star : chosen_snap.kappa2);
+        const double dth = ks * pds;
+        prx += pds * std::cos(pth + 0.5 * dth);
+        pry += pds * std::sin(pth + 0.5 * dth);
+        pth += dth;
+        px = prx + L_r * std::cos(pth);
+        py = pry + L_r * std::sin(pth);
+      }
+      res.lookahead_x_m = px;
+      res.lookahead_y_m = py;
+    }
+
+    res.kappa_pp = kappa_star;
+    res.kappa_lat = lat_err_m * config_.stanley_k_y;
+    res.kappa_curv_ff = chosen_snap.kappa2 - kappa_star;
+  }
   res.kappa_digit_shift = hud_digit_shift_m;
 
   res.chosen_kappa = kappa_star;
@@ -3423,23 +3516,24 @@ BevDwaPlanResult BevDwaPlanner::step(
   res.linear_speed_mps = v_cmd;
   res.yaw_rate_rps = omega_cmd;
 
+  const char * mode_prefix = use_pp ? "pp_" : "bev_";
+  const char * mode_suffix = "cruise";
   if (!res.has_feasible_arc) {
-    res.mode_tag = "bev_tight_creep";
+    mode_suffix = use_pp ? "lost" : "tight_creep";
   } else if (phase_ == TopologyPhase::FORK_T_RIGHT_TURN) {
-    res.mode_tag = "bev_T_right";
+    mode_suffix = "T_right";
   } else if (near_no_entry) {
-    res.mode_tag = "bev_avoid_ne";
+    mode_suffix = "avoid_ne";
   } else if (near_cone) {
-    res.mode_tag = "bev_avoid_cone";
+    mode_suffix = "avoid_cone";
   } else if (branch_bias < 0) {
-    res.mode_tag = "bev_fork_L";
+    mode_suffix = "fork_L";
   } else if (branch_bias > 0) {
-    res.mode_tag = "bev_fork_R";
+    mode_suffix = "fork_R";
   } else if (res.digit_target_active) {
-    res.mode_tag = "bev_digit";
-  } else {
-    res.mode_tag = "bev_cruise";
+    mode_suffix = "digit";
   }
+  res.mode_tag = std::string(mode_prefix) + mode_suffix;
 
   return res;
 }

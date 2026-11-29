@@ -80,6 +80,12 @@ struct BevDwaConfig
   // Track mode ("fork" | "roundabout")
   std::string track_mode{"fork"};
 
+  // Steering controller mode ("pure_pursuit" | "dwa")
+  std::string steering_controller_mode{"pure_pursuit"};
+  double pp_lookahead_base_m{0.24};
+  double pp_lookahead_speed_gain{0.30};
+  double pp_curv_ff_gain{0.15};
+
   // Real-measured Wheeltec mini_akm physical geometry & asymmetric steering limits
   double wheelbase_m{0.1395};
   double car_width_m{0.191};

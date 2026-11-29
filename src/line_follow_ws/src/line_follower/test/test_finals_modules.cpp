@@ -818,6 +818,7 @@ void test_bev_dwa_first_principles_and_execution()
   {
     BevDwaConfig cfg{};
     cfg.track_mode = "fork";
+    cfg.steering_controller_mode = "dwa";
     cfg.kappa_max_left = 2.38;
     cfg.kappa_max_right = 2.80;
     auto planner_ptr = std::make_unique<BevDwaPlanner>(cfg);
@@ -874,6 +875,7 @@ void test_bev_dwa_first_principles_and_execution()
   {
     BevDwaConfig cfg{};
     cfg.track_mode = "roundabout";
+    cfg.steering_controller_mode = "dwa";
     auto planner_ptr = std::make_unique<BevDwaPlanner>(cfg);
     BevDwaPlanner & planner = *planner_ptr;
     planner.reset(0.0, VehiclePose2D{true, 0.0, 0.0, 0.0, 0.25, 0.0, 0.0});
@@ -907,6 +909,7 @@ void test_bev_dwa_first_principles_and_execution()
   // 4) Asymmetric penalty economics (+30s no_entry > +10s cone) + non-freezing tight gap
   {
     BevDwaConfig cfg{};
+    cfg.steering_controller_mode = "dwa";
     auto planner_ptr = std::make_unique<BevDwaPlanner>(cfg);
     BevDwaPlanner & planner = *planner_ptr;
     planner.reset(0.0, VehiclePose2D{true, 0.0, 0.0, 0.0, 0.22, 0.0, 0.0});
@@ -991,6 +994,7 @@ void test_bev_dwa_first_principles_and_execution()
   {
     BevDwaConfig cfg{};
     cfg.track_mode = "roundabout";
+    cfg.steering_controller_mode = "dwa";
     auto planner_ptr = std::make_unique<BevDwaPlanner>(cfg);
     BevDwaPlanner & planner = *planner_ptr;
     planner.reset(0.0, VehiclePose2D{true, 0.0, 0.0, 0.0, 0.20, 0.0, 0.0});
@@ -1056,6 +1060,7 @@ void test_bev_dwa_first_principles_and_execution()
     // (7a) Left-curving road + left-side cone at d=0.40m
     BevDwaConfig cfg{};
     cfg.track_mode = "fork";
+    cfg.steering_controller_mode = "dwa";
     auto planner_ptr = std::make_unique<BevDwaPlanner>(cfg);
     BevDwaPlanner & planner = *planner_ptr;
     planner.reset(0.0, VehiclePose2D{true, 0.0, 0.0, 0.0, 0.25, 0.0, 0.0});
@@ -1204,6 +1209,7 @@ void test_bev_dwa_first_principles_and_execution()
     // (8b) Sharp 90 deg corner (radius 0.25m) navigated by 2-stage lattice + proactive slowdown
     BevDwaConfig ccfg{};
     ccfg.track_mode = "fork";
+    ccfg.steering_controller_mode = "dwa";
     ccfg.cruise_speed_mps = 0.44;
     ccfg.corner_approach_speed_mps = 0.26;
     auto cp_ptr = std::make_unique<BevDwaPlanner>(ccfg);
@@ -1261,6 +1267,7 @@ void test_bev_dwa_first_principles_and_execution()
     //      Even if user tunes border_margin_m = 0.035m on panel, 240mm gap (49mm physical slack)
     //      stays feasible and biases smoothly away from +30s no_entry!
     BevDwaConfig ncfg{};
+    ncfg.steering_controller_mode = "dwa";
     ncfg.border_margin_m = 0.035;
     ncfg.no_entry_margin_m = 0.035;
     auto np_ptr = std::make_unique<BevDwaPlanner>(ncfg);
@@ -1363,6 +1370,7 @@ void test_bev_dwa_first_principles_and_execution()
       }
     }
     BevDwaConfig c0_cfg{};
+    c0_cfg.steering_controller_mode = "dwa";
     c0_cfg.centerline_bias = 0.0;
     auto c0_ptr = std::make_unique<BevDwaPlanner>(c0_cfg);
     c0_ptr->reset(0.0, VehiclePose2D{true, 0.0, 0.0, 0.0, 0.30, 0.0, 0.0});
@@ -1370,6 +1378,7 @@ void test_bev_dwa_first_principles_and_execution()
       open_curve, VehiclePose2D{true, 0.04, 0.0, 0.0, 0.30, 0.0, 0.05}, {}, false, false, 0.0, 1e9, false, 0.05);
 
     BevDwaConfig c1_cfg{};
+    c1_cfg.steering_controller_mode = "dwa";
     c1_cfg.centerline_bias = 0.60;
     auto c1_ptr = std::make_unique<BevDwaPlanner>(c1_cfg);
     c1_ptr->reset(0.0, VehiclePose2D{true, 0.0, 0.0, 0.0, 0.30, 0.0, 0.0});
@@ -1505,6 +1514,7 @@ void test_aic2026_B_inner_graze_no_reverse_steer()
 
   BevDwaConfig cfg{};
   cfg.track_mode = "fork";
+  cfg.steering_controller_mode = "dwa";
   cfg.cruise_speed_mps = 0.44;
   const auto g = nt_make_bend(false);  // right 90-deg bend
 
@@ -1554,6 +1564,7 @@ void test_aic2026_C_two_stage_rollout_no_steering_ramp()
 
   BevDwaConfig cfg{};
   cfg.track_mode = "fork";
+  cfg.steering_controller_mode = "dwa";
   cfg.cruise_speed_mps = 0.44;
   BevDwaPlanner pl(cfg);
   pl.reset(0.0, VehiclePose2D{true, 0.0, 0.0, 0.0, 0.40, 0.0, 0.0});
@@ -1657,6 +1668,77 @@ void test_aic2026_E_no_false_fork_and_hysteresis()
   CHECK(r2.committed_branch == 0);
 }
 
+void test_pure_pursuit_controller_and_switch()
+{
+  using line_follower::BevDwaConfig;
+  using line_follower::BevDwaPlanner;
+  using line_follower::GroundDetection;
+  using line_follower::SemanticObjectType;
+  using line_follower::VehiclePose2D;
+  using line_follower::BEV_OBS_CONE;
+  using line_follower::kBevCols;
+  using line_follower::kBevRows;
+
+  // 1) Default steering_controller_mode is pure_pursuit; straight tracks centered with zero DWA candidates
+  BevDwaConfig cfg{};
+  CHECK(cfg.steering_controller_mode == "pure_pursuit");
+  BevDwaPlanner pl(cfg);
+  pl.reset(0.0, VehiclePose2D{true, 0.0, 0.0, 0.0, 0.30, 0.0, 0.0});
+  const auto straight = nt_make_straight(0.215);
+  const auto rs = pl.step(
+    straight, VehiclePose2D{true, 0.02, 0.0, 0.0, 0.30, 0.0, 0.05}, {}, false, false, 0.0, 1e9, false, 0.05);
+  CHECK(rs.candidates.empty());
+  CHECK(rs.has_feasible_arc);
+  CHECK(rs.mode_tag == "pp_cruise");
+  CHECK(std::abs(rs.chosen_kappa) < 0.05);
+
+  // 2) Sharp 90-deg left and right bends steer decisively without feas=0
+  pl.reset(0.0, VehiclePose2D{true, 0.0, 0.0, 0.0, 0.30, 0.0, 0.0});
+  const auto rl = pl.step(
+    nt_make_bend(true), VehiclePose2D{true, 0.02, 0.0, 0.0, 0.30, 0.0, 0.05}, {}, false, false, 0.0, 1e9, false, 0.05);
+  CHECK(rl.has_feasible_arc);
+  CHECK(rl.chosen_kappa > 0.45);
+  CHECK(rl.mode_tag != "pp_lost");
+
+  pl.reset(0.0, VehiclePose2D{true, 0.0, 0.0, 0.0, 0.30, 0.0, 0.0});
+  const auto rr = pl.step(
+    nt_make_bend(false), VehiclePose2D{true, 0.02, 0.0, 0.0, 0.30, 0.0, 0.05}, {}, false, false, 0.0, 1e9, false, 0.05);
+  CHECK(rr.has_feasible_arc);
+  CHECK(rr.chosen_kappa < -0.45);
+  CHECK(rr.mode_tag != "pp_lost");
+
+  // 3) Cone on left shifts corridor centerline right -> pp_avoid_cone & negative curvature
+  auto cone_g = straight;
+  for (int r = 0; r < kBevRows; ++r) {
+    for (int c = 0; c < kBevCols; ++c) {
+      double d = 0.0, y = 0.0;
+      BevDwaPlanner::cell_to_metric(r, c, d, y);
+      if (d >= 0.32 && d <= 0.46 && y >= 0.04 && y <= 0.18) {
+        cone_g[static_cast<size_t>(r * kBevCols + c)] = BEV_OBS_CONE;
+      }
+    }
+  }
+  pl.reset(0.0, VehiclePose2D{true, 0.0, 0.0, 0.0, 0.25, 0.0, 0.0});
+  const auto rc = pl.step(
+    cone_g, VehiclePose2D{true, 0.02, 0.0, 0.0, 0.25, 0.0, 0.05}, {}, false, false, 0.0, 1e9, false, 0.05);
+  CHECK(rc.has_feasible_arc);
+  CHECK(rc.mode_tag == "pp_avoid_cone");
+  CHECK(rc.chosen_kappa < -0.15);
+
+  // 4) Fork right vote triggers single-edge corridor shift + pp_fork_R
+  pl.reset(0.0, VehiclePose2D{true, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0});
+  GroundDetection r8{SemanticObjectType::BONUS_DIGIT, 8, 0.90, 0.50, -0.10, 0.04, 0.04, 1, 0.1};
+  pl.update_fork_votes({r8}, true);
+  pl.update_fork_votes({r8}, true);
+  CHECK(pl.finalize_fork_decision() == +1);
+  const auto fork_wide = nt_make_straight(0.36);
+  const auto rf = pl.step(
+    fork_wide, VehiclePose2D{true, 0.02, 0.0, 0.0, 0.25, 0.0, 0.1}, {}, false, false, 0.0, 1e9, false, 0.1);
+  CHECK(rf.has_feasible_arc);
+  CHECK(rf.mode_tag == "pp_fork_R");
+  CHECK(rf.chosen_kappa < -0.25);
+}
+
 }  // namespace
 
 int main()
@@ -1678,6 +1760,7 @@ int main()
   test_aic2026_C_two_stage_rollout_no_steering_ramp();
   test_aic2026_D_digit_slowdown_and_flip();
   test_aic2026_E_no_false_fork_and_hysteresis();
+  test_pure_pursuit_controller_and_switch();
   std::cout << "ALL_FINALS_CPP_TESTS_PASSED" << std::endl;
   return 0;
 }

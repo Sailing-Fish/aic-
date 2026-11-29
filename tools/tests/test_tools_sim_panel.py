@@ -99,7 +99,8 @@ class TestYamlAndSchemaParity(unittest.TestCase):
                 self.assertIn(k, lf)
 
             # B2 camera + 8-class YOLO params
-            self.assertEqual(cam["ae_awb_mode"], "lock_on_start")
+            self.assertEqual(cam["ae_awb_mode"], "auto")
+            self.assertAlmostEqual(cam["exposure_lock_scale"], 1.0)
             self.assertEqual(cam["power_line_frequency"], 1)
             self.assertEqual(cam["backlight_compensation"], 0)
             self.assertTrue(cam["unlock_on_stop"])
@@ -133,6 +134,9 @@ class TestYamlAndSchemaParity(unittest.TestCase):
             elif sec == "cmd_mux_node":
                 for item in grp["items"]:
                     self.assertIn(item[0], mux_declared, f"Schema key '{item[0]}' not declared in cmd_mux_node.cpp")
+            elif sec == "camera_publisher_node":
+                for item in grp["items"]:
+                    self.assertIn(item[0], cam_declared, f"Schema key '{item[0]}' not declared in camera.py")
 
         for name in ("finals_fork.yaml", "finals_roundabout.yaml"):
             data = yaml.safe_load((REPO_ROOT / "tools" / "config" / name).read_text(encoding="utf-8"))

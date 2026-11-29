@@ -342,6 +342,10 @@ void LineFollowerNode::declare_parameters()
   // (Calibrated to measured Wheeltec mini_akm: +18.0 deg left / -21.4 deg right)
   // ============================================================
   this->declare_parameter("bev_wheelbase_m", 0.1395);
+  this->declare_parameter("steering_controller_mode", std::string("pure_pursuit"));
+  this->declare_parameter("pp_lookahead_base_m", 0.24);
+  this->declare_parameter("pp_lookahead_speed_gain", 0.30);
+  this->declare_parameter("pp_curv_ff_gain", 0.15);
   this->declare_parameter("bev_kappa_max_left", 2.38);
   this->declare_parameter("bev_kappa_max_right", 2.80);
   this->declare_parameter("bev_control_latency_s", 0.15);
@@ -682,6 +686,10 @@ void LineFollowerNode::sync_runtime_parameters()
   // Sync First-Principles BEV + Topology Compass + 2-Stage Lattice planner & mapper
   BevDwaConfig bev_cfg{};
   bev_cfg.track_mode = track_mode_;
+  bev_cfg.steering_controller_mode = this->get_parameter("steering_controller_mode").as_string();
+  bev_cfg.pp_lookahead_base_m = this->get_parameter("pp_lookahead_base_m").as_double();
+  bev_cfg.pp_lookahead_speed_gain = this->get_parameter("pp_lookahead_speed_gain").as_double();
+  bev_cfg.pp_curv_ff_gain = this->get_parameter("pp_curv_ff_gain").as_double();
   bev_cfg.wheelbase_m = this->get_parameter("bev_wheelbase_m").as_double();
   bev_cfg.car_width_m = this->get_parameter("car_width_m").as_double();
   bev_cfg.car_length_m = this->get_parameter("car_length_m").as_double();
@@ -808,6 +816,7 @@ void LineFollowerNode::log_effective_parameters() const
   RCLCPP_INFO(
     this->get_logger(),
     "[DEC] param effective #bev "
+    "ctrl_mode=%s pp_ld=[%.2f,%.2f,ff=%.2f] "
     "target_speed=%.2f max_yaw_rate=%.2f bev_max_lat_accel_mps2=%.2f "
     "bev_control_latency_s=%.3f bev_rollout_horizon_m=%.2f bev_imu_yaw_kp=%.2f "
     "enable_clear_path_speed=%d clear_straight_speed=%.2f "
@@ -820,6 +829,8 @@ void LineFollowerNode::log_effective_parameters() const
     "rear_axle_to_bumper_m=%.3f max_accel_mps2=%.2f max_decel_mps2=%.2f "
     "max_speed=%.2f min_speed=%.2f enable_anti_stall_escape=%d "
     "finish_min_cum_yaw_rad=%.2f finish_force_dist_m=%.2f brake_min_cmd_mps=%.2f",
+    bevcfg.steering_controller_mode.c_str(), bevcfg.pp_lookahead_base_m,
+    bevcfg.pp_lookahead_speed_gain, bevcfg.pp_curv_ff_gain,
     target_speed_, max_yaw_rate_, bevcfg.max_lat_accel_mps2,
     bevcfg.control_latency_s, bevcfg.rollout_horizon_m, bevcfg.imu_yaw_kp,
     mcfg.enable_clear_path_speed ? 1 : 0, mcfg.clear_straight_speed,

@@ -331,7 +331,7 @@ void BevMapper::build_live_grid(
       } else {
         // Below roi_bottom (down to v=479, d=0.03m): non-blue bright/neutral pixels on mat
         const int l_val = static_cast<int>(lab_row[x][0]);
-        if (l_val >= 75) {
+        if (l_val >= 50) {
           wf_row[x] = 255;
         }
       }
@@ -359,16 +359,34 @@ void BevMapper::build_live_grid(
     }
   }
 
-  // Task 5: hard-wall mask = blue mat | dark track border (L < 75). Digit sticker
-  // boxes are carved out so their dark-blue ink cannot sever the white road.
+  // Relative dark-border threshold anchored to current white road brightness so normal
+  // indoor / dim lighting never misclassifies the white lane as dark wall/blue border.
+  double white_l_sum = 0.0;
+  int white_l_cnt = 0;
+  for (int y = 0; y < full_roi_h; y += 4) {
+    const cv::Vec3b * lab_row = lower_lab.ptr<cv::Vec3b>(y);
+    const uint8_t * wf_row = white_full.ptr<uint8_t>(y);
+    for (int x = 0; x < img_w; x += 4) {
+      if (wf_row[x] > 0) {
+        white_l_sum += static_cast<double>(lab_row[x][0]);
+        white_l_cnt++;
+      }
+    }
+  }
+  const double white_l_mean = (white_l_cnt >= 40) ? (white_l_sum / static_cast<double>(white_l_cnt)) : 160.0;
+  const int dark_border_l_max = std::clamp(static_cast<int>(std::round(white_l_mean - 70.0)), 25, 68);
+
+  // Task 5: hard-wall mask = blue mat | dark track border (relative dark threshold, NEVER overriding white_full).
+  // Digit sticker boxes are carved out so their dark-blue ink cannot sever the white road.
   cv::Mat hard_wall_mask(full_roi_h, img_w, CV_8UC1, cv::Scalar(0));
   for (int y = 0; y < full_roi_h; ++y) {
     const cv::Vec3b * lab_row = lower_lab.ptr<cv::Vec3b>(y);
     const uint8_t * bl_row = blue_mask_full.ptr<uint8_t>(y);
+    const uint8_t * wf_row = white_full.ptr<uint8_t>(y);
     uint8_t * hw_row = hard_wall_mask.ptr<uint8_t>(y);
     for (int x = 0; x < img_w; ++x) {
       const int l_val = static_cast<int>(lab_row[x][0]);
-      hw_row[x] = (bl_row[x] > 0 || l_val < 75) ? 255 : 0;
+      hw_row[x] = (bl_row[x] > 0 || (wf_row[x] == 0 && l_val < dark_border_l_max)) ? 255 : 0;
     }
   }
   for (const auto & rect : digit_exempt_rects) {
@@ -414,9 +432,10 @@ void BevMapper::build_live_grid(
     } else if (road_span.at<uint8_t>(vy, u) > 0) {
       out_grid[idx] = BEV_FREE;
     } else {
-      // Dark pixels strictly OUTSIDE road_span are the black track border line (never interior digits!)
+      // Dark pixels strictly OUTSIDE road_span and NOT white road are the black track border line
       const int l_val = static_cast<int>(lower_lab.at<cv::Vec3b>(vy, u)[0]);
-      out_grid[idx] = (l_val < 75) ? BEV_WALL_BLUE : BEV_UNKNOWN;
+      out_grid[idx] = (white_full.at<uint8_t>(vy, u) == 0 && l_val < dark_border_l_max) ?
+        BEV_WALL_BLUE : BEV_UNKNOWN;
     }
   }
 

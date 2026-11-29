@@ -20,37 +20,46 @@ TIERS = [
     {
         "id": "bev_core",
         "label": "★ 实车核心调参",
-        "subtitle": "两段式阿克曼状态栅格 + 盲区滚动局部地图：日常赛道只看这一页，所有旋钮真实生效",
+        "subtitle": "Pure Pursuit 纯跟踪 / DWA 对比切换 + 走廊绕障 + 黄线停稳 + 数字投票：日常赛道只看这一页",
     },
     {
         "id": "calibration",
         "label": "⚙ 视觉与底层标定",
-        "subtitle": "视觉标定、反拖执行层与看门狗（标完即冻结）",
+        "subtitle": "相机曝光模式、视觉标定、反拖执行层与看门狗（标完即冻结）",
     },
 ]
 
 
 SCHEMA = [
     # =====================================================================
-    # TIER 1: ★ 实车核心调参（全部参数对当前两段式状态栅格 100% 生效）
+    # TIER 1: ★ 实车核心调参
     # =====================================================================
     {
         "tier": "bev_core",
         "section": "line_follower_node",
-        "group": "① 速度与两段式过弯核心（最常调）",
-        "desc": "唯一过弯快慢总旋钮是 bev_max_lat_accel_mps2；延迟 τ 与两段前滚视距决定入弯提前量",
+        "group": "① 巡线控制器切换与速度核心（最常调）",
+        "desc": "顶部可一键切换 Pure Pursuit 纯跟踪（推荐/零无解）与原版 DWA 对比；过弯快慢看 bev_max_lat_accel_mps2",
         "default_open": True,
         "items": [
+            ("steering_controller_mode", "转向控制器模式 (对比开关)", "enum",
+             ["pure_pursuit", "dwa"], None, None,
+             "pure_pursuit=走廊绿线纯跟踪(零无解/连续丝滑/推荐); dwa=两段式状态栅格(原版对比)"),
             ("target_speed", "巡航速度 (m/s)", "float", 0.10, 1.00, 0.01,
-             "映射到 BEV 基准巡航速；弯道降速由向心加速度与两段曲率自动提前计算"),
+             "基准巡航速；弯道降速由向心加速度上限自动提前计算"),
             ("bev_max_lat_accel_mps2", "弯道向心加速度上限 (m/s²)", "float", 0.10, 1.50, 0.01,
-             "★ 唯一过弯快慢总旋钮：v≤√(a/max(|κ1|,0.95|κ2|,0.85|κ_road|))；Run 1 起步 0.26，往上调线性提速"),
+             "★ 唯一过弯快慢总旋钮：Run 1 起步 0.26，往上调线性提速"),
+            ("pp_lookahead_base_m", "[Pure Pursuit] 基础前瞻距离 (m)", "float", 0.12, 0.55, 0.01,
+             "纯跟踪基础前瞻距离：偏小入弯更早更紧、偏大更稳不易画龙（默认 0.24m）"),
+            ("pp_lookahead_speed_gain", "[Pure Pursuit] 速度前瞻系数 (s)", "float", 0.00, 1.00, 0.02,
+             "前瞻随车速拉长 Ld=base+gain·v（默认 0.30s）"),
+            ("pp_curv_ff_gain", "[Pure Pursuit] 道路曲率前馈增益", "float", 0.00, 0.60, 0.02,
+             "叠加前方道路拟合曲率前馈 κ_ff=gain·κ_road（默认 0.15）"),
             ("max_yaw_rate", "最大偏航角速度 (rad/s)", "float", 0.4, 3.0, 0.05,
              "环岛建议 1.8–2.0，岔路 S 建议 1.5–1.7"),
-            ("bev_control_latency_s", "底盘延迟前推补偿 τ (s)", "float", 0.00, 0.30, 0.01,
-             "Smith 前推补偿 STM32 Smooth_control 舵机/电机响应滞后（实车默认 0.15）"),
-            ("bev_rollout_horizon_m", "两段式轨迹前滚视距 (m)", "float", 0.40, 1.20, 0.05,
-             "两段式阿克曼状态栅格的前向采样长度（默认 0.85m）"),
+            ("bev_control_latency_s", "[仅 DWA] 底盘延迟前推补偿 τ (s)", "float", 0.00, 0.30, 0.01,
+             "[仅 DWA 生效] Smith 前推补偿 STM32 舵机/电机响应滞后（默认 0.15）"),
+            ("bev_rollout_horizon_m", "[仅 DWA] 两段式轨迹前滚视距 (m)", "float", 0.40, 1.20, 0.05,
+             "[仅 DWA 生效] 两段式阿克曼状态栅格的前向采样长度（默认 0.85m）"),
             ("bev_imu_yaw_kp", "IMU 陀螺仪内环增益", "float", 0.00, 1.20, 0.05,
              "补偿大角转向衰减与机械偏航（默认 0.35；0=关内环）"),
             ("enable_clear_path_speed", "启用畅通直道物理包络提速", "bool", 0, 1, 1,
@@ -72,8 +81,8 @@ SCHEMA = [
              "绕开 +10s 红锥的软留白偏好（窄缝自动让步，绝不锁死无解；默认 0.025m）"),
             ("no_entry_margin_m", "禁行区软留白偏好 (m)", "float", 0.00, 0.12, 0.005,
              "最高优先级绕开 +30s 红禁行区的软留白偏好（窄缝优先退让，绝不锁死无解；默认 0.035m）"),
-            ("bev_centerline_bias", "弯道/通道居中偏好", "float", 0.00, 1.50, 0.05,
-             "有界中线引导强度：越大越居中稳健（Run 1 推荐 0.60），越小越允许贴内弯提速（Run 2 可降到 0.25–0.35）；绝不导致窄缝无解"),
+            ("bev_centerline_bias", "[仅 DWA] 弯道/通道居中偏好", "float", 0.00, 1.50, 0.05,
+             "[仅 DWA 生效] 有界中线引导强度：越大越居中稳健（默认 0.60）；Pure Pursuit 默认直接沿走廊中线行驶"),
             ("obstacle_speed_mps", "红锥绕行限速 (m/s)", "float", 0.08, 0.60, 0.01,
              "BEV 栅格内出现红锥时的独立速度上限（默认 0.26）"),
             ("no_entry_speed_mps", "禁行区绕行限速 (m/s)", "float", 0.08, 0.50, 0.01,
@@ -171,6 +180,20 @@ SCHEMA = [
     # =====================================================================
     # TIER 2: ⚙ 视觉与底层标定（模式开关、B1/B3 标定、B10 红障、看门狗）
     # =====================================================================
+    {
+        "tier": "calibration",
+        "section": "camera_publisher_node",
+        "group": "相机曝光与白平衡策略（camera_publisher_node）",
+        "desc": "决赛正常光照推荐 auto；仅在有强反光需求时才切 lock_on_start",
+        "default_open": True,
+        "items": [
+            ("ae_awb_mode", "相机曝光/白平衡模式", "enum",
+             ["auto", "lock_on_start", "manual"], None, None,
+             "auto=全程自动曝光(推荐正常光照); lock_on_start=发车锁曝光; manual=全手动"),
+            ("exposure_lock_scale", "锁曝光亮度缩放 (仅 lock_on_start)", "float", 0.40, 1.00, 0.05,
+             "1.0=不压暗(默认)；仅 lock_on_start 时对自动曝光值乘该系数"),
+        ],
+    },
     {
         "tier": "calibration",
         "section": "line_follower_node",

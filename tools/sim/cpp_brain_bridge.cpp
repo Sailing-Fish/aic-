@@ -217,6 +217,10 @@ struct BrainInstance
 {
   // Mode switches
   std::string track_mode{"fork"};
+  std::string steering_controller_mode{"pure_pursuit"};
+  double pp_lookahead_base_m{0.24};
+  double pp_lookahead_speed_gain{0.30};
+  double pp_curv_ff_gain{0.15};
   std::string lane_seg_mode{"relative_border"};
   std::string yellow_detect_mode{"geometric_cv"};
   bool enable_obstacle_memory{true};
@@ -527,6 +531,10 @@ struct BrainInstance
     // 5. BevDwaPlanner
     line_follower::BevDwaConfig bev_cfg{};
     bev_cfg.track_mode = track_mode;
+    bev_cfg.steering_controller_mode = steering_controller_mode;
+    bev_cfg.pp_lookahead_base_m = pp_lookahead_base_m;
+    bev_cfg.pp_lookahead_speed_gain = pp_lookahead_speed_gain;
+    bev_cfg.pp_curv_ff_gain = pp_curv_ff_gain;
     bev_cfg.wheelbase_m = bev_wheelbase_m;
     bev_cfg.car_width_m = car_width_m;
     bev_cfg.car_length_m = car_length_m;
@@ -1336,6 +1344,12 @@ BRAIN_API int32_t brain_set_param_double(void * handle, const char * name, doubl
     inst->bev_curv_ff_gain = value;
   } else if (k == "bev_stanley_k_y") {
     inst->bev_stanley_k_y = value;
+  } else if (k == "pp_lookahead_base_m") {
+    inst->pp_lookahead_base_m = value;
+  } else if (k == "pp_lookahead_speed_gain") {
+    inst->pp_lookahead_speed_gain = value;
+  } else if (k == "pp_curv_ff_gain") {
+    inst->pp_curv_ff_gain = value;
   } else if (k == "clear_straight_speed") {
     inst->clear_straight_speed = value;
   } else if (k == "clear_preview_dist_m") {
@@ -1447,6 +1461,8 @@ BRAIN_API int32_t brain_set_param_string(void * handle, const char * name, const
 
   if (k == "bev_planner_mode") {
     inst->bev_planner_mode = v;
+  } else if (k == "steering_controller_mode") {
+    inst->steering_controller_mode = v;
   } else if (k == "track_mode") {
     inst->track_mode = v;
   } else if (k == "lane_seg_mode") {

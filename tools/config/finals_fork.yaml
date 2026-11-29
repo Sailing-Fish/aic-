@@ -36,8 +36,12 @@ line_follower_node:
     red_v_min: 70
     red_cone_area_ratio_threshold: 0.0006
 
-    # 基础控制（Run 1 稳健完赛 0.42 m/s，先保稳再在面板开直道提速；已按实测左+18.0°/右-21.4°锁死执行层）
+    # 基础控制（支持 pure_pursuit 纯跟踪 / dwa 两段式栅格一键切换对比）
     track_mode: fork
+    steering_controller_mode: pure_pursuit
+    pp_lookahead_base_m: 0.24
+    pp_lookahead_speed_gain: 0.30
+    pp_curv_ff_gain: 0.15
     target_speed: 0.42
     max_speed: 0.80
     min_speed: 0.0
@@ -214,13 +218,12 @@ cmd_mux_node:
 
 camera_publisher_node:
   ros__parameters:
-    ae_awb_mode: lock_on_start
+    ae_awb_mode: auto
     power_line_frequency: 1
     backlight_compensation: 0
     exposure_dynamic_framerate: -1
     unlock_on_stop: true
-    # P3 anti-glare: darken the auto-exposure lock read-back by 30% at start.
-    exposure_lock_scale: 0.70
+    exposure_lock_scale: 1.0
 
 bpu_yolov8_digit_node:
   ros__parameters:

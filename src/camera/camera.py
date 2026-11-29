@@ -347,7 +347,7 @@ class CameraPublisher(Node):
         self.declare_parameter('backlight_compensation', 0)
         self.declare_parameter('exposure_dynamic_framerate', 0)
         self.declare_parameter('unlock_on_stop', True)
-        self.declare_parameter('exposure_lock_scale', 0.70)
+        self.declare_parameter('exposure_lock_scale', 1.0)
         self.declare_parameter('start_cmd_topic', 'line_follower/start_cmd')
 
         device = self.get_parameter('video_device').get_parameter_value().string_value
