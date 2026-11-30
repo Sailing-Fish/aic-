@@ -2014,6 +2014,133 @@ void test_edge_lane_tracker_and_arc_solver()
     CHECK(r1.centerline.size() == r2.centerline.size());
     CHECK(std::abs(r1.kappa_road - r2.kappa_road) < 1e-9);
   }
+
+  // 9) Branch-left (-1) fallback when only right edge is visible -> gentle LEFT arc
+  {
+    const auto right_only_img = make_bgr([](int, int, double d, double y, uint8_t & b, uint8_t & g, uint8_t & r) {
+      if (d < 0.01 || d > 1.5) { return; }
+      if (y >= -0.215) {
+        b = 220; g = 220; r = 220;
+      } else if (y >= -0.245) {
+        b = 25; g = 25; r = 25;
+      } else {
+        b = 175; g = 55; r = 20;
+      }
+    });
+    tracker.reset();
+    const auto r_bl = tracker.track(
+      right_only_img.data(), W, H, W * 3, proj, {}, EdgeYellowCue{}, {}, -1, false, 0.033);
+    CHECK(r_bl.valid);
+    CHECK(r_bl.centerline.size() >= 10U);
+    CHECK(r_bl.centerline.back().y_m > 0.08);
+  }
+
+  // 10) Outer border red cone rejection & active-flag precision
+  {
+    tracker.reset();
+    const EdgeObstacleBox border_cone{0.35, 0.48, +0.205, +0.32, false};
+    const auto r_oc = tracker.track(
+      straight_img.data(), W, H, W * 3, proj, {}, EdgeYellowCue{}, {border_cone}, 0, false, 0.033);
+    CHECK(r_oc.valid);
+    CHECK(!r_oc.has_active_cone);
+    CHECK(!r_oc.has_active_no_entry);
+    CHECK(std::abs(r_oc.kappa_road) < 0.15);
+  }
+
+  // 11) Sharp right curve (left border only): curve-inside cone lock resists 4cm jitter
+  {
+    const double R_r = 0.70;
+    const auto right_curve_left_wall = make_bgr([R_r](int, int, double d, double y, uint8_t & b, uint8_t & g, uint8_t & r) {
+      if (d < 0.01 || d > 1.5) { return; }
+      const double rho = std::hypot(d, y + R_r);
+      if (rho <= R_r + 0.215) {
+        b = 220; g = 220; r = 220;
+      } else if (rho <= R_r + 0.245) {
+        b = 25; g = 25; r = 25;
+      } else {
+        b = 175; g = 55; r = 20;
+      }
+    });
+    const double d_c = 0.40;
+    const double yc = std::sqrt(std::max(0.0, R_r * R_r - d_c * d_c)) - R_r;
+    tracker.reset();
+    const EdgeObstacleBox obs1{0.35, 0.47, yc - 0.09, yc + 0.03, false};
+    const auto cc1 = tracker.track(
+      right_curve_left_wall.data(), W, H, W * 3, proj, {}, EdgeYellowCue{}, {obs1}, 0, false, 0.033);
+    CHECK(cc1.valid);
+    CHECK(cc1.has_active_cone);
+    double y_at_obs1 = 0.0;
+    for (const auto & cp : cc1.centerline) {
+      if (std::abs(cp.d_m - d_c) < 0.03) {
+        y_at_obs1 = cp.y_m;
+      }
+    }
+    CHECK(y_at_obs1 < yc);  // Passes to right (curve inside) instead of crossing outer left wall
+
+    // Jitter cone 4cm leftward/rightward on frame 2 -> pass-side hysteresis keeps passing right
+    const EdgeObstacleBox obs2{0.34, 0.46, yc - 0.13, yc - 0.01, false};
+    const auto cc2 = tracker.track(
+      right_curve_left_wall.data(), W, H, W * 3, proj, {}, EdgeYellowCue{}, {obs2}, 0, false, 0.033);
+    CHECK(cc2.valid);
+    double y_at_obs2 = 0.0;
+    for (const auto & cp : cc2.centerline) {
+      if (std::abs(cp.d_m - d_c) < 0.03) {
+        y_at_obs2 = cp.y_m;
+      }
+    }
+    CHECK(y_at_obs2 < yc - 0.08);
+  }
+
+  // 12) Metric Black+Yellow finish check across a 10cm white gap ahead of END wall
+  {
+    const auto gap_finish_img = make_bgr([](int, int, double d, double y, uint8_t & b, uint8_t & g, uint8_t & r) {
+      if (d < 0.01 || d > 1.5) { return; }
+      const double ay = std::abs(y);
+      if (d >= 0.06 && d <= 0.10 && ay <= 0.20) {
+        b = 35; g = 140; r = 165;  // yellow bar at 0.08m
+      } else if (d < 0.18 && ay <= 0.215) {
+        b = 180; g = 180; r = 180;  // 10cm white gap before black line!
+      } else if (d < 0.25 && ay <= 0.24) {
+        b = 25; g = 25; r = 25;     // black END border
+      } else {
+        b = 140; g = 65; r = 40;    // blue mat beyond finish
+      }
+    });
+    double yu_l = 0.0, yv_t = 0.0, yu_r = 0.0, yv_b = 0.0;
+    CHECK(proj.ground_to_pixel(0.10, +0.18, yu_l, yv_t));
+    CHECK(proj.ground_to_pixel(0.06, -0.18, yu_r, yv_b));
+    EdgeYellowCue gap_cue{};
+    gap_cue.detected = true;
+    gap_cue.d_bumper_m = 0.08;
+    gap_cue.bbox = {
+      static_cast<int>(std::max(0.0, std::min(yu_l, yu_r))),
+      static_cast<int>(std::max(0.0, yv_t)),
+      std::max(40, static_cast<int>(std::abs(yu_r - yu_l))),
+      std::max(6, static_cast<int>(yv_b - yv_t))};
+    tracker.reset();
+    const auto r_gap = tracker.track(
+      gap_finish_img.data(), W, H, W * 3, proj, {}, gap_cue, {}, 0, false, 0.033);
+    CHECK(r_gap.edge_dead_end_ahead);
+    CHECK(r_gap.black_yellow_ratio >= 0.40);
+  }
+
+  // 13) TrackStateMachine upgrades active yellow stop to permanent_stop when finish confirmed
+  {
+    line_follower::TrackStateConfig scfg{};
+    scfg.yellow_stop_min_time = 0.50;
+    scfg.yellow_require_odom_still = true;
+    line_follower::TrackStateMachine sm(scfg);
+    sm.reset(0.0);
+    sm.update_odom(0.0, 0.0);
+    const auto e1 = sm.step(true, true, 0.10, false);
+    CHECK(e1.yellow_temp_stop);
+    CHECK(!e1.yellow_final_stop);
+    CHECK(!sm.state().permanent_stop);
+    const auto e2 = sm.step(true, true, 0.25, true);
+    CHECK(e2.yellow_final_stop);
+    CHECK(sm.state().permanent_stop);
+    CHECK(sm.step(false, true, 1.50, false).yellow_hold_stop);
+  }
 }
 
 }  // namespace

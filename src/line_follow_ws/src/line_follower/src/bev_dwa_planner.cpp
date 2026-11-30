@@ -254,6 +254,7 @@ void BevDwaPlanner::reset(double now_sec, const VehiclePose2D & start_pose)
   clear_fork_votes();
 
   prev_kappa_ = 0.0;
+  has_edge_kappa_ = false;
   last_speed_cmd_ = 0.0;
   stall_accum_sec_ = 0.0;
   escape_active_ = false;
@@ -3705,6 +3706,7 @@ BevDwaPlanResult BevDwaPlanner::step_edge_arc(
     last_speed_cmd_ = 0.0;
     stall_accum_sec_ = 0.0;
     escape_active_ = false;
+    has_edge_kappa_ = false;
     res.mode_tag = "edge_yellow_stop";
     return res;
   }
@@ -3779,6 +3781,9 @@ BevDwaPlanResult BevDwaPlanner::step_edge_arc(
   double Ld = clamp_d(
     config_.pp_lookahead_base_m + config_.pp_lookahead_speed_gain * std::max(0.0, v_meas),
     config_.pp_lookahead_min_m, config_.pp_lookahead_max_m);
+  if (hud_hit_digit > 0) {
+    Ld = std::max(Ld, 0.30);
+  }
   if (res.has_near_obstacle) {
     Ld = std::min(Ld, 0.26);
   }
@@ -3837,10 +3842,18 @@ BevDwaPlanResult BevDwaPlanner::step_edge_arc(
   }
 
   double kappa_cmd = (edge_res.valid && has_target) ? (k_pp + k_ff) : prev_kappa_;
+  if (hud_hit_digit > 0 && !res.has_near_obstacle && branch_bias == 0) {
+    kappa_cmd = clamp_d(kappa_cmd, -1.25, 1.25);
+  }
   if (phase_ == TopologyPhase::FORK_T_RIGHT_TURN && straight_free_len_m < 0.42 && kappa_cmd > -1.2) {
     kappa_cmd = std::min(kappa_cmd, config_.t_turn_min_right_kappa);
   }
-  const double kappa_star = clamp_d(kappa_cmd, -k_right, k_left);
+  double kappa_star = clamp_d(kappa_cmd, -k_right, k_left);
+  if (has_edge_kappa_) {
+    const double max_dk = (res.has_near_obstacle ? 12.0 : 8.0) * dt;
+    kappa_star = clamp_d(kappa_star, prev_kappa_ - max_dk, prev_kappa_ + max_dk);
+  }
+  has_edge_kappa_ = true;
   prev_kappa_ = kappa_star;
 
   const bool has_hard = edge_res.valid && (edge_res.centerline.size() >= 3U);

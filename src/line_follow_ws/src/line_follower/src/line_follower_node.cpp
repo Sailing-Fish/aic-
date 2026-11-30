@@ -1544,17 +1544,8 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
     // 3) Run Edge-Arc OR BEV + Topology Compass + Ackermann Execution Step
     const double yel_cap = (yellow_advice.pre_brake && !yellow_advice.trigger_stop) ?
       yellow_advice.speed_cap_mps : 1e9;
-    bool edge_near_cone = false;
-    bool edge_near_no_entry = false;
-    for (const auto & eo : edge_obstacles) {
-      if (eo.d_max >= -0.05 && eo.d_min <= 0.85) {
-        if (eo.is_no_entry) {
-          edge_near_no_entry = true;
-        } else {
-          edge_near_cone = true;
-        }
-      }
-    }
+    const bool edge_near_cone = edge_res.has_active_cone;
+    const bool edge_near_no_entry = edge_res.has_active_no_entry;
     const BevDwaPlanResult bev_plan = use_edge_arc ?
       bev_dwa_planner_.step_edge_arc(
         edge_res,

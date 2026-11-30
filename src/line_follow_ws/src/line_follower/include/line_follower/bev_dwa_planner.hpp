@@ -627,6 +627,7 @@ private:
 
   // Control & anti-stall state
   double prev_kappa_{0.0};
+  bool has_edge_kappa_{false};
   double last_speed_cmd_{0.0};
   double stall_accum_sec_{0.0};
   bool escape_active_{false};

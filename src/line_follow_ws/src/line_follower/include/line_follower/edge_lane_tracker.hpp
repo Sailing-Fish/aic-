@@ -108,6 +108,8 @@ struct EdgeLaneResult
 
   bool edge_dead_end_ahead{false};
   double black_yellow_ratio{0.0};
+  bool has_active_cone{false};
+  bool has_active_no_entry{false};
 
   // Image-space crawled boundaries & projected centerline (for crisp debug overlay)
   std::vector<EdgeImgPoint> left_edge_px{};
@@ -187,6 +189,7 @@ private:
   double prev_kappa_ema_{0.0};
 
   // Hysteresis & smooth release for zero-memory obstacle bypass
+  int prev_backbone_side_{0};
   int prev_obs_pass_side_{0};
   double prev_obs_d_{0.0};
   double prev_obs_y_{0.0};

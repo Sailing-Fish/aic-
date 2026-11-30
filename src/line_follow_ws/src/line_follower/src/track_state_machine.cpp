@@ -114,6 +114,10 @@ TrackStepEvents TrackStateMachine::step(
         state_.yellow_line_stop_active = true;
         events.yellow_temp_stop = true;
       }
+    } else if (state_.yellow_line_stop_active && external_is_finish) {
+      state_.permanent_stop = true;
+      state_.yellow_line_stop_active = false;
+      events.yellow_final_stop = true;
     }
   } else if (state_.yellow_line_latched) {
     state_.yellow_clear_frames++;

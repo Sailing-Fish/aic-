@@ -1855,11 +1855,8 @@ BRAIN_API int32_t eval_edge_lane_frame(
   sim_now += 0.033;
   line_follower::VehiclePose2D pose{};
   std::vector<line_follower::GroundDetection> no_digits;
-  bool has_cone = false;
-  bool has_ne = false;
-  for (const auto & ob : obstacles) {
-    if (ob.is_no_entry) { has_ne = true; } else { has_cone = true; }
-  }
+  const bool has_cone = res.has_active_cone;
+  const bool has_ne = res.has_active_no_entry;
   const auto plan = planner.step_edge_arc(
     res, has_cone, has_ne, pose, no_digits,
     ycue.detected, ycue.detected && yellow_d_bumper_m > 0.01, yellow_d_bumper_m,
