@@ -49,6 +49,8 @@ struct EdgeObstacleBox
   double y_min{0.0};   // right edge (+y is LEFT)
   double y_max{0.0};   // left edge
   bool is_no_entry{false};
+  bool touches_frame_border{false};
+  int forced_pass_side{0};  // 0=auto, +1=pass left, -1=pass right
 };
 
 struct EdgeLaneConfig
@@ -107,7 +109,10 @@ struct EdgeLaneResult
   double road_max_d_m{0.0};
 
   double measured_lane_width_m{0.430};
+  double far_lane_width_m{0.430};
   double kappa_road{0.0};
+  double kappa_near{0.0};
+  double kappa_far{0.0};
   double radius_m{99.0};
   double lat_err_m{0.0};
   double heading_err_rad{0.0};
@@ -202,10 +207,23 @@ public:
     double dt_sec,
     EdgeLaneResult & io_result);
 
+  // Detect dead-end black+blue wall immediately above a validated yellow bar and truncate
+  // any white-gap bend beyond the yellow line so the car brakes dead-straight at FINISH.
+  void evaluate_and_truncate_dead_end_yellow(
+    const uint8_t * bgr_data,
+    int img_w,
+    int img_h,
+    int stride_bytes,
+    const EdgeYellowCue & yellow_cue,
+    const GroundProjector & projector,
+    EdgeLaneResult & io_result) const;
+
 private:
   EdgeLaneConfig cfg_{};
   bool has_prev_kappa_{false};
   double prev_kappa_ema_{0.0};
+  double prev_kappa_near_ema_{0.0};
+  double prev_kappa_far_ema_{0.0};
 
   // Hysteresis & smooth release for zero-memory obstacle bypass
   int prev_backbone_side_{0};

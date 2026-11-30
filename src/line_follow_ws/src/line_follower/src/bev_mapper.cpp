@@ -227,7 +227,8 @@ void extract_red_obstacles_common(
   const BevMapperConfig & cfg,
   std::array<uint8_t, kBevCells> * opt_out_grid,
   std::vector<EdgeObstacleBox> * opt_out_obstacles,
-  std::vector<BevRedOverlayBox> & out_red_boxes)
+  std::vector<BevRedOverlayBox> & out_red_boxes,
+  const std::vector<cv::Rect> * digit_exempt_rects = nullptr)
 {
   const int img_w = frame_bgr.cols;
   const int img_h = frame_bgr.rows;
@@ -260,6 +261,35 @@ void extract_red_obstacles_common(
   const cv::Mat k_close = cv::getStructuringElement(cv::MORPH_RECT, cv::Size(11, 9));
   cv::Mat red_clean, red_grouped;
   cv::morphologyEx(red_mask, red_clean, cv::MORPH_OPEN, k_open);
+  // Exempt validated flat colored/noisy bonus digits so reddish sticker art never poses as +30s no-entry!
+  if (digit_exempt_rects != nullptr) {
+    for (const auto & dr : *digit_exempt_rects) {
+      if (dr.width <= 6 || dr.height <= 6 || dr.width >= static_cast<int>(0.26 * img_w)) {
+        continue;
+      }
+      const cv::Rect roi_local =
+        cv::Rect(dr.x - 2, dr.y - r_top - 2, dr.width + 4, dr.height + 4) &
+        cv::Rect(0, 0, img_w, full_roi_h);
+      if (roi_local.width <= 0 || roi_local.height <= 0) {
+        continue;
+      }
+      bool cone_above = false;
+      const int check_h = std::min(36, std::max(0, dr.y - 4));
+      if (check_h >= 12) {
+        const cv::Rect above_box(
+          std::clamp(dr.x, 0, img_w - 1),
+          std::max(0, dr.y - check_h),
+          std::clamp(dr.width, 1, img_w - std::clamp(dr.x, 0, img_w - 1)),
+          check_h);
+        if (count_red_in_rect(frame_bgr, above_box, cfg) >= std::max(24, dr.width / 2)) {
+          cone_above = true;
+        }
+      }
+      if (!cone_above) {
+        red_clean(roi_local).setTo(cv::Scalar(0));
+      }
+    }
+  }
   cv::morphologyEx(red_clean, red_grouped, cv::MORPH_CLOSE, k_close);
 
   std::vector<std::vector<cv::Point>> contours;
@@ -432,6 +462,9 @@ void extract_red_obstacles_common(
 
     EdgeObstacleBox box_m{};
     box_m.is_no_entry = !is_3d_cone;
+    box_m.touches_frame_border =
+      (r_roi.x <= 6) || ((r_roi.x + r_roi.width) >= img_w - 6) ||
+      ((r_roi.y + r_roi.height) >= full_roi_h - 6);
 
     if (is_3d_cone) {
       double dl = 0.0, yl = 0.0, dr = 0.0, yr = 0.0;
@@ -744,7 +777,8 @@ void BevMapper::extract_red_obstacles_with_mask(
   int roi_top,
   const GroundProjector & projector,
   std::vector<EdgeObstacleBox> & out_obstacles,
-  std::vector<BevRedOverlayBox> & out_red_boxes) const
+  std::vector<BevRedOverlayBox> & out_red_boxes,
+  const std::vector<cv::Rect> & digit_exempt_rects) const
 {
   out_obstacles.clear();
   out_red_boxes.clear();
@@ -761,7 +795,8 @@ void BevMapper::extract_red_obstacles_with_mask(
   cv::cvtColor(lower_bgr, lower_hsv, cv::COLOR_BGR2HSV);
   extract_red_obstacles_common(
     frame_bgr, lower_hsv, road_span(cv::Rect(0, 0, frame_bgr.cols, h)),
-    r_top, projector, config_, nullptr, &out_obstacles, out_red_boxes);
+    r_top, projector, config_, nullptr, &out_obstacles, out_red_boxes,
+    digit_exempt_rects.empty() ? nullptr : &digit_exempt_rects);
 }
 
 bool BevMapper::validate_yolo_digit(
@@ -769,7 +804,8 @@ bool BevMapper::validate_yolo_digit(
   const cv::Rect & bbox_img,
   const GroundProjector & projector,
   double & out_d_m,
-  double & out_y_m) const
+  double & out_y_m,
+  const std::vector<BevRedOverlayBox> & known_red_boxes) const
 {
   out_d_m = 0.0;
   out_y_m = 0.0;
@@ -782,55 +818,34 @@ bool BevMapper::validate_yolo_digit(
     return false;
   }
 
-  // 1) Pixel color sanity gate: reject red-striped no-entry (false '1') & blue border/shadow (false '6'/'2')
-  const cv::Mat patch = frame_bgr(clipped);
-  cv::Mat patch_hsv, patch_lab;
-  cv::cvtColor(patch, patch_hsv, cv::COLOR_BGR2HSV);
-  cv::cvtColor(patch, patch_lab, cv::COLOR_BGR2Lab);
-
-  int red_px = 0;
-  int blue_px = 0;
-  const int total_px = clipped.width * clipped.height;
-
-  for (int y = 0; y < clipped.height; ++y) {
-    const cv::Vec3b * bgr_r = patch.ptr<cv::Vec3b>(y);
-    const cv::Vec3b * hsv_r = patch_hsv.ptr<cv::Vec3b>(y);
-    const cv::Vec3b * lab_r = patch_lab.ptr<cv::Vec3b>(y);
-    for (int x = 0; x < clipped.width; ++x) {
-      const int h = hsv_r[x][0];
-      const int s = hsv_r[x][1];
-      const int v = hsv_r[x][2];
-      if (s >= config_.red_s_min && v >= config_.red_v_min &&
-        ((h >= config_.red_h_low_1 && h <= config_.red_h_high_1) ||
-        (h >= config_.red_h_low_2 && h <= config_.red_h_high_2)))
-      {
-        red_px++;
-      }
-      const int b = bgr_r[x][0];
-      const int max_rg = std::max(bgr_r[x][1], bgr_r[x][2]);
-      const int b_lab = lab_r[x][2];
-      if (((b - max_rg) > config_.blue_margin && b_lab < 126) ||
-        (b_lab < config_.lab_blue_b_max && b > max_rg))
-      {
-        blue_px++;
-      }
+  // 1) Allow any colored / textured / noisy finals bonus sticker, rejecting only true
+  //    overlap against known red no-entry zones (e.g. vertical red bars misread as '1').
+  for (const auto & rb : known_red_boxes) {
+    if (!rb.is_no_entry) {
+      continue;
+    }
+    const cv::Rect inter = clipped & rb.bbox_img;
+    const double inter_area = static_cast<double>(inter.area());
+    const double union_area =
+      static_cast<double>(clipped.area() + rb.bbox_img.area() - inter.area());
+    if (union_area > 1.0 && (inter_area / union_area) > 0.35) {
+      return false;
     }
   }
 
-  const double red_ratio = static_cast<double>(red_px) / std::max(1, total_px);
-  const double blue_ratio = static_cast<double>(blue_px) / std::max(1, total_px);
-  if (red_ratio > config_.digit_max_red_ratio || blue_ratio > config_.digit_max_blue_ratio) {
-    return false;
-  }
-
-  // 2) Ground projection & physical size check
+  // 2) Ground projection & physical size check (with +/-6px road tolerance near borders)
   const double u_c = static_cast<double>(clipped.x) + 0.5 * static_cast<double>(clipped.width);
   const double v_b = static_cast<double>(clipped.y + clipped.height - 1);
   if (!last_road_span_.empty()) {
     const int vx = std::clamp(static_cast<int>(std::round(u_c)), 0, last_road_span_.cols - 1);
     const int vy = static_cast<int>(std::round(v_b)) - last_roi_top_;
-    if (vy >= 0 && vy < last_road_span_.rows && last_road_span_.at<uint8_t>(vy, vx) == 0) {
-      return false;
+    if (vy >= 0 && vy < last_road_span_.rows) {
+      const int vxl = std::clamp(vx - 6, 0, last_road_span_.cols - 1);
+      const int vxr = std::clamp(vx + 6, 0, last_road_span_.cols - 1);
+      const uint8_t * rptr = last_road_span_.ptr<uint8_t>(vy);
+      if (rptr[vx] == 0 && rptr[vxl] == 0 && rptr[vxr] == 0) {
+        return false;
+      }
     }
   }
   if (!projector.pixel_to_ground(u_c, v_b, out_d_m, out_y_m)) {

@@ -78,7 +78,8 @@ public:
     const cv::Rect & bbox_img,
     const GroundProjector & projector,
     double & out_d_m,
-    double & out_y_m) const;
+    double & out_y_m,
+    const std::vector<BevRedOverlayBox> & known_red_boxes = {}) const;
 
   // Reuse crawled leak-free road span for YOLO digit validation & red obstacle gating
   void set_external_road_span(const cv::Mat & road_span, int roi_top);
@@ -90,7 +91,8 @@ public:
     int roi_top,
     const GroundProjector & projector,
     std::vector<EdgeObstacleBox> & out_obstacles,
-    std::vector<BevRedOverlayBox> & out_red_boxes) const;
+    std::vector<BevRedOverlayBox> & out_red_boxes,
+    const std::vector<cv::Rect> & digit_exempt_rects = {}) const;
 
   // Render crisp 200x200 live top-down BEV + 29 candidate Ackermann arcs + compass HUD
   static cv::Mat render_bev_inset(

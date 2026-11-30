@@ -2503,6 +2503,223 @@ void test_edge_lane_tracker_and_arc_solver()
     CHECK(esc_res.escape_active);
     CHECK(esc_res.linear_speed_mps < -0.15);
   }
+
+  // 21) Dual-zone kappa_near / kappa_far scout & clean kappa_road immune to red cone bypass
+  {
+    const auto bend_ahead_img = make_bgr([](int, int, double d, double y, uint8_t & b, uint8_t & g, uint8_t & r) {
+      if (d < 0.01 || d > 1.5) { return; }
+      double yc = 0.0;
+      if (d > 0.50) {
+        const double R = 0.52;
+        const double dd = d - 0.50;
+        if (dd < R) {
+          yc = R - std::sqrt(std::max(0.0, R * R - dd * dd));
+        } else {
+          yc = R;
+        }
+      }
+      const double ay = std::abs(y - yc);
+      if (ay <= 0.215) {
+        b = 225; g = 225; r = 225;
+      } else if (ay <= 0.245) {
+        b = 25; g = 25; r = 25;
+      } else {
+        b = 175; g = 55; r = 20;
+      }
+    });
+    EdgeLaneTracker bt;
+    const auto rbend = bt.track(
+      bend_ahead_img.data(), W, H, W * 3, proj, {}, EdgeYellowCue{}, {}, 0, false, 0.033);
+    CHECK(rbend.valid);
+    CHECK(rbend.kappa_far > 0.55);
+    CHECK(std::abs(rbend.kappa_near) < 0.65);
+    CHECK(rbend.kappa_far > rbend.kappa_near + 0.25);
+
+    EdgeLaneTracker ct;
+    line_follower::EdgeObstacleBox cone{0.34, 0.48, -0.14, +0.02, false, false, 0};
+    const auto rc_bypass = ct.track(
+      straight_img.data(), W, H, W * 3, proj, {}, EdgeYellowCue{}, {cone}, 0, false, 0.033);
+    CHECK(rc_bypass.valid);
+    CHECK(rc_bypass.has_active_cone);
+    CHECK(std::abs(rc_bypass.kappa_road) < 0.15);
+  }
+
+  // 22) Non-blue colored/textured interior digit sticker traversal without YOLO exempt box
+  {
+    const auto green_dig_img = make_bgr([](int, int, double d, double y, uint8_t & b, uint8_t & g, uint8_t & r) {
+      if (d < 0.01 || d > 1.5) { return; }
+      const double ay = std::abs(y);
+      if (ay <= 0.215) {
+        if (d >= 0.30 && d <= 0.40 && y >= -0.05 && y <= 0.05) {
+          b = 42; g = 115; r = 38;  // Green dark textured sticker on road
+        } else {
+          b = 225; g = 225; r = 225;
+        }
+      } else if (ay <= 0.245) {
+        b = 25; g = 25; r = 25;
+      } else {
+        b = 175; g = 55; r = 20;
+      }
+    });
+    EdgeLaneTracker gt;
+    const auto rg = gt.track(
+      green_dig_img.data(), W, H, W * 3, proj, {}, EdgeYellowCue{}, {}, 0, false, 0.033);
+    CHECK(rg.valid);
+    CHECK(std::abs(rg.measured_lane_width_m - 0.430) < 0.045);
+    CHECK(std::abs(rg.lat_err_m) < 0.04);
+  }
+
+  // 23) Rear-axle FIFO obstacle queue, clipped-border guard, hard anti-charge clamp, and rear-wheel pop
+  {
+    BevDwaConfig ocfg{};
+    ocfg.steering_controller_mode = "edge_arc";
+    ocfg.rear_axle_to_bumper_m = 0.18;
+    ocfg.car_width_m = 0.191;
+    BevDwaPlanner op(ocfg);
+    op.reset(0.0, VehiclePose2D{true, 0.0, 0.0, 0.0, 0.25, 0.0, 0.0});
+
+    line_follower::EdgeObstacleBox cone{0.34, 0.48, +0.02, +0.16, false, false, 0};
+    for (int f = 1; f <= 3; ++f) {
+      VehiclePose2D p{true, 0.02 * f, 0.0, 0.0, 0.25, 0.0, 0.05 * f};
+      op.begin_edge_frame(p, 0.05 * f);
+      op.update_ego_obstacle_queue({cone}, 0.0, rs);
+      cone.d_min -= 0.02;
+      cone.d_max -= 0.02;
+      op.step_edge_arc(rs, true, false, p, {}, false, false, 0.0, 1e9, false, 0.05 * f);
+    }
+    const auto q1 = op.active_ego_obstacles();
+    CHECK(q1.size() == 1U);
+    CHECK(q1[0].forced_pass_side == -1);  // Cone on LEFT (+0.09) -> locked pass RIGHT (-1)!
+
+    // Move into close/clipped zone with bogus clipped detection + left-pulling centerline ->
+    // FIFO prediction keeps cone pose, rejects clipped update, and clamps LEFT charge!
+    line_follower::EdgeLaneResult left_pull_lane = rs;
+    for (auto & cp : left_pull_lane.centerline) {
+      cp.y_m = +0.16;  // bogus centerline pulling left directly into the cone!
+    }
+    VehiclePose2D p_close{true, 0.28, 0.0, 0.0, 0.25, 0.0, 0.20};
+    op.begin_edge_frame(p_close, 0.20);
+    line_follower::EdgeObstacleBox clipped_cone{-0.01, 0.08, -0.15, -0.05, false, true, 0};
+    op.update_ego_obstacle_queue({clipped_cone}, 0.0, left_pull_lane);
+    const auto q_close = op.active_ego_obstacles();
+    CHECK(q_close.size() == 1U);
+    CHECK(q_close[0].y_max > 0.05);  // kept predicted LEFT y, ignored clipped RIGHT noise!
+    const auto r_guard = op.step_edge_arc(
+      left_pull_lane, true, false, p_close, {}, false, false, 0.0, 1e9, false, 0.20);
+    CHECK(r_guard.chosen_kappa <= 0.30);  // Anti-charge guard forbids charging left into cone!
+
+    // Drive past rear wheels (extra +0.42m forward) -> cone pops cleanly out of FIFO queue!
+    double t = 0.20;
+    for (int f = 1; f <= 8; ++f) {
+      t += 0.08;
+      VehiclePose2D pf{true, 0.28 + 0.06 * f, 0.0, 0.0, 0.25, 0.0, t};
+      op.begin_edge_frame(pf, t);
+      op.update_ego_obstacle_queue({}, 0.0, rs);
+      op.step_edge_arc(rs, false, false, pf, {}, false, false, 0.0, 1e9, false, t);
+    }
+    CHECK(op.active_ego_obstacles().empty());
+  }
+
+  // 24) 10cm twin handwritten digits anti-merge, anti-hesitation lock & YOLO det_age_sec compensation
+  {
+    BevDwaConfig dcfg{};
+    dcfg.steering_controller_mode = "edge_arc";
+    dcfg.digit_min_confirm_obs = 2;
+    dcfg.digit_commit_dist_m = 0.48;
+    BevDwaPlanner dp(dcfg);
+    dp.reset(0.0, VehiclePose2D{true, 0.0, 0.0, 0.0, 0.22, 0.0, 0.0});
+
+    // Lock onto left '3' (+0.055m) across two frames at d=0.35->0.33 while right '6' (-0.055m, 11cm away) flashes once late
+    GroundDetection d3{SemanticObjectType::BONUS_DIGIT, 3, 0.85, 0.35, +0.055, 0.04, 0.04, 1, 0.05};
+    dp.step_edge_arc(rs, false, false, VehiclePose2D{true, 0.02, 0.0, 0.0, 0.22, 0.0, 0.05}, {d3}, false, false, 0.0, 1e9, false, 0.05);
+    d3.d_bumper_m = 0.33;
+    const auto r_lock = dp.step_edge_arc(
+      rs, false, false, VehiclePose2D{true, 0.04, 0.0, 0.0, 0.22, 0.0, 0.10}, {d3}, false, false, 0.0, 1e9, false, 0.10, 0.12);
+    CHECK(r_lock.digit_target_active);
+    CHECK(r_lock.target_digit == 3);
+
+    GroundDetection d6{SemanticObjectType::BONUS_DIGIT, 6, 0.85, 0.31, -0.055, 0.04, 0.04, 2, 0.15};
+    d3.d_bumper_m = 0.31;
+    const auto r_hold = dp.step_edge_arc(
+      rs, false, false, VehiclePose2D{true, 0.06, 0.0, 0.0, 0.22, 0.0, 0.15}, {d3, d6}, false, false, 0.0, 1e9, false, 0.15, 0.12);
+    CHECK(r_hold.digit_target_active);
+    CHECK(r_hold.target_digit == 3);  // Anti-hesitation lock refuses last-second jump!
+  }
+
+  // 25) No-yellow fork/roundabout far-width scout + RB1 Stage-1 survival under short straight view
+  {
+    BevDwaConfig rb_cfg{};
+    rb_cfg.track_mode = "roundabout";
+    rb_cfg.steering_controller_mode = "edge_arc";
+    rb_cfg.fork_min_votes = 2;
+    BevDwaPlanner rbp(rb_cfg);
+    rbp.reset(0.0, VehiclePose2D{true, 0.0, 0.0, 0.0, 0.35, 0.0, 0.0});
+
+    line_follower::EdgeLaneResult rb_throat = rs;
+    rb_throat.measured_lane_width_m = 0.43;
+    rb_throat.far_lane_width_m = 0.68;
+    rb_throat.straight_free_len_m = 0.22;  // Island ahead!
+    GroundDetection rb8{SemanticObjectType::BONUS_DIGIT, 8, 0.90, 0.52, +0.15, 0.04, 0.04, 1, 0.05};
+    GroundDetection rb3{SemanticObjectType::BONUS_DIGIT, 3, 0.90, 0.52, -0.15, 0.04, 0.04, 2, 0.05};
+
+    line_follower::BevDwaPlanResult res_scout{};
+    for (int f = 1; f <= 3; ++f) {
+      res_scout = rbp.step_edge_arc(
+        rb_throat, false, false, VehiclePose2D{true, 0.02 * f, 0.0, 0.0, 0.22, 0.0, 0.05 * f},
+        {rb8, rb3}, false, false, 0.0, 1e9, false, 0.05 * f);
+      if (f == 1) {
+        CHECK(res_scout.speed_cap_mps <= 0.225);  // Slows down proactively when scouting no-yellow split!
+      }
+      rb8.d_bumper_m -= 0.02;
+      rb3.d_bumper_m -= 0.02;
+    }
+    CHECK(rbp.phase() == line_follower::TopologyPhase::RB1_ACTIVE);
+    CHECK(res_scout.committed_branch == -1);
+    CHECK(res_scout.fork_digit_capture_active);  // Survives short straight_free_len_m = 0.22m!
+  }
+
+  // 26) Dead-end yellow white-gap truncation (zero left turn) & cmd_speed_arc fallback
+  {
+    const auto deadend_img = make_bgr([](int, int, double d, double y, uint8_t & b, uint8_t & g, uint8_t & r) {
+      if (d < 0.01 || d > 1.5) { return; }
+      const double ay = std::abs(y);
+      if (d <= 0.34) {
+        if (ay <= 0.215) { b = 225; g = 225; r = 225; }
+        else if (ay <= 0.245) { b = 25; g = 25; r = 25; }
+        else { b = 175; g = 55; r = 20; }
+      } else if (d <= 0.39) {
+        if (ay <= 0.215) { b = 25; g = 215; r = 225; }  // yellow finish strip
+        else { b = 175; g = 55; r = 20; }
+      } else if (d <= 0.47 && y >= 0.04 && y <= 0.215) {
+        b = 225; g = 225; r = 225;  // asymmetric white gap past yellow only on left!
+      } else {
+        b = 175; g = 55; r = 20;    // END blue/dark finish wall
+      }
+    });
+    double u_yl = 0.0, v_yl = 0.0, u_yr = 0.0, v_yr = 0.0;
+    proj.ground_to_pixel(0.39, +0.18, u_yl, v_yl);
+    proj.ground_to_pixel(0.34, -0.18, u_yr, v_yr);
+    const int bx = static_cast<int>(std::round(std::min(u_yl, u_yr)));
+    const int bw = std::max(20, static_cast<int>(std::round(std::abs(u_yr - u_yl))));
+    const int by = static_cast<int>(std::round(std::min(v_yl, v_yr)));
+    const int bh = std::max(4, static_cast<int>(std::round(std::abs(v_yr - v_yl))));
+    EdgeLaneTracker det;
+    auto r_de = det.track(
+      deadend_img.data(), W, H, W * 3, proj, {}, EdgeYellowCue{}, {}, 0, false, 0.033, false);
+    EdgeYellowCue ycue{true, line_follower::EdgeImgBox{bx, by, bw, bh}, 0.34};
+    det.evaluate_and_truncate_dead_end_yellow(
+      deadend_img.data(), W, H, W * 3, ycue, proj, r_de);
+    CHECK(r_de.edge_dead_end_ahead);
+    CHECK(std::abs(r_de.centerline.back().y_m) < 0.06);
+
+    BevDwaPlanner ap(bcfg);
+    ap.reset(0.0, VehiclePose2D{true, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0});
+    for (int i = 1; i <= 10; ++i) {
+      VehiclePose2D pf{true, 0.0, 0.0, 0.0, 0.0, 0.0, 0.1 * i};
+      ap.step_edge_arc(rs, false, false, pf, {}, false, false, 0.0, 1e9, false, 0.1 * i);
+    }
+    CHECK(ap.cmd_speed_arc_m() > 0.20);
+  }
 }
 
 }  // namespace

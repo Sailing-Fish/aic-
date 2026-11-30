@@ -11,6 +11,7 @@ namespace line_follower
 {
 
 struct EdgeLaneResult;
+struct EdgeObstacleBox;
 
 // ============================================================================
 // Pure C++17 First-Principles BEV Occupancy + Topology Compass + Ackermann DWA
@@ -397,7 +398,16 @@ public:
     double yellow_d_bumper_m,
     double yellow_speed_cap_mps,
     bool is_holding_yellow_stop,
-    double now_sec);
+    double now_sec,
+    double det_age_sec = 0.0);
+
+  // Rear-axle local world: start frame timing once before updating obstacle queue
+  void begin_edge_frame(const VehiclePose2D & pose, double now_sec);
+  void update_ego_obstacle_queue(
+    const std::vector<EdgeObstacleBox> & live_obs,
+    double road_kappa_clean,
+    const EdgeLaneResult & edge_res);
+  std::vector<EdgeObstacleBox> active_ego_obstacles() const;
 
   // Expose live topology compass hints so EdgeLaneTracker can lock fork/T side cleanly
   int active_branch_bias() const;
@@ -411,6 +421,7 @@ public:
   // Access fused BEV grid (for live debug panel visualization)
   const std::array<uint8_t, kBevCells> & fused_grid() const { return fused_grid_; }
   double total_arc_m() const { return total_arc_m_; }
+  double cmd_speed_arc_m() const { return cmd_speed_arc_m_; }
   double cum_abs_yaw_rad() const { return cum_abs_yaw_rad_; }
   double rel_yaw_rad() const { return rel_yaw_rad_; }
   int committed_branch() const { return committed_branch_; }
@@ -604,12 +615,29 @@ private:
     int obs_count{0};
     int miss_frames{0};
     int locked_digit{0};    // >0 once identity is frozen near the disc
+    bool steering_locked{false};  // once committed near disc, prohibit flip on opposite flicker
     double peak_w{0.0};     // largest single vote weight ever accumulated (golden-zone evidence)
+  };
+  struct EgoObstacleSlot
+  {
+    double d_center_m{0.0};
+    double y_lat_m{0.0};
+    double half_len_m{0.07};
+    double half_w_m{0.07};
+    bool is_no_entry{false};
+    int pass_side{0};
+    int obs_count{1};
+    int miss_frames{0};
+    bool confirmed{false};
   };
   std::vector<GroundDetection> filter_and_lock_straight_digits(
     const std::vector<GroundDetection> & valid_digits,
     bool allow_digit_bonus);
   std::vector<DigitTrackSlot> digit_slots_;
+  std::vector<EgoObstacleSlot> ego_obstacles_{};
+  double cmd_speed_arc_m_{0.0};
+  bool edge_frame_begun_{false};
+  double edge_frame_dt_{0.033};
   // Task7: per-frame odom increment captured in warp_and_fuse_bev (before prev_pose_ is
   // overwritten in step) so the digit tracker can dead-reckon slots across frames.
   double frame_ds_{0.0};
