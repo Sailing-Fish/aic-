@@ -1114,6 +1114,10 @@
                 </select>
                 <button class="rec-go" id="btnRecToggle" style="flex:0 0 auto;padding:6px 14px">● 开始录制复盘包</button>
               </div>
+              <div id="recMapWarn" style="display:none;margin-top:6px;padding:6px 10px;border-radius:6px;background:rgba(248,81,73,.16);border:1px solid #f85149;color:#ff8b85;font-size:12px;align-items:center;justify-content:space-between;gap:8px">
+                <span id="recMapWarnTxt"></span>
+                <button id="btnRecFixMap" class="ghost" type="button" style="flex:0 0 auto;padding:3px 9px;font-size:11.5px;border-color:#f85149;color:#ffb4ae">一键切换运行地图</button>
+              </div>
               <div class="rec-meta">
                 <span id="recStatText">目录: dataset_capture/debug_runs/</span>
                 <span id="recTipText">12fps 调试图 + 同步日志 .zip</span>
@@ -2327,6 +2331,34 @@ function syncTopActionButtons(d){
     p.classList.toggle('active', isCur);
     p.disabled = isRun || restarting;
   });
+  refreshRecMapWarn(activeMap, isRun);
+}
+
+function refreshRecMapWarn(mapOverride, isRunOverride){
+  const box = $('recMapWarn');
+  if(!box || !$('recScene')) return;
+  const activeMap = mapOverride || runningMap || 'finals_fork';
+  const scene = $('recScene').value;
+  let targetMap = '';
+  let label = '';
+  if(scene === 'roundabout_test' && activeMap !== 'finals_roundabout'){
+    targetMap = 'finals_roundabout';
+    label = `⚠ 当前运行 ${activeMap}（岔路模式），与录制标签「环岛测试」不匹配！请先切换顶部地图再发车`;
+  } else if(scene === 'fork_test' && activeMap !== 'finals_fork'){
+    targetMap = 'finals_fork';
+    label = `⚠ 当前运行 ${activeMap}（环岛模式），与录制标签「岔道测试」不匹配！请先切换顶部地图再发车`;
+  }
+  if(targetMap){
+    $('recMapWarnTxt').textContent = label;
+    const fixBtn = $('btnRecFixMap');
+    if(fixBtn){
+      fixBtn.dataset.targetMap = targetMap;
+      fixBtn.disabled = !!isRunOverride || restarting;
+    }
+    box.style.display = 'flex';
+  } else {
+    box.style.display = 'none';
+  }
 }
 
 function updateButtons(){
@@ -2888,6 +2920,11 @@ document.querySelectorAll('#topMapSwitch .map-pill').forEach(btn=>{
 $('btnSwitchMap').addEventListener('click', ()=> switchRunningMap($('mapSel').value));
 
 $('recMode').addEventListener('change', syncRecModeUI);
+if($('recScene')) $('recScene').addEventListener('change', ()=> refreshRecMapWarn());
+if($('btnRecFixMap')) $('btnRecFixMap').addEventListener('click', ()=>{
+  const tm = $('btnRecFixMap').dataset.targetMap;
+  if(tm) switchRunningMap(tm);
+});
 $('btnRecToggle').addEventListener('click',async()=>{
   const btn = $('btnRecToggle'); btn.disabled = true;
   try{

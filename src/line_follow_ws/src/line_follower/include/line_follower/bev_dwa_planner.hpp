@@ -84,9 +84,9 @@ struct BevDwaConfig
 
   // Steering controller mode ("edge_arc" | "pure_pursuit" | "dwa")
   std::string steering_controller_mode{"edge_arc"};
-  double pp_lookahead_base_m{0.16};
+  double pp_lookahead_base_m{0.22};
   double pp_lookahead_speed_gain{0.22};
-  double pp_curv_ff_gain{0.25};
+  double pp_curv_ff_gain{0.30};
 
   // Real-measured Wheeltec mini_akm physical geometry & asymmetric steering limits
   double wheelbase_m{0.1395};
@@ -100,7 +100,7 @@ struct BevDwaConfig
 
   // Control latency compensation & IMU yaw-rate inner loop
   double control_latency_s{0.15};
-  double imu_yaw_kp{0.35};
+  double imu_yaw_kp{0.0};
   double large_angle_boost_max{0.18};
   double steer_launch_v_floor{0.16};
 
@@ -183,11 +183,14 @@ struct BevDwaConfig
   double yellow_rearm_dist_m{0.25};
 
   // Edge-Arc / corridor strategy thresholds (configurable instead of hardcoded literals)
-  double yellow_digit_gate_dist_m{0.95};
+  double yellow_digit_gate_dist_m{0.42};
   double t_turn_min_right_kappa{-1.6};
   double escape_reverse_kappa{0.65};
-  double pp_lookahead_min_m{0.16};
+  double pp_lookahead_min_m{0.20};
   double pp_lookahead_max_m{0.42};
+  double edge_max_dk_rate{16.0};
+  double fork_digit_max_shift_m{0.22};
+  double digit_max_kappa{1.25};
 
   // Anti-stall / lost-line Level-3 escape
   bool enable_anti_stall_escape{true};
@@ -399,6 +402,11 @@ public:
   // Expose live topology compass hints so EdgeLaneTracker can lock fork/T side cleanly
   int active_branch_bias() const;
   bool is_t_right_turn_phase() const { return phase_ == TopologyPhase::FORK_T_RIGHT_TURN; }
+  void get_edge_compass_hints(
+    bool & out_goal_active,
+    double & out_goal_local_rad,
+    bool & out_forbid_reverse,
+    double & out_reverse_local_rad) const;
 
   // Access fused BEV grid (for live debug panel visualization)
   const std::array<uint8_t, kBevCells> & fused_grid() const { return fused_grid_; }
@@ -469,7 +477,9 @@ private:
     bool allow_digit_bonus,
     std::vector<BevCorridorSlice> & slices,
     int & out_hit_digit,
-    double & out_digit_shift_m) const;
+    double & out_digit_shift_m,
+    double active_lookahead_m = 0.24,
+    bool is_fork_capture = false) const;
 
   void smooth_corridor_centerline(std::vector<BevCorridorSlice> & slices) const;
 
@@ -560,7 +570,9 @@ private:
     double corridor_len_m,
     double kappa_star,
     const char * mode_tag,
-    BevDwaPlanResult & io_res);
+    BevDwaPlanResult & io_res,
+    bool compass_steer_valid = false,
+    double compass_goal_err_rad = 0.0);
 
   void apply_speed_slew_and_ackermann_yaw(
     const VehiclePose2D & pose,

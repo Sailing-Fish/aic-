@@ -66,6 +66,10 @@ struct EdgeLaneConfig
   double no_entry_margin_m{0.035};
   double cone_bypass_wall_margin_m{0.032};
   double cone_curve_inside_bias_m{0.08};
+  double cone_bypass_lead_in_m{0.28};
+  double cone_bypass_hold_after_m{0.18};
+  double cone_bypass_decay_rate_mps{0.45};
+  double cone_min_intrusion_m{0.03};
 
   // Anti-glare thresholds (exposed for live field tuning)
   int glare_blue_b_minus_r{12};
@@ -184,7 +188,11 @@ public:
     int branch_bias,
     bool force_right_t_turn,
     double dt_sec = 0.033,
-    bool finalize_obstacles = true);
+    bool finalize_obstacles = true,
+    bool compass_goal_active = false,
+    double compass_goal_local_rad = 0.0,
+    bool compass_forbid_reverse = false,
+    double compass_reverse_local_rad = 3.14159265358979323846);
 
   // Re-apply zero-memory red obstacle bypass & corridor slice update onto an existing
   // EdgeLaneResult (used when red obstacles are extracted using the crawled road span).

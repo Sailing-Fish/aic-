@@ -14,6 +14,7 @@
 #include <rcl_interfaces/msg/set_parameters_result.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <sensor_msgs/msg/image.hpp>
+#include <sensor_msgs/msg/imu.hpp>
 #include <std_msgs/msg/bool.hpp>
 #include <std_msgs/msg/float32.hpp>
 #include <std_msgs/msg/string.hpp>
@@ -59,6 +60,7 @@ private:
   void image_callback(const sensor_msgs::msg::Image::ConstSharedPtr & msg);
   void odom_callback(const nav_msgs::msg::Odometry::SharedPtr msg);
   void ekf_odom_callback(const nav_msgs::msg::Odometry::SharedPtr msg);
+  void imu_callback(const sensor_msgs::msg::Imu::SharedPtr msg);
   void detection_callback(const ai_msgs::msg::PerceptionTargets::SharedPtr msg);
   void voltage_callback(const std_msgs::msg::Float32::SharedPtr msg);
 
@@ -103,6 +105,7 @@ private:
   std::string stop_cmd_topic_;
   std::string odom_topic_;
   std::string ekf_odom_topic_;
+  std::string imu_topic_;
   std::string detection_topic_;
   std::string segment_topic_;
   std::string voltage_topic_;
@@ -236,6 +239,10 @@ private:
   double last_ekf_yaw_{0.0};
   bool last_ekf_yaw_valid_{false};
   rclcpp::Time last_ekf_odom_time_;
+  double latest_imu_gyro_z_{0.0};
+  bool imu_seen_{false};
+  rclcpp::Time last_imu_time_;
+  double last_edge_track_sec_{-1e9};
 
   std::vector<RawYoloBox> latest_raw_boxes_{};
   double latest_det_stamp_sec_{-1e9};
@@ -278,6 +285,7 @@ private:
   rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr start_sub_;
   rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odom_sub_;
   rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr ekf_odom_sub_;
+  rclcpp::Subscription<sensor_msgs::msg::Imu>::SharedPtr imu_sub_;
   rclcpp::Subscription<ai_msgs::msg::PerceptionTargets>::SharedPtr detection_sub_;
   rclcpp::Subscription<std_msgs::msg::Float32>::SharedPtr voltage_sub_;
 

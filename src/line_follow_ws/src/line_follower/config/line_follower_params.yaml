@@ -9,6 +9,7 @@ line_follower_node:
     stop_cmd_topic: "/cmd_vel_stop"
     odom_topic: "/odom"
     ekf_odom_topic: "/odom_combined"
+    imu_topic: "/imu/data_raw"
     detection_topic: "hobot_dnn_detection"
     detection_timeout_sec: 0.22
     segment_topic: "line_follower/segment"
@@ -25,11 +26,12 @@ line_follower_node:
 
     # 正交巡线控制与 Edge-Arc / Pure Pursuit / DWA 对比开关
     steering_controller_mode: "edge_arc"
-    pp_lookahead_base_m: 0.16
+    pp_lookahead_base_m: 0.22
     pp_lookahead_speed_gain: 0.22
-    pp_lookahead_min_m: 0.16
+    pp_lookahead_min_m: 0.20
     pp_lookahead_max_m: 0.42
-    pp_curv_ff_gain: 0.25
+    pp_curv_ff_gain: 0.30
+    edge_max_dk_rate: 16.0
     edge_grad_thresh: 28
     edge_dark_ratio: 0.58
     edge_glare_blue_b_minus_r: 12
@@ -38,6 +40,11 @@ line_follower_node:
     edge_glare_row_jump_px: 45
     cone_bypass_wall_margin_m: 0.032
     cone_curve_inside_bias_m: 0.08
+    cone_bypass_lead_in_m: 0.28
+    cone_bypass_hold_after_m: 0.18
+    cone_bypass_decay_rate_mps: 0.45
+    cone_min_intrusion_m: 0.03
+    cone_road_gate_pad_px: 16
     no_entry_max_length_m: 0.42
     target_speed: 0.44
     max_speed: 0.85
@@ -47,7 +54,7 @@ line_follower_node:
     bev_kappa_max_left: 2.38
     bev_kappa_max_right: 2.80
     bev_control_latency_s: 0.15
-    bev_imu_yaw_kp: 0.35
+    bev_imu_yaw_kp: 0.0
     bev_steer_launch_v_floor: 0.16
     bev_max_lat_accel_mps2: 0.26
     bev_memory_ttl_sec: 1.50
@@ -211,11 +218,13 @@ line_follower_node:
     digit_pass_hold_m: 0.18
     digit_plateau_half_len_m: 0.12
     digit_border_margin_m: 0.015
+    digit_max_kappa: 1.25
     obs_digit_sep_m: 0.15
     enable_fork_digit_capture: true
     fork_digit_overshoot_m: 0.06
     fork_digit_max_dist_m: 0.45
-    yellow_digit_gate_dist_m: 0.95
+    fork_digit_max_shift_m: 0.22
+    yellow_digit_gate_dist_m: 0.42
     crc_yellow_pad_y_px: 0.0
 
 cmd_mux_node:

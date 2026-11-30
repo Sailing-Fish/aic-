@@ -23,12 +23,38 @@ inline int clamp_i(int v, int lo, int hi)
   return std::max(lo, std::min(hi, v));
 }
 
+inline double wrap_angle_rad(double a)
+{
+  while (a > kPi) {
+    a -= 2.0 * kPi;
+  }
+  while (a < -kPi) {
+    a += 2.0 * kPi;
+  }
+  return a;
+}
+
 struct MetricPt
 {
   double d{0.0};
   double y{0.0};
   double s{0.0};
 };
+
+double poly_branch_heading_rad(const std::vector<MetricPt> & poly)
+{
+  if (poly.size() < 2U) {
+    return 0.0;
+  }
+  const size_t i0 = std::min(poly.size() - 2U, poly.size() / 3U);
+  const size_t i1 = poly.size() - 1U;
+  const double dx = poly[i1].d - poly[i0].d;
+  const double dy = poly[i1].y - poly[i0].y;
+  if (std::hypot(dx, dy) < 1e-4) {
+    return 0.0;
+  }
+  return std::atan2(dy, dx);
+}
 
 enum PxClass : uint8_t
 {
@@ -503,6 +529,10 @@ void EdgeLaneTracker::set_config(const EdgeLaneConfig & cfg)
   cfg_.edge_dark_ratio = clamp_d(cfg_.edge_dark_ratio, 0.25, 0.85);
   cfg_.red_wall_margin = clamp_i(cfg_.red_wall_margin, 15, 140);
   cfg_.nominal_lane_width_m = clamp_d(cfg_.nominal_lane_width_m, 0.25, 0.80);
+  cfg_.cone_bypass_lead_in_m = clamp_d(cfg_.cone_bypass_lead_in_m, 0.12, 0.60);
+  cfg_.cone_bypass_hold_after_m = clamp_d(cfg_.cone_bypass_hold_after_m, 0.05, 0.45);
+  cfg_.cone_bypass_decay_rate_mps = clamp_d(cfg_.cone_bypass_decay_rate_mps, 0.10, 1.50);
+  cfg_.cone_min_intrusion_m = clamp_d(cfg_.cone_min_intrusion_m, 0.0, 0.12);
 }
 
 void EdgeLaneTracker::reset()
@@ -529,7 +559,11 @@ EdgeLaneResult EdgeLaneTracker::track(
   int branch_bias,
   bool force_right_t_turn,
   double dt_sec,
-  bool finalize_obstacles)
+  bool finalize_obstacles,
+  bool compass_goal_active,
+  double compass_goal_local_rad,
+  bool compass_forbid_reverse,
+  double compass_reverse_local_rad)
 {
   EdgeLaneResult res{};
   res.img_w = img_w;
@@ -1116,6 +1150,30 @@ EdgeLaneResult EdgeLaneTracker::track(
             u_seed = spans.front().center();
           } else if (branch_bias > 0 || force_right_t_turn) {
             u_seed = spans.back().center();
+          } else if (compass_goal_active && std::abs(compass_goal_local_rad) > 0.35) {
+            int best_i = 0;
+            double best_sc = -1e9;
+            for (size_t i = 0; i < spans.size(); ++i) {
+              double dm = 0.0, ym = 0.0;
+              double sc = -0.004 * static_cast<double>(std::abs(spans[i].center() - prev_umid));
+              if (projector.pixel_to_ground(
+                  static_cast<double>(spans[i].center()), static_cast<double>(v), dm, ym))
+              {
+                const double span_yaw = std::atan2(ym, std::max(0.05, dm));
+                sc += std::cos(wrap_angle_rad(span_yaw - compass_goal_local_rad));
+                if (compass_forbid_reverse) {
+                  const double rev_err = std::abs(wrap_angle_rad(span_yaw - compass_reverse_local_rad));
+                  if (rev_err < 1.05) {
+                    sc -= 1.5 * (1.0 - rev_err / 1.05);
+                  }
+                }
+              }
+              if (sc > best_sc) {
+                best_sc = sc;
+                best_i = static_cast<int>(i);
+              }
+            }
+            u_seed = spans[static_cast<size_t>(best_i)].center();
           } else {
             int best_i = 0;
             int best_dist = 100000;
@@ -1453,7 +1511,8 @@ EdgeLaneResult EdgeLaneTracker::track(
     prev_backbone_side_ = +1;
   } else if (from_left.size() >= 2U && from_right.size() >= 2U) {
     // Fuse the two normal-offset centerlines cleanly with hysteresis so diverging
-    // roundabout/fork walls never cause frame-to-frame backbone ping-ponging.
+    // roundabout/fork walls never cause frame-to-frame backbone ping-ponging, while
+    // respecting topology compass direction whenever left/right branches diverge.
     const double len_l = from_left.back().s;
     const double len_r = from_right.back().s;
     bool use_left_backbone = (len_l >= len_r);
@@ -1461,6 +1520,42 @@ EdgeLaneResult EdgeLaneTracker::track(
       use_left_backbone = true;
     } else if (prev_backbone_side_ > 0 && len_l <= len_r + 0.15) {
       use_left_backbone = false;
+    }
+    if (compass_goal_active || compass_forbid_reverse) {
+      bool branches_diverge = false;
+      for (const auto & lp : from_left) {
+        double min_d2 = 1e9;
+        for (const auto & rp : from_right) {
+          const double dd = lp.d - rp.d;
+          const double dy = lp.y - rp.y;
+          min_d2 = std::min(min_d2, dd * dd + dy * dy);
+        }
+        if (min_d2 > 0.12 * 0.12) {
+          branches_diverge = true;
+          break;
+        }
+      }
+      if (branches_diverge) {
+        auto score_branch = [&](const std::vector<MetricPt> & poly) -> double {
+          const double ang = poly_branch_heading_rad(poly);
+          double sc = 0.0;
+          if (compass_goal_active) {
+            sc += std::cos(wrap_angle_rad(ang - compass_goal_local_rad));
+          }
+          if (compass_forbid_reverse) {
+            const double rev_err = std::abs(wrap_angle_rad(ang - compass_reverse_local_rad));
+            if (rev_err < 1.05) {
+              sc -= 1.5 * (1.0 - rev_err / 1.05);
+            }
+          }
+          return sc;
+        };
+        const double sc_l = score_branch(from_left);
+        const double sc_r = score_branch(from_right);
+        if (std::abs(sc_l - sc_r) > 0.25) {
+          use_left_backbone = (sc_l > sc_r);
+        }
+      }
     }
     prev_backbone_side_ = use_left_backbone ? -1 : +1;
     const std::vector<MetricPt> & backbone = use_left_backbone ? from_left : from_right;
@@ -1640,6 +1735,12 @@ void EdgeLaneTracker::apply_red_obstacles(
   const double r_car = 0.5 * cfg_.car_width_m;
   const size_t n = io_result.centerline.size();
 
+  double base_kappa = 0.0;
+  double base_rad = 99.0;
+  double base_lat = 0.0;
+  double base_head = 0.0;
+  fit_2d_circle_kappa(io_result.centerline, base_kappa, base_rad, base_lat, base_head);
+
   // Filter obstacles to those physically overlapping the active lane corridor
   std::vector<EdgeObstacleBox> sorted = red_obstacles;
   std::sort(
@@ -1668,8 +1769,10 @@ void EdgeLaneTracker::apply_red_obstacles(
       continue;
     }
     const auto & ref = io_result.centerline[static_cast<size_t>(ref_idx)];
-    // Require >= 3cm genuine intrusion inside the white lane corridor (reject border cones outside track!)
-    if (obs.y_max <= ref.y_raw_right + 0.03 || obs.y_min >= ref.y_raw_left - 0.03) {
+    // Require genuine intrusion inside the white lane corridor (reject border cones outside track)
+    if (obs.y_max <= ref.y_raw_right + cfg_.cone_min_intrusion_m ||
+      obs.y_min >= ref.y_raw_left - cfg_.cone_min_intrusion_m)
+    {
       continue;
     }
     if (obs.is_no_entry) {
@@ -1689,6 +1792,10 @@ void EdgeLaneTracker::apply_red_obstacles(
     if (!io_result.left_metric.empty() && io_result.right_metric.empty()) {
       score_r += cfg_.cone_curve_inside_bias_m;
     } else if (!io_result.right_metric.empty() && io_result.left_metric.empty()) {
+      score_l += cfg_.cone_curve_inside_bias_m;
+    } else if (base_kappa < -0.55 && gap_r >= cfg_.car_width_m + 0.015) {
+      score_r += cfg_.cone_curve_inside_bias_m;
+    } else if (base_kappa > 0.55 && gap_l >= cfg_.car_width_m + 0.015) {
       score_l += cfg_.cone_curve_inside_bias_m;
     }
     if (!updated_primary && prev_obs_pass_side_ != 0 && prev_obs_miss_frames_ <= 12 &&
@@ -1742,10 +1849,15 @@ void EdgeLaneTracker::apply_red_obstacles(
     const double shift_ref = y_target_ref - ref.y_m;
     const double obs_rel_edge = (pass_side > 0) ? (obs.y_max - ref.y_m) : (obs.y_min - ref.y_m);
 
-    const double d_in_start = obs.d_min - 0.30;
+    const bool outer_bend_far =
+      (obs.d_min > 0.45) &&
+      ((base_kappa < -0.55 && pass_side > 0) || (base_kappa > 0.55 && pass_side < 0));
+    const double eff_lead_in = outer_bend_far ?
+      std::min(cfg_.cone_bypass_lead_in_m, 0.22) : cfg_.cone_bypass_lead_in_m;
+    const double d_in_start = obs.d_min - eff_lead_in;
     const double d_hold_start = obs.d_min - 0.04;
-    const double d_hold_end = obs.d_max + 0.16;
-    const double d_out_end = obs.d_max + 0.30;
+    const double d_hold_end = obs.d_max + cfg_.cone_bypass_hold_after_m;
+    const double d_out_end = d_hold_end + 0.14;
 
     for (size_t i = 0; i < n; ++i) {
       auto & cp = io_result.centerline[i];
@@ -1802,7 +1914,7 @@ void EdgeLaneTracker::apply_red_obstacles(
     if (prev_obs_miss_frames_ > 14) {
       prev_obs_pass_side_ = 0;
     }
-    const double max_step = 0.35 * safe_dt;
+    const double max_step = cfg_.cone_bypass_decay_rate_mps * safe_dt;
     if (prev_obs_peak_shift_ > max_step) {
       prev_obs_peak_shift_ -= max_step;
     } else if (prev_obs_peak_shift_ < -max_step) {

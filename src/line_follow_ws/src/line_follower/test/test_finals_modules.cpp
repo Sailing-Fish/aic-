@@ -2316,6 +2316,193 @@ void test_edge_lane_tracker_and_arc_solver()
     }
     CHECK(er.escape_retries_used == 0);
   }
+
+  // 18) Rear-axle Pure Pursuit curvature precision & clamped IMU damping
+  {
+    line_follower::EdgeLaneResult offset_lane{};
+    offset_lane.valid = true;
+    offset_lane.measured_lane_width_m = 0.43;
+    offset_lane.straight_free_len_m = 0.85;
+    for (double d = 0.04; d <= 0.84 + 1e-6; d += 0.025) {
+      line_follower::EdgeCenterPoint pt{};
+      pt.s_m = d - 0.04;
+      pt.d_m = d;
+      pt.y_m = 0.05;  // 5 cm left offset on straight
+      pt.y_raw_left = +0.215;
+      pt.y_raw_right = -0.215;
+      pt.y_safe_left = +0.10;
+      pt.y_safe_right = -0.10;
+      offset_lane.centerline.push_back(pt);
+      line_follower::BevCorridorSlice sl{};
+      sl.d_m = d;
+      sl.valid = true;
+      sl.y_raw_left = +0.215;
+      sl.y_raw_right = -0.215;
+      sl.y_safe_left = +0.10;
+      sl.y_safe_right = -0.10;
+      sl.y_target = 0.05;
+      offset_lane.corridor_slices.push_back(sl);
+    }
+    BevDwaConfig rcfg{};
+    rcfg.steering_controller_mode = "edge_arc";
+    rcfg.rear_axle_to_bumper_m = 0.18;
+    rcfg.pp_lookahead_base_m = 0.22;
+    rcfg.pp_lookahead_min_m = 0.20;
+    rcfg.imu_yaw_kp = 0.0;
+    auto rp = std::make_unique<BevDwaPlanner>(rcfg);
+    rp->reset(0.0, VehiclePose2D{true, 0.0, 0.0, 0.0, 0.20, 0.0, 0.0});
+    const auto res_lat = rp->step_edge_arc(
+      offset_lane, false, false, VehiclePose2D{true, 0.02, 0.0, 0.0, 0.20, 0.0, 0.05},
+      {}, false, false, 0.0, 1e9, false, 0.05);
+    // With rear axle dx = tx + L_r ~ 0.26 + 0.18 = 0.44m, 2*0.05/0.44^2 ~ 0.51 (NEVER saturating!)
+    CHECK(res_lat.chosen_kappa > 0.25 && res_lat.chosen_kappa < 0.90);
+    CHECK(std::abs(res_lat.yaw_rate_rps - res_lat.linear_speed_mps * res_lat.chosen_kappa) < 0.08);
+  }
+
+  // 19) Digit blind-zone plateau covers Ld, preserves relaxed border margin, and Fork Stage-1 works under yellow_ahead
+  {
+    line_follower::EdgeLaneResult edge_st{};
+    edge_st.valid = true;
+    edge_st.measured_lane_width_m = 0.43;
+    edge_st.straight_free_len_m = 0.85;
+    for (double d = 0.04; d <= 0.84 + 1e-6; d += 0.02) {
+      line_follower::EdgeCenterPoint pt{};
+      pt.s_m = d - 0.04;
+      pt.d_m = d;
+      pt.y_m = 0.0;
+      pt.y_raw_left = +0.215;
+      pt.y_raw_right = -0.215;
+      pt.y_safe_left = +0.10;
+      pt.y_safe_right = -0.10;
+      edge_st.centerline.push_back(pt);
+      line_follower::BevCorridorSlice sl{};
+      sl.d_m = d;
+      sl.valid = true;
+      sl.y_raw_left = +0.215;
+      sl.y_raw_right = -0.215;
+      sl.y_safe_left = +0.10;
+      sl.y_safe_right = -0.10;
+      sl.y_target = 0.0;
+      edge_st.corridor_slices.push_back(sl);
+    }
+
+    BevDwaConfig dcfg{};
+    dcfg.steering_controller_mode = "edge_arc";
+    dcfg.digit_min_confirm_obs = 2;
+    dcfg.digit_commit_dist_m = 0.50;
+    dcfg.digit_pass_hold_m = 0.18;
+    dcfg.digit_plateau_half_len_m = 0.12;
+    dcfg.digit_border_margin_m = 0.015;
+    dcfg.max_digit_lateral_shift_m = 0.12;
+    dcfg.pp_lookahead_base_m = 0.22;
+    dcfg.pp_lookahead_min_m = 0.20;
+    auto dp = std::make_unique<BevDwaPlanner>(dcfg);
+    dp->reset(0.0, VehiclePose2D{true, 0.0, 0.0, 0.0, 0.25, 0.0, 0.0});
+
+    // Approach near-edge digit (+0.105m -> requires digit_border_margin_m=0.015m so smooth doesn't clamp back to 0.10)
+    GroundDetection gd{SemanticObjectType::BONUS_DIGIT, 8, 0.92, 0.30, +0.105, 0.04, 0.04, 1, 0.05};
+    for (int f = 1; f <= 3; ++f) {
+      dp->step_edge_arc(
+        edge_st, false, false, VehiclePose2D{true, 0.03 * f, 0.0, 0.0, 0.20, 0.0, 0.05 * f},
+        {gd}, false, false, 0.0, 1e9, false, 0.05 * f);
+      gd.d_bumper_m -= 0.03;
+    }
+    // Roll until digit sits at d = -0.10m underneath car nose (no YOLO detection!) -> Ld~0.26m must STILL stay biased > +0.08m!
+    const auto r_blind = dp->step_edge_arc(
+      edge_st, false, false, VehiclePose2D{true, 0.40, 0.0, 0.0, 0.20, 0.0, 0.40},
+      {}, false, false, 0.0, 1e9, false, 0.40);
+    CHECK(r_blind.digit_target_active);
+    CHECK(r_blind.lookahead_y_m > 0.085);
+
+    // Fork Stage-1 capture MUST remain active even when yellow_ahead is still true at yellow stop departure!
+    dp->reset(0.0, VehiclePose2D{true, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0});
+    GroundDetection fk4{SemanticObjectType::BONUS_DIGIT, 4, 0.90, 0.34, +0.18, 0.04, 0.04, 1, 1.0};
+    GroundDetection fk5{SemanticObjectType::BONUS_DIGIT, 5, 0.90, 0.34, -0.18, 0.04, 0.04, 2, 1.0};
+    dp->notify_yellow_stop_triggered(0.5);
+    dp->update_fork_votes({fk4, fk5}, true);
+    dp->update_fork_votes({fk4, fk5}, true);
+    CHECK(dp->finalize_fork_decision() == +1);
+    const auto fk_yel = dp->step_edge_arc(
+      edge_st, false, false, VehiclePose2D{true, 0.05, 0.0, 0.0, 0.18, 0.0, 1.1},
+      {}, true, true, 0.04, 1e9, false, 1.1);
+    CHECK(fk_yel.fork_digit_capture_active);
+    CHECK(fk_yel.digit_target_active);
+    CHECK(fk_yel.lookahead_y_m < -0.05);  // wide-throat shift allowed beyond 0.12m toward right digit!
+  }
+
+  // 20) Raw IMU gyro-Z heading + Edge-Arc roundabout anti-reverse compass + compass reverse escape
+  {
+    BevDwaConfig rcfg{};
+    rcfg.track_mode = "roundabout";
+    rcfg.steering_controller_mode = "edge_arc";
+    rcfg.lost_escape_sec = 0.25;
+    auto rp = std::make_unique<BevDwaPlanner>(rcfg);
+    // Calibrate standstill zero-bias from raw IMU gyro-Z even when odom angular_w == 0
+    line_follower::EdgeLaneResult rb_lane{};
+    rb_lane.valid = true;
+    rb_lane.measured_lane_width_m = 0.72;
+    rb_lane.straight_free_len_m = 0.65;
+    rb_lane.left_branch_open = true;
+    rb_lane.right_branch_open = true;
+    for (double d = 0.04; d <= 0.70; d += 0.025) {
+      line_follower::EdgeCenterPoint pt{d - 0.04, d, 0.0, +0.215, -0.215, +0.10, -0.10};
+      rb_lane.centerline.push_back(pt);
+      line_follower::BevCorridorSlice sl{d, -0.215, +0.215, -0.10, +0.10, 0.0, true};
+      rb_lane.corridor_slices.push_back(sl);
+    }
+
+    VehiclePose2D p0{};
+    p0.valid = true;
+    p0.has_raw_imu_gyro = true;
+    p0.raw_imu_gyro_z = 0.01;
+    rp->reset(0.0, p0);
+    for (int i = 0; i < 16; ++i) {
+      rp->update_standstill_check_from_edge(rb_lane, p0);
+    }
+
+    // Trigger RB1_ACTIVE via yellow stop votes
+    GroundDetection r_l{SemanticObjectType::BONUS_DIGIT, 8, 0.90, 0.35, +0.14, 0.04, 0.04, 1, 1.0};
+    GroundDetection r_r{SemanticObjectType::BONUS_DIGIT, 3, 0.90, 0.35, -0.14, 0.04, 0.04, 2, 1.0};
+    rp->notify_yellow_stop_triggered(0.5);
+    rp->update_fork_votes({r_l, r_r}, true);
+    rp->update_fork_votes({r_l, r_r}, true);
+    rp->finalize_fork_decision();
+
+    // Rotate 180 deg via raw IMU gyro-Z ONLY (even while EKF pose.yaw stays 0 and odom angular_w == 0!)
+    double t = 1.0;
+    line_follower::BevDwaPlanResult res_rb{};
+    for (int i = 1; i <= 15; ++i) {
+      t += 0.1;
+      VehiclePose2D p{};
+      p.valid = true;
+      p.x = 0.2 * i * 0.1;
+      p.linear_v = 0.20;
+      p.yaw = 0.0;         // frozen/bad EKF yaw ignored!
+      p.angular_w = 0.0;
+      p.has_raw_imu_gyro = true;
+      p.raw_imu_gyro_z = +2.10;  // +0.209 rad/step * 15 ~= +3.13 rad (~180 deg backward!)
+      res_rb = rp->step_edge_arc(rb_lane, false, false, p, {}, false, false, 0.0, 1e9, false, t);
+    }
+    CHECK(std::abs(rp->rel_yaw_rad()) > 2.1);  // Compass tracked ~+180 deg from raw gyro-Z!
+    // Facing reverse_yaw (pi) inside RB1_ACTIVE -> anti-reverse guard MUST force turning toward goal!
+    CHECK(std::abs(res_rb.chosen_kappa) >= 0.85);
+
+    // Trigger lost-line escape while facing wrong way in RB1 -> reverse escape steers nose back toward goal!
+    line_follower::EdgeLaneResult lost_rb{};
+    lost_rb.valid = false;
+    line_follower::BevDwaPlanResult esc_res{};
+    for (int i = 1; i <= 4; ++i) {
+      t += 0.1;
+      VehiclePose2D p{};
+      p.valid = true;
+      p.linear_v = 0.0;
+      p.has_raw_imu_gyro = true;
+      p.raw_imu_gyro_z = 0.01;
+      esc_res = rp->step_edge_arc(lost_rb, false, false, p, {}, false, false, 0.0, 1e9, false, t);
+    }
+    CHECK(esc_res.escape_active);
+    CHECK(esc_res.linear_speed_mps < -0.15);
+  }
 }
 
 }  // namespace

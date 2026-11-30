@@ -58,6 +58,7 @@ LineFollowerNode::LineFollowerNode()
 
   last_odom_time_ = this->now();
   last_ekf_odom_time_ = this->now();
+  last_imu_time_ = this->now();
   last_segment_pub_time_ = this->now();
   yellow_brake_start_ = this->now();
   last_brake_cmd_time_ = this->now();
@@ -138,6 +139,7 @@ void LineFollowerNode::declare_parameters()
   this->declare_parameter("stop_cmd_topic", "/cmd_vel_stop");
   this->declare_parameter("odom_topic", "/odom");
   this->declare_parameter("ekf_odom_topic", "/odom_combined");
+  this->declare_parameter("imu_topic", "/imu/data_raw");
   this->declare_parameter("detection_topic", "hobot_dnn_detection");
   this->declare_parameter("detection_timeout_sec", 0.22);
   this->declare_parameter("segment_topic", "line_follower/segment");
@@ -343,11 +345,12 @@ void LineFollowerNode::declare_parameters()
   // (Calibrated to measured Wheeltec mini_akm: +18.0 deg left / -21.4 deg right)
   // ============================================================
   this->declare_parameter("steering_controller_mode", std::string("edge_arc"));
-  this->declare_parameter("pp_lookahead_base_m", 0.16);
+  this->declare_parameter("pp_lookahead_base_m", 0.22);
   this->declare_parameter("pp_lookahead_speed_gain", 0.22);
-  this->declare_parameter("pp_lookahead_min_m", 0.16);
+  this->declare_parameter("pp_lookahead_min_m", 0.20);
   this->declare_parameter("pp_lookahead_max_m", 0.42);
-  this->declare_parameter("pp_curv_ff_gain", 0.25);
+  this->declare_parameter("pp_curv_ff_gain", 0.30);
+  this->declare_parameter("edge_max_dk_rate", 16.0);
   this->declare_parameter("edge_grad_thresh", 28);
   this->declare_parameter("edge_dark_ratio", 0.58);
   this->declare_parameter("edge_glare_blue_b_minus_r", 12);
@@ -356,22 +359,29 @@ void LineFollowerNode::declare_parameters()
   this->declare_parameter("edge_glare_row_jump_px", 45);
   this->declare_parameter("cone_bypass_wall_margin_m", 0.032);
   this->declare_parameter("cone_curve_inside_bias_m", 0.08);
+  this->declare_parameter("cone_bypass_lead_in_m", 0.28);
+  this->declare_parameter("cone_bypass_hold_after_m", 0.18);
+  this->declare_parameter("cone_bypass_decay_rate_mps", 0.45);
+  this->declare_parameter("cone_min_intrusion_m", 0.03);
+  this->declare_parameter("cone_road_gate_pad_px", 16);
   this->declare_parameter("no_entry_max_length_m", 0.42);
   this->declare_parameter("digit_commit_dist_m", 0.48);
   this->declare_parameter("digit_min_confirm_obs", 3);
   this->declare_parameter("digit_pass_hold_m", 0.18);
   this->declare_parameter("digit_plateau_half_len_m", 0.12);
   this->declare_parameter("digit_border_margin_m", 0.015);
+  this->declare_parameter("digit_max_kappa", 1.25);
   this->declare_parameter("obs_digit_sep_m", 0.15);
   this->declare_parameter("enable_fork_digit_capture", true);
   this->declare_parameter("fork_digit_overshoot_m", 0.06);
   this->declare_parameter("fork_digit_max_dist_m", 0.45);
-  this->declare_parameter("yellow_digit_gate_dist_m", 0.95);
+  this->declare_parameter("fork_digit_max_shift_m", 0.22);
+  this->declare_parameter("yellow_digit_gate_dist_m", 0.42);
   this->declare_parameter("bev_wheelbase_m", 0.1395);
   this->declare_parameter("bev_kappa_max_left", 2.38);
   this->declare_parameter("bev_kappa_max_right", 2.80);
   this->declare_parameter("bev_control_latency_s", 0.15);
-  this->declare_parameter("bev_imu_yaw_kp", 0.35);
+  this->declare_parameter("bev_imu_yaw_kp", 0.0);
   this->declare_parameter("bev_steer_launch_v_floor", 0.16);
   this->declare_parameter("bev_max_lat_accel_mps2", 0.26);
   this->declare_parameter("bev_memory_ttl_sec", 1.50);
@@ -397,6 +407,7 @@ void LineFollowerNode::declare_parameters()
   stop_cmd_topic_ = this->get_parameter("stop_cmd_topic").as_string();
   odom_topic_ = this->get_parameter("odom_topic").as_string();
   ekf_odom_topic_ = this->get_parameter("ekf_odom_topic").as_string();
+  imu_topic_ = this->get_parameter("imu_topic").as_string();
   detection_topic_ = this->get_parameter("detection_topic").as_string();
   segment_topic_ = this->get_parameter("segment_topic").as_string();
   voltage_topic_ = this->get_parameter("voltage_topic").as_string();
@@ -722,6 +733,7 @@ void LineFollowerNode::sync_runtime_parameters()
   bev_cfg.pp_lookahead_min_m = this->get_parameter("pp_lookahead_min_m").as_double();
   bev_cfg.pp_lookahead_max_m = this->get_parameter("pp_lookahead_max_m").as_double();
   bev_cfg.pp_curv_ff_gain = this->get_parameter("pp_curv_ff_gain").as_double();
+  bev_cfg.edge_max_dk_rate = this->get_parameter("edge_max_dk_rate").as_double();
   bev_cfg.wheelbase_m = this->get_parameter("bev_wheelbase_m").as_double();
   bev_cfg.car_width_m = this->get_parameter("car_width_m").as_double();
   bev_cfg.car_length_m = this->get_parameter("car_length_m").as_double();
@@ -756,10 +768,12 @@ void LineFollowerNode::sync_runtime_parameters()
   bev_cfg.digit_pass_hold_m = this->get_parameter("digit_pass_hold_m").as_double();
   bev_cfg.digit_plateau_half_len_m = this->get_parameter("digit_plateau_half_len_m").as_double();
   bev_cfg.digit_border_margin_m = this->get_parameter("digit_border_margin_m").as_double();
+  bev_cfg.digit_max_kappa = this->get_parameter("digit_max_kappa").as_double();
   bev_cfg.obs_digit_sep_m = this->get_parameter("obs_digit_sep_m").as_double();
   bev_cfg.enable_fork_digit_capture = this->get_parameter("enable_fork_digit_capture").as_bool();
   bev_cfg.fork_digit_overshoot_m = this->get_parameter("fork_digit_overshoot_m").as_double();
   bev_cfg.fork_digit_max_dist_m = this->get_parameter("fork_digit_max_dist_m").as_double();
+  bev_cfg.fork_digit_max_shift_m = this->get_parameter("fork_digit_max_shift_m").as_double();
   bev_cfg.yellow_digit_gate_dist_m = this->get_parameter("yellow_digit_gate_dist_m").as_double();
   bev_cfg.fork_outer_branch = static_cast<int>(this->get_parameter("fork_outer_branch").as_int());
   bev_cfg.fork_outer_time_penalty_s =
@@ -796,6 +810,8 @@ void LineFollowerNode::sync_runtime_parameters()
   map_cfg.red_s_min = red_s_min_;
   map_cfg.red_v_min = red_v_min_;
   map_cfg.no_entry_max_length_m = this->get_parameter("no_entry_max_length_m").as_double();
+  map_cfg.cone_road_gate_pad_px =
+    static_cast<int>(this->get_parameter("cone_road_gate_pad_px").as_int());
   bev_mapper_.set_config(map_cfg);
 
   EdgeLaneConfig edge_cfg{};
@@ -820,6 +836,14 @@ void LineFollowerNode::sync_runtime_parameters()
     this->get_parameter("cone_bypass_wall_margin_m").as_double();
   edge_cfg.cone_curve_inside_bias_m =
     this->get_parameter("cone_curve_inside_bias_m").as_double();
+  edge_cfg.cone_bypass_lead_in_m =
+    this->get_parameter("cone_bypass_lead_in_m").as_double();
+  edge_cfg.cone_bypass_hold_after_m =
+    this->get_parameter("cone_bypass_hold_after_m").as_double();
+  edge_cfg.cone_bypass_decay_rate_mps =
+    this->get_parameter("cone_bypass_decay_rate_mps").as_double();
+  edge_cfg.cone_min_intrusion_m =
+    this->get_parameter("cone_min_intrusion_m").as_double();
   edge_lane_tracker_.set_config(edge_cfg);
 }
 
@@ -906,7 +930,8 @@ void LineFollowerNode::log_effective_parameters() const
     "bev_steer_launch_v_floor=%.2f car_width_m=%.3f car_length_m=%.3f "
     "rear_axle_to_bumper_m=%.3f max_accel_mps2=%.2f max_decel_mps2=%.2f "
     "max_speed=%.2f min_speed=%.2f enable_anti_stall_escape=%d "
-    "finish_min_cum_yaw_rad=%.2f finish_force_dist_m=%.2f brake_min_cmd_mps=%.2f",
+    "finish_min_cum_yaw_rad=%.2f finish_force_dist_m=%.2f brake_min_cmd_mps=%.2f "
+    "imu_topic=%s edge_max_dk=%.1f fk_shift=%.2f yel_dig_gate=%.2f cone_pad=%d",
     bevcfg.steering_controller_mode.c_str(), bevcfg.pp_lookahead_base_m,
     bevcfg.pp_lookahead_speed_gain, bevcfg.pp_curv_ff_gain,
     edge_lane_tracker_.config().edge_grad_thresh,
@@ -922,7 +947,9 @@ void LineFollowerNode::log_effective_parameters() const
     bevcfg.steer_launch_v_floor, bevcfg.car_width_m, bevcfg.car_length_m,
     bevcfg.rear_axle_to_bumper_m, mcfg.max_accel_mps2, mcfg.max_decel_mps2,
     max_speed_, min_speed_, bevcfg.enable_anti_stall_escape ? 1 : 0,
-    bevcfg.finish_min_cum_yaw_rad, bevcfg.finish_force_dist_m, fcfg.brake_min_cmd_mps);
+    bevcfg.finish_min_cum_yaw_rad, bevcfg.finish_force_dist_m, fcfg.brake_min_cmd_mps,
+    imu_topic_.c_str(), bevcfg.edge_max_dk_rate, bevcfg.fork_digit_max_shift_m,
+    bevcfg.yellow_digit_gate_dist_m, bev_mapper_.config().cone_road_gate_pad_px);
 }
 
 bool LineFollowerNode::brake_pulse_on(double elapsed_s) const
@@ -992,6 +1019,12 @@ void LineFollowerNode::setup_interfaces()
     ekf_odom_sub_ = this->create_subscription<nav_msgs::msg::Odometry>(
       ekf_odom_topic_, rclcpp::QoS(1),
       std::bind(&LineFollowerNode::ekf_odom_callback, this, std::placeholders::_1));
+  }
+
+  if (!imu_topic_.empty()) {
+    imu_sub_ = this->create_subscription<sensor_msgs::msg::Imu>(
+      imu_topic_, rclcpp::QoS(5).best_effort(),
+      std::bind(&LineFollowerNode::imu_callback, this, std::placeholders::_1));
   }
 
   if (!detection_topic_.empty()) {
@@ -1111,6 +1144,16 @@ void LineFollowerNode::ekf_odom_callback(const nav_msgs::msg::Odometry::SharedPt
   last_ekf_odom_time_ = now;
 }
 
+void LineFollowerNode::imu_callback(const sensor_msgs::msg::Imu::SharedPtr msg)
+{
+  if (!msg || !std::isfinite(msg->angular_velocity.z)) {
+    return;
+  }
+  latest_imu_gyro_z_ = static_cast<double>(msg->angular_velocity.z);
+  last_imu_time_ = this->now();
+  imu_seen_ = true;
+}
+
 void LineFollowerNode::detection_callback(
   const ai_msgs::msg::PerceptionTargets::SharedPtr msg)
 {
@@ -1189,6 +1232,7 @@ void LineFollowerNode::start_callback(const std_msgs::msg::Bool::SharedPtr msg)
     bev_dwa_planner_.reset(now.seconds(), start_p);
     edge_lane_tracker_.reset();
     consumed_det_seq_ = latest_det_seq_;
+    last_edge_track_sec_ = -1e9;
     last_ctrl_mode_tag_.clear();
     last_ctrl_branch_ = 0;
     last_ctrl_log_sec_ = -1e9;
@@ -1276,7 +1320,14 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
   finals_overlay.detections = debug_boxes;
 
   const bool ekf_fresh_now = ekf_pose_seen_ && ((now - last_ekf_odom_time_).seconds() < 0.9);
-  const VehiclePose2D & active_pose_now = ekf_fresh_now ? ekf_pose_ : odom_pose_;
+  VehiclePose2D active_pose_now = ekf_fresh_now ? ekf_pose_ : odom_pose_;
+  if (imu_seen_ && (now - last_imu_time_).seconds() < 0.25) {
+    active_pose_now.has_raw_imu_gyro = true;
+    active_pose_now.raw_imu_gyro_z = latest_imu_gyro_z_;
+  }
+  const double edge_dt_sec = (last_edge_track_sec_ > -1e8) ?
+    std::clamp(now_sec - last_edge_track_sec_, 0.015, 0.15) : 0.05;
+  last_edge_track_sec_ = now_sec;
   const bool use_edge_arc = (bev_dwa_planner_.config().steering_controller_mode == "edge_arc");
 
   const bool raw_yellow_detected = result_opt && result_opt->yellow_line_detected;
@@ -1315,6 +1366,11 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
 
     const int e_branch = bev_dwa_planner_.active_branch_bias();
     const bool e_t_turn = bev_dwa_planner_.is_t_right_turn_phase();
+    bool c_goal_act = false;
+    double c_goal_loc = 0.0;
+    bool c_forb_rev = false;
+    double c_rev_loc = kPi;
+    bev_dwa_planner_.get_edge_compass_hints(c_goal_act, c_goal_loc, c_forb_rev, c_rev_loc);
     edge_res = edge_lane_tracker_.track(
       frame_bgr.data,
       frame_bgr.cols,
@@ -1326,8 +1382,12 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
       edge_obstacles,
       e_branch,
       e_t_turn,
-      0.033,
-      /*finalize_obstacles=*/false);
+      edge_dt_sec,
+      /*finalize_obstacles=*/false,
+      c_goal_act,
+      c_goal_loc,
+      c_forb_rev,
+      c_rev_loc);
 
     if (edge_res.valid) {
       const int r_top = result_opt ? result_opt->roi_top :
@@ -1351,7 +1411,7 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
         }
       }
       edge_lane_tracker_.apply_red_obstacles(
-        edge_obstacles, ground_projector_, 0.033, edge_res);
+        edge_obstacles, ground_projector_, edge_dt_sec, edge_res);
     }
 
     finals_overlay.edge_arc_mode = true;
@@ -1507,6 +1567,7 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
     // Finish gate: immune to random yellow lines & +/-25% odom error
     const bool bev_is_finish =
       (dead_end &&
+        finish_guard_.total_arc_m() >= finish_guard_.config().finish_min_dist_m &&
         bev_dwa_planner_.cum_abs_yaw_rad() >= bev_dwa_planner_.config().finish_min_cum_yaw_rad) ||
       (finish_guard_.total_arc_m() >= finish_guard_.config().finish_force_dist_m);
 

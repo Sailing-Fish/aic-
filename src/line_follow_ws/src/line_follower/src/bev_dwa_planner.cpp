@@ -175,7 +175,14 @@ void BevDwaPlanner::set_config(const BevDwaConfig & config)
   }
   config_.pp_lookahead_base_m = std::clamp(config_.pp_lookahead_base_m, 0.08, 0.60);
   config_.pp_lookahead_speed_gain = std::clamp(config_.pp_lookahead_speed_gain, 0.0, 1.2);
+  config_.pp_lookahead_min_m = std::clamp(config_.pp_lookahead_min_m, 0.08, 0.45);
+  config_.pp_lookahead_max_m = std::clamp(
+    config_.pp_lookahead_max_m, config_.pp_lookahead_min_m, 0.70);
   config_.pp_curv_ff_gain = std::clamp(config_.pp_curv_ff_gain, 0.0, 0.8);
+  config_.edge_max_dk_rate = std::clamp(config_.edge_max_dk_rate, 4.0, 40.0);
+  config_.fork_digit_max_shift_m = std::clamp(config_.fork_digit_max_shift_m, 0.05, 0.35);
+  config_.digit_max_kappa = std::clamp(config_.digit_max_kappa, 0.4, 2.8);
+  config_.yellow_digit_gate_dist_m = std::clamp(config_.yellow_digit_gate_dist_m, 0.15, 1.50);
   config_.wheelbase_m = std::max(0.05, config_.wheelbase_m);
   config_.car_width_m = std::max(0.08, config_.car_width_m);
   config_.car_length_m = std::max(0.10, config_.car_length_m);
@@ -315,10 +322,13 @@ void BevDwaPlanner::update_standstill_check(
   const std::array<uint8_t, kBevCells> & live_grid,
   const VehiclePose2D & pose)
 {
-  // 1) Stationary IMU gyro bias calibration
-  if (pose.valid && std::abs(pose.linear_v) < 0.015 && std::isfinite(pose.angular_w)) {
-    if (std::abs(pose.angular_w) < 0.25 && gyro_bias_count_ < 120) {
-      gyro_bias_sum_ += pose.angular_w;
+  // 1) Stationary IMU gyro bias calibration (prefer clean raw gyro-Z when available)
+  const bool use_raw_imu = pose.has_raw_imu_gyro && std::isfinite(pose.raw_imu_gyro_z);
+  const double gyro_sample = use_raw_imu ? pose.raw_imu_gyro_z : pose.angular_w;
+  const bool motion_still = (!pose.valid) || (std::abs(pose.linear_v) < 0.015);
+  if ((pose.valid || use_raw_imu) && motion_still && std::isfinite(gyro_sample)) {
+    if (std::abs(gyro_sample) < 0.25 && gyro_bias_count_ < 120) {
+      gyro_bias_sum_ += gyro_sample;
       gyro_bias_count_++;
       preflight_.standstill_samples = gyro_bias_count_;
       preflight_.gyro_bias_rps = clamp_d(
@@ -427,9 +437,12 @@ void BevDwaPlanner::update_standstill_check_from_edge(
   const EdgeLaneResult & edge_res,
   const VehiclePose2D & pose)
 {
-  if (pose.valid && std::abs(pose.linear_v) < 0.015 && std::isfinite(pose.angular_w)) {
-    if (std::abs(pose.angular_w) < 0.25 && gyro_bias_count_ < 120) {
-      gyro_bias_sum_ += pose.angular_w;
+  const bool use_raw_imu = pose.has_raw_imu_gyro && std::isfinite(pose.raw_imu_gyro_z);
+  const double gyro_sample = use_raw_imu ? pose.raw_imu_gyro_z : pose.angular_w;
+  const bool motion_still = (!pose.valid) || (std::abs(pose.linear_v) < 0.015);
+  if ((pose.valid || use_raw_imu) && motion_still && std::isfinite(gyro_sample)) {
+    if (std::abs(gyro_sample) < 0.25 && gyro_bias_count_ < 120) {
+      gyro_bias_sum_ += gyro_sample;
       gyro_bias_count_++;
       preflight_.standstill_samples = gyro_bias_count_;
       preflight_.gyro_bias_rps = clamp_d(
@@ -490,6 +503,24 @@ int BevDwaPlanner::active_branch_bias() const
     default:
       return 0;
   }
+}
+
+void BevDwaPlanner::get_edge_compass_hints(
+  bool & out_goal_active,
+  double & out_goal_local_rad,
+  bool & out_forbid_reverse,
+  double & out_reverse_local_rad) const
+{
+  double goal_yaw = 0.0;
+  bool goal_active = false;
+  bool forbid_rev = false;
+  double rev_yaw = kPi;
+  int dummy_branch = 0;
+  compute_topology_compass(goal_yaw, goal_active, forbid_rev, rev_yaw, dummy_branch);
+  out_goal_active = goal_active;
+  out_goal_local_rad = wrap_angle_rad(goal_yaw - rel_yaw_rad_);
+  out_forbid_reverse = forbid_rev;
+  out_reverse_local_rad = wrap_angle_rad(rev_yaw - rel_yaw_rad_);
 }
 
 void BevDwaPlanner::update_fork_votes(
@@ -1166,24 +1197,35 @@ void BevDwaPlanner::update_heading_and_topology(
   bool t_junction_right_open,
   bool is_holding_yellow_stop)
 {
-  // 1) Update relative heading & arc length from EKF/odom with stationary gyro bias removed
+  // 1) Update relative heading & arc length (prefer clean raw IMU gyro-Z when available;
+  //    fall back to EKF/odom yaw diff when raw gyro is absent)
   double dyaw = 0.0;
   double ds_fwd = 0.0;
+  const bool use_raw_imu = pose.has_raw_imu_gyro && std::isfinite(pose.raw_imu_gyro_z);
+  const double bias_corr = preflight_.gyro_calibrated ? (preflight_.gyro_bias_rps * dt) : 0.0;
+  if (dt > 0.0 && dt < 0.35 && use_raw_imu && (has_prev_pose_ || pose.valid)) {
+    const double raw_dyaw_imu = clamp_d(pose.raw_imu_gyro_z * dt - bias_corr, -0.35, 0.35);
+    dyaw = raw_dyaw_imu;
+    if ((pose.valid && std::abs(pose.linear_v) >= 0.015) || std::abs(dyaw) >= 0.002) {
+      rel_yaw_rad_ = wrap_angle_rad(rel_yaw_rad_ + dyaw);
+      cum_abs_yaw_rad_ += std::abs(dyaw);
+      phase_abs_yaw_rad_ += std::abs(dyaw);
+    }
+  }
   if (has_prev_pose_ && pose.valid && dt > 0.0 && dt < 0.35) {
     const double raw_dyaw = wrap_angle_rad(pose.yaw - prev_pose_.yaw);
-    const double bias_corr = preflight_.gyro_calibrated ? (preflight_.gyro_bias_rps * dt) : 0.0;
-    // Task1: never inject a +90deg step from /odom_combined <-> /odom source switching (the two
-    // topics have different yaw zeros) nor a single-frame spike. Integrate angular_w/linear_v.
     const bool cross_source = (pose.source_id != 0 && prev_pose_.source_id != 0 &&
                                pose.source_id != prev_pose_.source_id);
     const bool yaw_spike = (dt < 0.25 && std::abs(raw_dyaw) > 0.55);
     const bool use_odom_fallback = (cross_source || yaw_spike);
-    const double eff_raw_dyaw = use_odom_fallback ? pose.angular_w * dt : raw_dyaw;
-    dyaw = eff_raw_dyaw - bias_corr;
-    if (std::abs(pose.linear_v) >= 0.015 || std::abs(eff_raw_dyaw) >= 0.004) {
-      rel_yaw_rad_ = wrap_angle_rad(rel_yaw_rad_ + dyaw);
-      cum_abs_yaw_rad_ += std::abs(dyaw);
-      phase_abs_yaw_rad_ += std::abs(dyaw);
+    if (!use_raw_imu) {
+      const double eff_raw_dyaw = use_odom_fallback ? pose.angular_w * dt : raw_dyaw;
+      dyaw = eff_raw_dyaw - bias_corr;
+      if (std::abs(pose.linear_v) >= 0.015 || std::abs(eff_raw_dyaw) >= 0.004) {
+        rel_yaw_rad_ = wrap_angle_rad(rel_yaw_rad_ + dyaw);
+        cum_abs_yaw_rad_ += std::abs(dyaw);
+        phase_abs_yaw_rad_ += std::abs(dyaw);
+      }
     }
 
     const double dx = pose.x - prev_pose_.x;
@@ -1921,7 +1963,9 @@ void BevDwaPlanner::apply_digit_bias_to_corridor(
   bool allow_digit_bonus,
   std::vector<BevCorridorSlice> & slices,
   int & out_hit_digit,
-  double & out_digit_shift_m) const
+  double & out_digit_shift_m,
+  double active_lookahead_m,
+  bool is_fork_capture) const
 {
   out_hit_digit = 0;
   out_digit_shift_m = 0.0;
@@ -1931,21 +1975,20 @@ void BevDwaPlanner::apply_digit_bias_to_corridor(
 
   const GroundDetection & target = locked_digits[0];
   const double r_car = 0.5 * config_.car_width_m;
-  double y_des = clamp_d(
-    target.y_lat_m, -config_.max_digit_lateral_shift_m, config_.max_digit_lateral_shift_m);
+  const double max_lat = is_fork_capture ?
+    std::max(config_.max_digit_lateral_shift_m, config_.fork_digit_max_shift_m) :
+    config_.max_digit_lateral_shift_m;
+  double y_des = clamp_d(target.y_lat_m, -max_lat, max_lat);
 
   // Anti-dual-cover: push away from any smaller same-row digit if dual coverage is forbidden
-  if (!config_.allow_dual_digit_cover && locked_digits.size() > 1U) {
+  if (!is_fork_capture && !config_.allow_dual_digit_cover && locked_digits.size() > 1U) {
     const double min_sep = r_car + 0.045;
     for (size_t k = 1; k < locked_digits.size(); ++k) {
       const double y_small = locked_digits[k].y_lat_m;
       const double diff = y_des - y_small;
       if (std::abs(diff) < min_sep) {
         const double push_dir = (diff >= 0.0) ? 1.0 : -1.0;
-        y_des = clamp_d(
-          y_small + push_dir * min_sep,
-          -config_.max_digit_lateral_shift_m,
-          config_.max_digit_lateral_shift_m);
+        y_des = clamp_d(y_small + push_dir * min_sep, -max_lat, max_lat);
       }
     }
   }
@@ -1955,8 +1998,12 @@ void BevDwaPlanner::apply_digit_bias_to_corridor(
   const double ramp_out = 0.18;
   const double d_in_start = target.d_bumper_m - half_plat - ramp_in;
   const double d_plat_start = target.d_bumper_m - half_plat;
-  const double d_plat_end = target.d_bumper_m + half_plat;
-  const double d_out_end = target.d_bumper_m + half_plat + ramp_out;
+  // While the digit is in front of / rolling beneath the front blind zone, keep the flat
+  // plateau extended ahead of active_lookahead_m so lookahead never releases before full-body pass!
+  const double blind_hold_end = (target.d_bumper_m <= active_lookahead_m + 0.06) ?
+    std::min(target.d_bumper_m + 0.48, active_lookahead_m + 0.08) : 0.0;
+  const double d_plat_end = std::max(target.d_bumper_m + half_plat, blind_hold_end);
+  const double d_out_end = d_plat_end + ramp_out;
 
   double max_applied_shift = 0.0;
   bool clamped_hit = false;
@@ -1994,6 +2041,9 @@ void BevDwaPlanner::apply_digit_bias_to_corridor(
       bound_r = m;
       bound_l = m;
     }
+    // Sync relaxed obstacle-free corridor bounds so smooth_corridor_centerline preserves edge digit coverage!
+    sl.y_safe_right = bound_r;
+    sl.y_safe_left = bound_l;
     // HARD CLAMP inside safe corridor: digit bonus can NEVER pull the car into wall or obstacle!
     sl.y_target = clamp_d(y_cand, bound_r, bound_l);
     const double applied = sl.y_target - y_prev;
@@ -2001,7 +2051,9 @@ void BevDwaPlanner::apply_digit_bias_to_corridor(
       max_applied_shift = applied;
     }
     const double dd = sl.d_m - target.d_bumper_m;
-    if (std::abs(dd) <= half_plat && std::abs(sl.y_target - target.y_lat_m) < 0.11) {
+    if ((std::abs(dd) <= half_plat || (sl.d_m >= d_plat_start && sl.d_m <= d_plat_end)) &&
+      std::abs(sl.y_target - target.y_lat_m) < 0.11)
+    {
       clamped_hit = true;
     }
   }
@@ -2977,9 +3029,13 @@ double BevDwaPlanner::compute_pose_step_dt(const VehiclePose2D & pose, double no
                                pose.source_id != prev_pose_.source_id);
     const bool yaw_spike = (dt < 0.25 && std::abs(raw_dth) > 0.55);
     const bool use_odom_fallback = (cross_source || yaw_spike);
-    const double dth = use_odom_fallback
+    double dth = use_odom_fallback
       ? clamp_d(pose.angular_w * dt, -0.30, 0.30)
       : raw_dth;
+    if (pose.has_raw_imu_gyro && std::isfinite(pose.raw_imu_gyro_z)) {
+      const double bias = preflight_.gyro_calibrated ? preflight_.gyro_bias_rps : 0.0;
+      dth = clamp_d((pose.raw_imu_gyro_z - bias) * dt, -0.35, 0.35);
+    }
     const double dx_w = pose.x - prev_pose_.x;
     const double dy_w = pose.y - prev_pose_.y;
     const double cp = std::cos(prev_pose_.yaw);
@@ -3191,13 +3247,25 @@ bool BevDwaPlanner::try_anti_stall_escape(
   double corridor_len_m,
   double kappa_star,
   const char * mode_tag,
-  BevDwaPlanResult & io_res)
+  BevDwaPlanResult & io_res,
+  bool compass_steer_valid,
+  double compass_goal_err_rad)
 {
   io_res.escape_retries_used = escape_retries_used_;
   if (!config_.enable_anti_stall_escape || yellow_ahead) {
     lost_accum_sec_ = 0.0;
     return false;
   }
+  auto compute_rev_kappa = [&]() -> double {
+    const double rk = std::abs(config_.escape_reverse_kappa);
+    if (compass_steer_valid && std::abs(compass_goal_err_rad) > 0.45) {
+      // Negative speed reverses yaw direction: to swing nose toward compass_goal_err_rad > 0 (LEFT),
+      // steer right while reversing (-rk) -> yaw_rate = (-v) * (-rk) > 0 (CCW)!
+      const double desired_nose_dir = (compass_goal_err_rad >= 0.0) ? 1.0 : -1.0;
+      return -desired_nose_dir * rk;
+    }
+    return (kappa_star >= 0.0) ? -rk : +rk;
+  };
   if (escape_active_) {
     escape_elapsed_sec_ += dt;
     if (!edge_lost && corridor_len_m >= 0.35) {
@@ -3218,8 +3286,7 @@ bool BevDwaPlanner::try_anti_stall_escape(
     }
     io_res.escape_active = true;
     io_res.linear_speed_mps = -config_.escape_reverse_speed_mps;
-    const double rk = std::abs(config_.escape_reverse_kappa);
-    const double rev_kappa = (kappa_star >= 0.0) ? -rk : +rk;
+    const double rev_kappa = compute_rev_kappa();
     io_res.yaw_rate_rps = clamp_d(
       io_res.linear_speed_mps * rev_kappa, -config_.max_yaw_rate, config_.max_yaw_rate);
     io_res.mode_tag = mode_tag;
@@ -3257,8 +3324,7 @@ bool BevDwaPlanner::try_anti_stall_escape(
     io_res.escape_retries_used = escape_retries_used_;
     io_res.escape_active = true;
     io_res.linear_speed_mps = -config_.escape_reverse_speed_mps;
-    const double rk = std::abs(config_.escape_reverse_kappa);
-    const double rev_kappa = (kappa_star >= 0.0) ? -rk : +rk;
+    const double rev_kappa = compute_rev_kappa();
     io_res.yaw_rate_rps = clamp_d(
       io_res.linear_speed_mps * rev_kappa, -config_.max_yaw_rate, config_.max_yaw_rate);
     io_res.mode_tag = mode_tag;
@@ -3292,12 +3358,17 @@ void BevDwaPlanner::apply_speed_slew_and_ackermann_yaw(
   const double nl_boost = 1.0 + config_.large_angle_boost_max * std::max(0.0, (k_frac - 0.35) / 0.65);
 
   double omega_cmd = v_for_steer * kappa_star * nl_boost;
-  if (pose.valid && std::isfinite(pose.angular_w) && v_cmd > 0.05 && config_.imu_yaw_kp > 0.0) {
+  const double raw_gyro = (pose.has_raw_imu_gyro && std::isfinite(pose.raw_imu_gyro_z)) ?
+    pose.raw_imu_gyro_z : pose.angular_w;
+  if ((pose.valid || pose.has_raw_imu_gyro) && std::isfinite(raw_gyro) &&
+    v_cmd > 0.05 && config_.imu_yaw_kp > 0.0)
+  {
     const double omega_target = v_cmd * kappa_star;
-    const double omega_imu = pose.angular_w -
+    const double omega_imu = raw_gyro -
       (preflight_.gyro_calibrated ? preflight_.gyro_bias_rps : 0.0);
-    if (k_frac < 0.94) {
-      omega_cmd += config_.imu_yaw_kp * (omega_target - omega_imu);
+    if (k_frac < 0.94 && std::abs(omega_imu) <= std::max(1.2, std::abs(omega_target) + 0.8)) {
+      const double p_corr = clamp_d(config_.imu_yaw_kp * (omega_target - omega_imu), -0.25, 0.25);
+      omega_cmd += p_corr;
     }
   }
   omega_cmd = clamp_d(omega_cmd, -config_.max_yaw_rate, config_.max_yaw_rate);
@@ -3889,8 +3960,6 @@ BevDwaPlanResult BevDwaPlanner::step_edge_arc(
   double reverse_yaw = kPi;
   int branch_bias = 0;
   compute_topology_compass(goal_yaw, goal_yaw_active, forbid_reverse_yaw, reverse_yaw, branch_bias);
-  (void)forbid_reverse_yaw;
-  (void)reverse_yaw;
   res.goal_yaw_rad = goal_yaw;
   res.goal_yaw_active = goal_yaw_active;
 
@@ -3907,12 +3976,14 @@ BevDwaPlanResult BevDwaPlanner::step_edge_arc(
       (phase_ == TopologyPhase::FORK_T_RIGHT_TURN) ||
       (phase_ == TopologyPhase::RB1_ACTIVE) ||
       (phase_ == TopologyPhase::RB2_ACTIVE));
-  const bool yellow_near = yellow_ahead ||
-    (yellow_dist_valid && yellow_d_bumper_m < config_.yellow_digit_gate_dist_m);
-  // Spatial obs/digit coexistence: NEVER wipe straight digit tracker when a distant red cone appears!
-  const bool allow_digit_bonus =
-    (!yellow_near) && (!in_fork_or_t) &&
-    (config_.max_digit_lateral_shift_m > 0.01) && (width_m < 0.58 || fork_digit_capture_active_);
+  // Fork Stage-1 digit capture starts right off a stopped yellow line -> MUST NOT be gated off by yellow_near!
+  // For straight digits, keep tracker alive if a distant yellow line is behind a closer digit (> 0.35m).
+  const bool yellow_close = yellow_ahead &&
+    (!yellow_dist_valid || yellow_d_bumper_m < config_.yellow_digit_gate_dist_m);
+  const bool allow_digit_track =
+    (fork_digit_capture_active_) ||
+    ((!in_fork_or_t) && (config_.max_digit_lateral_shift_m > 0.01) && (width_m < 0.58) &&
+     (!yellow_ahead || (yellow_dist_valid && yellow_d_bumper_m > 0.35)));
 
   std::vector<GroundDetection> locked_digits;
   if (fork_digit_capture_active_) {
@@ -3924,13 +3995,20 @@ BevDwaPlanResult BevDwaPlanner::step_edge_arc(
     fk.y_lat_m = fork_digit_y_m_;
     locked_digits.push_back(fk);
   } else {
-    locked_digits = filter_and_lock_straight_digits(valid_digits, allow_digit_bonus);
+    locked_digits = filter_and_lock_straight_digits(valid_digits, allow_digit_track);
   }
 
-  // If the primary obstacle sits directly ahead or overlaps the target digit longitudinally,
-  // respect spatial ordering locally (only pause digit steering while close behind the obstacle);
-  // if the digit is clearly in front of a far obstacle, steer straight onto the digit first!
-  bool apply_digit_this_frame = allow_digit_bonus && !locked_digits.empty();
+  // Respect spatial ordering locally for BOTH yellow stop lines and near red obstacles:
+  // only pause digit bias if the obstacle or close yellow line is in front of or overlaps the digit.
+  bool apply_digit_this_frame = allow_digit_track && !locked_digits.empty();
+  if (apply_digit_this_frame && !fork_digit_capture_active_ && yellow_close) {
+    const double d_dig = locked_digits[0].d_bumper_m;
+    const bool yellow_ahead_of_digit =
+      (!yellow_dist_valid) || (d_dig >= yellow_d_bumper_m - 0.12);
+    if (yellow_ahead_of_digit) {
+      apply_digit_this_frame = false;
+    }
+  }
   if (apply_digit_this_frame && res.has_near_obstacle) {
     const double d_dig = locked_digits[0].d_bumper_m;
     const double d_obs_lo = edge_res.nearest_obs_d_min_m;
@@ -3943,11 +4021,34 @@ BevDwaPlanResult BevDwaPlanner::step_edge_arc(
     }
   }
 
+  // Steering Law inputs (compute Ld BEFORE apply_digit_bias_to_corridor so blind-zone plateau
+  // automatically covers Ld across the full car body!)
+  const double v_meas = (pose.valid && std::isfinite(pose.linear_v)) ?
+    pose.linear_v : last_speed_cmd_;
+  const double raw_gyro = (pose.has_raw_imu_gyro && std::isfinite(pose.raw_imu_gyro_z)) ?
+    pose.raw_imu_gyro_z : pose.angular_w;
+  const double w_meas = ((pose.valid || pose.has_raw_imu_gyro) && std::isfinite(raw_gyro)) ?
+    (raw_gyro - (preflight_.gyro_calibrated ? preflight_.gyro_bias_rps : 0.0)) :
+    (last_speed_cmd_ * prev_kappa_);
+  const double k_left = std::max(0.5, config_.kappa_max_left);
+  const double k_right = std::max(0.5, config_.kappa_max_right);
+  const double kappa_init = (v_meas > 0.12) ?
+    clamp_d(w_meas / v_meas, -k_right, k_left) :
+    clamp_d(prev_kappa_, -k_right, k_left);
+
+  double Ld = clamp_d(
+    config_.pp_lookahead_base_m + config_.pp_lookahead_speed_gain * std::max(0.0, v_meas),
+    config_.pp_lookahead_min_m, config_.pp_lookahead_max_m);
+  if (res.has_near_obstacle) {
+    Ld = std::min(Ld, 0.24);
+  }
+
   res.corridor_slices = edge_res.corridor_slices;
   int hud_hit_digit = 0;
   double hud_digit_shift_m = 0.0;
   apply_digit_bias_to_corridor(
-    locked_digits, apply_digit_this_frame, res.corridor_slices, hud_hit_digit, hud_digit_shift_m);
+    locked_digits, apply_digit_this_frame, res.corridor_slices, hud_hit_digit, hud_digit_shift_m,
+    Ld, fork_digit_capture_active_);
   if (hud_hit_digit > 0) {
     smooth_corridor_centerline(res.corridor_slices);
   }
@@ -3970,28 +4071,6 @@ BevDwaPlanResult BevDwaPlanner::step_edge_arc(
   res.lat_err_m = lat_err_m;
   res.heading_err_rad = heading_err_rad;
 
-  // Steering Law: Arc-Length Short-Lookahead Pure Pursuit + Lead-Only Curvature Feedforward
-  const double v_meas = (pose.valid && std::isfinite(pose.linear_v)) ?
-    pose.linear_v : last_speed_cmd_;
-  const double w_meas = (pose.valid && std::isfinite(pose.angular_w)) ?
-    (pose.angular_w - (preflight_.gyro_calibrated ? preflight_.gyro_bias_rps : 0.0)) :
-    (last_speed_cmd_ * prev_kappa_);
-  const double k_left = std::max(0.5, config_.kappa_max_left);
-  const double k_right = std::max(0.5, config_.kappa_max_right);
-  const double kappa_init = (v_meas > 0.12) ?
-    clamp_d(w_meas / v_meas, -k_right, k_left) :
-    clamp_d(prev_kappa_, -k_right, k_left);
-
-  double Ld = clamp_d(
-    config_.pp_lookahead_base_m + config_.pp_lookahead_speed_gain * std::max(0.0, v_meas),
-    config_.pp_lookahead_min_m, config_.pp_lookahead_max_m);
-  if (hud_hit_digit > 0) {
-    Ld = std::max(Ld, 0.30);
-  }
-  if (res.has_near_obstacle) {
-    Ld = std::min(Ld, 0.26);
-  }
-
   double tx = Ld;
   double ty = 0.0;
   bool has_target = false;
@@ -3999,12 +4078,30 @@ BevDwaPlanResult BevDwaPlanner::step_edge_arc(
     const auto & cl = edge_res.centerline;
     auto y_with_digit = [&](size_t idx) -> double {
       double y_val = cl[idx].y_m;
-      if (hud_hit_digit > 0) {
+      if (hud_hit_digit > 0 && !res.corridor_slices.empty()) {
+        const double dm = cl[idx].d_m;
+        const BevCorridorSlice * prev_sl = nullptr;
         for (const auto & sl : res.corridor_slices) {
-          if (sl.valid && std::abs(sl.d_m - cl[idx].d_m) <= 0.015) {
-            y_val = sl.y_target;
+          if (!sl.valid) {
+            continue;
+          }
+          if (std::abs(sl.d_m - dm) <= 0.012) {
+            return sl.y_target;
+          }
+          if (sl.d_m > dm) {
+            if (prev_sl != nullptr && (sl.d_m - prev_sl->d_m) <= 0.06) {
+              const double a = (dm - prev_sl->d_m) / std::max(1e-6, sl.d_m - prev_sl->d_m);
+              return prev_sl->y_target + a * (sl.y_target - prev_sl->y_target);
+            }
+            if ((sl.d_m - dm) <= 0.035) {
+              return sl.y_target;
+            }
             break;
           }
+          prev_sl = &sl;
+        }
+        if (prev_sl != nullptr && (dm - prev_sl->d_m) <= 0.035) {
+          return prev_sl->y_target;
         }
       }
       return y_val;
@@ -4032,11 +4129,12 @@ BevDwaPlanResult BevDwaPlanner::step_edge_arc(
     }
   }
 
-  // Bumper-frame geometric Pure Pursuit: since centerline (tx, ty) is measured from the
-  // front bumper origin, bumper-origin chord curvature matches 1/R directly.
-  const double dx = tx;
+  // Exact rear-axle Ackermann Pure Pursuit: centerline (tx, ty) is measured from the front bumper,
+  // while the Ackermann rotation center sits at the rear axle L_r = rear_axle_to_bumper_m behind it.
+  const double L_r = std::max(0.05, config_.rear_axle_to_bumper_m);
+  const double dx = tx + L_r;
   const double dy = ty;
-  const double k_pp = (2.0 * dy) / std::max(0.03, dx * dx + dy * dy);
+  const double k_pp = (2.0 * dy) / std::max(0.04, dx * dx + dy * dy);
 
   // Lead-only curvature feedforward: pre-steers entering tight bends without oversteering inside circle
   double k_ff = 0.0;
@@ -4046,15 +4144,29 @@ BevDwaPlanResult BevDwaPlanner::step_edge_arc(
   }
 
   double kappa_cmd = (edge_res.valid && has_target) ? (k_pp + k_ff) : prev_kappa_;
-  if (hud_hit_digit > 0 && !res.has_near_obstacle && branch_bias == 0) {
-    kappa_cmd = clamp_d(kappa_cmd, -1.25, 1.25);
+  if (hud_hit_digit > 0 && !res.has_near_obstacle && branch_bias == 0 && !fork_digit_capture_active_) {
+    kappa_cmd = clamp_d(kappa_cmd, -config_.digit_max_kappa, config_.digit_max_kappa);
   }
   if (phase_ == TopologyPhase::FORK_T_RIGHT_TURN && straight_free_len_m < 0.42 && kappa_cmd > -1.2) {
     kappa_cmd = std::min(kappa_cmd, config_.t_turn_min_right_kappa);
   }
+  // Topology compass anti-reverse enforcement: never allow Edge-Arc to loop backward toward start!
+  const double compass_goal_err = goal_yaw_active ?
+    wrap_angle_rad(goal_yaw - rel_yaw_rad_) : wrap_angle_rad(rel_yaw_rad_ - reverse_yaw);
+  if (forbid_reverse_yaw && !res.has_near_obstacle) {
+    const double rev_err = std::abs(wrap_angle_rad(rel_yaw_rad_ - reverse_yaw));
+    if (rev_err < 1.15) {
+      if (compass_goal_err >= 0.0) {
+        kappa_cmd = std::max(kappa_cmd, 0.90);
+      } else {
+        kappa_cmd = std::min(kappa_cmd, -0.90);
+      }
+    }
+  }
   double kappa_star = clamp_d(kappa_cmd, -k_right, k_left);
   if (has_edge_kappa_) {
-    const double max_dk = (res.has_near_obstacle ? 12.0 : 8.0) * dt;
+    const double base_rate = std::max(4.0, config_.edge_max_dk_rate);
+    const double max_dk = (res.has_near_obstacle ? 1.4 * base_rate : base_rate) * dt;
     kappa_star = clamp_d(kappa_star, prev_kappa_ - max_dk, prev_kappa_ + max_dk);
   }
   has_edge_kappa_ = true;
@@ -4091,9 +4203,12 @@ BevDwaPlanResult BevDwaPlanner::step_edge_arc(
   res.kappa_curv_ff = k_ff;
   res.kappa_digit_shift = hud_digit_shift_m;
 
-  // Anti-stall / lost-line escape
+  // Anti-stall / lost-line escape (with topology compass steering toward goal_yaw!)
+  const bool escape_compass_valid = forbid_reverse_yaw &&
+    (goal_yaw_active || (phase_ != TopologyPhase::CRUISE_START));
   if (try_anti_stall_escape(
-      pose, dt, yellow_ahead, !has_hard, corridor_len_m, kappa_star, "edge_escape_rev", res))
+      pose, dt, yellow_ahead, !has_hard, corridor_len_m, kappa_star, "edge_escape_rev", res,
+      escape_compass_valid, compass_goal_err))
   {
     return res;
   }

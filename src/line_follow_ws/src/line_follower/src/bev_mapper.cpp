@@ -249,11 +249,12 @@ void extract_red_obstacles_common(
     rmask2);
   cv::bitwise_or(rmask1, rmask2, red_mask);
 
-  // Gate red pixels to road_span (dilated slightly to keep cones grazing the edge)
+  // Gate candidate red blobs to road_span (generous horizontal padding keeps border/close
+  // cones intact even when border crawling stopped right at the cone's front/inner rim)
   cv::Mat road_gate;
-  const cv::Mat k_gate = cv::getStructuringElement(cv::MORPH_RECT, cv::Size(9, 9));
+  const int pad_x = std::clamp(cfg.cone_road_gate_pad_px, 4, 48);
+  const cv::Mat k_gate = cv::getStructuringElement(cv::MORPH_RECT, cv::Size(2 * pad_x + 1, 15));
   cv::dilate(road_span, road_gate, k_gate);
-  cv::bitwise_and(red_mask, road_gate, red_mask);
 
   const cv::Mat k_open = cv::getStructuringElement(cv::MORPH_RECT, cv::Size(3, 3));
   const cv::Mat k_close = cv::getStructuringElement(cv::MORPH_RECT, cv::Size(11, 9));
@@ -316,9 +317,12 @@ void extract_red_obstacles_common(
   classified_blobs.reserve(blobs.size());
 
   for (const auto & r_roi : blobs) {
-    const int u_mid = std::clamp(r_roi.x + r_roi.width / 2, 0, img_w - 1);
-    const int v_bot_roi = std::clamp(r_roi.y + r_roi.height - 1, 0, full_roi_h - 1);
-    if (road_gate.at<uint8_t>(v_bot_roi, u_mid) == 0) {
+    const int band_y0 = std::clamp(r_roi.y + r_roi.height / 2, 0, full_roi_h - 1);
+    const int band_y1 = std::clamp(r_roi.y + r_roi.height, band_y0 + 1, full_roi_h);
+    const int band_x0 = std::clamp(r_roi.x, 0, img_w - 1);
+    const int band_x1 = std::clamp(r_roi.x + r_roi.width, band_x0 + 1, img_w);
+    const cv::Rect lower_half(band_x0, band_y0, band_x1 - band_x0, band_y1 - band_y0);
+    if (cv::countNonZero(road_gate(lower_half)) < 6) {
       continue;
     }
 
@@ -421,7 +425,8 @@ void extract_red_obstacles_common(
     if (!projector.pixel_to_ground(u_center_full, v_bot_full, d_base, y_base)) {
       continue;
     }
-    if (d_base < 0.02 || d_base > 1.25 || std::abs(y_base) > 0.72) {
+    const double d_floor = is_3d_cone ? -0.02 : 0.02;
+    if (d_base < d_floor || d_base > 1.25 || std::abs(y_base) > 0.72) {
       continue;
     }
 
@@ -437,7 +442,7 @@ void extract_red_obstacles_common(
         radius = std::clamp(0.5 * std::abs(yl - yr), 0.060, 0.085);
       }
       const double dc = d_base + 0.5 * radius;
-      box_m.d_min = dc - radius;
+      box_m.d_min = std::max(-0.02, dc - radius);
       box_m.d_max = dc + radius;
       box_m.y_min = y_base - radius;
       box_m.y_max = y_base + radius;
