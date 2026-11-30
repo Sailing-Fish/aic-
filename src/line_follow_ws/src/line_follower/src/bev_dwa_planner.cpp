@@ -257,8 +257,11 @@ void BevDwaPlanner::reset(double now_sec, const VehiclePose2D & start_pose)
   has_edge_kappa_ = false;
   last_speed_cmd_ = 0.0;
   stall_accum_sec_ = 0.0;
+  lost_accum_sec_ = 0.0;
   escape_active_ = false;
   escape_elapsed_sec_ = 0.0;
+  escape_clear_frames_ = 0;
+  escape_recovery_arc_m_ = 0.0;
   escape_retries_used_ = 0;
 
   prev_obs_pass_side_ = 0;
@@ -295,6 +298,17 @@ void BevDwaPlanner::clear_fork_votes()
   best_left_votes_ = 0;
   best_right_digit_ = 0;
   best_right_votes_ = 0;
+  left_digit_d_m_ = 0.0;
+  left_digit_y_m_ = 0.0;
+  has_left_digit_pos_ = false;
+  right_digit_d_m_ = 0.0;
+  right_digit_y_m_ = 0.0;
+  has_right_digit_pos_ = false;
+  fork_digit_capture_active_ = false;
+  fork_digit_id_ = 0;
+  fork_digit_d_m_ = 0.0;
+  fork_digit_y_m_ = 0.0;
+  fork_digit_arc_start_ = 0.0;
 }
 
 void BevDwaPlanner::update_standstill_check(
@@ -461,6 +475,9 @@ void BevDwaPlanner::update_standstill_check_from_edge(
 
 int BevDwaPlanner::active_branch_bias() const
 {
+  if (fork_digit_capture_active_) {
+    return 0;
+  }
   switch (phase_) {
     case TopologyPhase::FORK_RIGHT_ENTER:
     case TopologyPhase::FORK_T_RIGHT_TURN:
@@ -511,21 +528,42 @@ void BevDwaPlanner::update_fork_votes(
 
   for (const GroundDetection * gd : valid) {
     const double w = static_cast<double>(hit_inc) * clamp_d(gd->confidence, 0.20, 1.0);
+    bool is_left_side = false;
+    bool side_known = false;
     if (use_midpoint_split) {
-      if (gd->y_lat_m >= y_split) {
-        left_digit_votes_[static_cast<size_t>(gd->digit)] += w;
-        left_digit_hits_[static_cast<size_t>(gd->digit)] += hit_inc;
+      is_left_side = (gd->y_lat_m >= y_split);
+      side_known = true;
+    } else if (gd->y_lat_m > 0.025) {
+      is_left_side = true;
+      side_known = true;
+    } else if (gd->y_lat_m < -0.025) {
+      is_left_side = false;
+      side_known = true;
+    }
+    if (!side_known) {
+      continue;
+    }
+    if (is_left_side) {
+      left_digit_votes_[static_cast<size_t>(gd->digit)] += w;
+      left_digit_hits_[static_cast<size_t>(gd->digit)] += hit_inc;
+      if (!has_left_digit_pos_) {
+        left_digit_d_m_ = gd->d_bumper_m;
+        left_digit_y_m_ = gd->y_lat_m;
+        has_left_digit_pos_ = true;
       } else {
-        right_digit_votes_[static_cast<size_t>(gd->digit)] += w;
-        right_digit_hits_[static_cast<size_t>(gd->digit)] += hit_inc;
+        left_digit_d_m_ = 0.55 * left_digit_d_m_ + 0.45 * gd->d_bumper_m;
+        left_digit_y_m_ = 0.55 * left_digit_y_m_ + 0.45 * gd->y_lat_m;
       }
     } else {
-      if (gd->y_lat_m > 0.025) {
-        left_digit_votes_[static_cast<size_t>(gd->digit)] += w;
-        left_digit_hits_[static_cast<size_t>(gd->digit)] += hit_inc;
-      } else if (gd->y_lat_m < -0.025) {
-        right_digit_votes_[static_cast<size_t>(gd->digit)] += w;
-        right_digit_hits_[static_cast<size_t>(gd->digit)] += hit_inc;
+      right_digit_votes_[static_cast<size_t>(gd->digit)] += w;
+      right_digit_hits_[static_cast<size_t>(gd->digit)] += hit_inc;
+      if (!has_right_digit_pos_) {
+        right_digit_d_m_ = gd->d_bumper_m;
+        right_digit_y_m_ = gd->y_lat_m;
+        has_right_digit_pos_ = true;
+      } else {
+        right_digit_d_m_ = 0.55 * right_digit_d_m_ + 0.45 * gd->d_bumper_m;
+        right_digit_y_m_ = 0.55 * right_digit_y_m_ + 0.45 * gd->y_lat_m;
       }
     }
   }
@@ -604,6 +642,24 @@ int BevDwaPlanner::finalize_fork_decision()
     }
   }
 
+  // Stage-1 Fork/RB Digit Capture: keep heading aligned to win-side digit until the car
+  // actually centers & rolls over it before releasing branch_bias for Stage-2 cornering.
+  fork_digit_capture_active_ = false;
+  if (config_.enable_fork_digit_capture) {
+    const bool use_left = (chosen < 0);
+    const bool has_pos = use_left ? has_left_digit_pos_ : has_right_digit_pos_;
+    const double dig_d = use_left ? left_digit_d_m_ : right_digit_d_m_;
+    const double dig_y = use_left ? left_digit_y_m_ : right_digit_y_m_;
+    const int dig_id = use_left ? best_left_digit_ : best_right_digit_;
+    if (has_pos && dig_d >= 0.08 && dig_d <= 0.75) {
+      fork_digit_capture_active_ = true;
+      fork_digit_id_ = (dig_id > 0) ? dig_id : 5;
+      fork_digit_d_m_ = dig_d;
+      fork_digit_y_m_ = dig_y;
+      fork_digit_arc_start_ = phase_arc_m_;
+    }
+  }
+
   return chosen;
 }
 
@@ -615,7 +671,9 @@ void BevDwaPlanner::notify_yellow_stop_triggered(double now_sec)
   yellow_stop_begin_sec_ = now_sec;
   last_speed_cmd_ = 0.0;
   stall_accum_sec_ = 0.0;
+  lost_accum_sec_ = 0.0;
   escape_active_ = false;
+  escape_clear_frames_ = 0;
 }
 
 void BevDwaPlanner::update_yellow_visual_state(
@@ -1352,10 +1410,13 @@ std::vector<GroundDetection> BevDwaPlanner::filter_and_lock_straight_digits(
     slot.miss_frames = 0;
   }
 
-  // --- 3) Expire stale slots -----------------------------------------------------------------
+  // --- 3) Expire stale slots (keep locked discs alive across front blind zone!) ---------------
   std::vector<DigitTrackSlot> alive;
+  const double hold_floor = -std::max(0.0, config_.digit_pass_hold_m);
   for (const auto & slot : digit_slots_) {
-    if (slot.d_m < 0.06 || slot.miss_frames >= 8) {
+    const int max_miss = (slot.locked_digit > 0 && slot.d_m < 0.16) ? 24 : 8;
+    const double min_d_keep = (slot.locked_digit > 0) ? hold_floor : 0.04;
+    if (slot.d_m < min_d_keep || slot.miss_frames >= max_miss) {
       continue;
     }
     alive.push_back(slot);
@@ -1393,7 +1454,7 @@ std::vector<GroundDetection> BevDwaPlanner::filter_and_lock_straight_digits(
 
     // Freeze identity once we are in decision range so last-10cm crop / label flicker cannot
     // flip the choice. A once-only distant "8" never freezes (peak_w stays tiny).
-    if (slot.d_m <= 0.28 && slot.locked_digit == 0 && slot.peak_w >= 0.30) {
+    if (slot.d_m <= 0.32 && slot.locked_digit == 0 && slot.obs_count >= 2 && slot.peak_w >= 0.25) {
       slot.locked_digit = mode;
     }
 
@@ -1418,14 +1479,14 @@ std::vector<GroundDetection> BevDwaPlanner::filter_and_lock_straight_digits(
 
   // --- 5) Approach-window smooth slowdown (consumed by step's speed envelope) ---------------
   for (const auto & slot : digit_slots_) {
-    if (slot.d_m >= 0.22 && slot.d_m <= 0.60 &&
-      (slot.locked_digit == 0 || slot.d_m > 0.22))
+    if (slot.d_m >= 0.20 && slot.d_m <= 0.60 &&
+      (slot.locked_digit == 0 || slot.d_m > 0.20))
     {
       digit_slowdown_cap_mps_ = config_.digit_approach_speed_mps;
     }
   }
 
-  // --- 6) Press the disc with the highest estimated value -----------------------------------
+  // --- 6) Press the disc with the highest estimated value (after confirmation gate!) --------
   if (cands.empty()) {
     return out;
   }
@@ -1436,6 +1497,13 @@ std::vector<GroundDetection> BevDwaPlanner::filter_and_lock_straight_digits(
     }
   }
   const DigitTrackSlot & tgt = digit_slots_[cands[best].slot];
+  const int min_obs = std::max(1, config_.digit_min_confirm_obs);
+  const bool confirmed =
+    (tgt.locked_digit > 0) ||
+    (tgt.d_m <= config_.digit_commit_dist_m && tgt.obs_count >= min_obs);
+  if (!confirmed) {
+    return out;
+  }
   GroundDetection main{};
   main.type = SemanticObjectType::BONUS_DIGIT;
   main.digit = static_cast<int>(std::lround(cands[best].value));
@@ -1882,26 +1950,58 @@ void BevDwaPlanner::apply_digit_bias_to_corridor(
     }
   }
 
+  const double half_plat = std::max(0.04, config_.digit_plateau_half_len_m);
+  const double ramp_in = 0.22;
+  const double ramp_out = 0.18;
+  const double d_in_start = target.d_bumper_m - half_plat - ramp_in;
+  const double d_plat_start = target.d_bumper_m - half_plat;
+  const double d_plat_end = target.d_bumper_m + half_plat;
+  const double d_out_end = target.d_bumper_m + half_plat + ramp_out;
+
   double max_applied_shift = 0.0;
   bool clamped_hit = false;
   for (auto & sl : slices) {
     if (!sl.valid) {
       continue;
     }
-    const double dd = sl.d_m - target.d_bumper_m;
-    if (std::abs(dd) > 0.30) {
+    if (sl.d_m < d_in_start || sl.d_m > d_out_end) {
       continue;
     }
-    const double g = std::exp(-0.5 * (dd / 0.14) * (dd / 0.14));
+    double g = 1.0;
+    if (sl.d_m < d_plat_start) {
+      const double t = clamp_d((sl.d_m - d_in_start) / ramp_in, 0.0, 1.0);
+      g = 0.5 * (1.0 - std::cos(kPi * t));
+    } else if (sl.d_m > d_plat_end) {
+      const double t = clamp_d((d_out_end - sl.d_m) / ramp_out, 0.0, 1.0);
+      g = 0.5 * (1.0 - std::cos(kPi * t));
+    }
     const double y_prev = sl.y_target;
     const double y_cand = y_prev + g * (y_des - y_prev);
+    // Keep obstacle carving untouched, while allowing slight border relaxation (digit_border_margin_m)
+    // on obstacle-free slices so the 19.1cm car body can fully cover edge-placed digits.
+    double bound_r = sl.y_safe_right;
+    double bound_l = sl.y_safe_left;
+    const double std_wall_r = sl.y_raw_right + r_car + config_.border_margin_m;
+    const double std_wall_l = sl.y_raw_left - r_car - config_.border_margin_m;
+    if (sl.y_safe_right <= std_wall_r + 0.004) {
+      bound_r = sl.y_raw_right + r_car + config_.digit_border_margin_m;
+    }
+    if (sl.y_safe_left >= std_wall_l - 0.004) {
+      bound_l = sl.y_raw_left - r_car - config_.digit_border_margin_m;
+    }
+    if (bound_r > bound_l) {
+      const double m = 0.5 * (bound_r + bound_l);
+      bound_r = m;
+      bound_l = m;
+    }
     // HARD CLAMP inside safe corridor: digit bonus can NEVER pull the car into wall or obstacle!
-    sl.y_target = clamp_d(y_cand, sl.y_safe_right, sl.y_safe_left);
+    sl.y_target = clamp_d(y_cand, bound_r, bound_l);
     const double applied = sl.y_target - y_prev;
     if (std::abs(applied) > std::abs(max_applied_shift)) {
       max_applied_shift = applied;
     }
-    if (std::abs(dd) <= 0.08 && std::abs(sl.y_target - target.y_lat_m) < 0.11) {
+    const double dd = sl.d_m - target.d_bumper_m;
+    if (std::abs(dd) <= half_plat && std::abs(sl.y_target - target.y_lat_m) < 0.11) {
       clamped_hit = true;
     }
   }
@@ -3087,19 +3187,32 @@ bool BevDwaPlanner::try_anti_stall_escape(
   const VehiclePose2D & pose,
   double dt,
   bool yellow_ahead,
+  bool edge_lost,
+  double corridor_len_m,
   double kappa_star,
   const char * mode_tag,
   BevDwaPlanResult & io_res)
 {
+  io_res.escape_retries_used = escape_retries_used_;
   if (!config_.enable_anti_stall_escape || yellow_ahead) {
+    lost_accum_sec_ = 0.0;
     return false;
   }
   if (escape_active_) {
     escape_elapsed_sec_ += dt;
-    if (escape_elapsed_sec_ >= config_.escape_reverse_dur_sec) {
+    if (!edge_lost && corridor_len_m >= 0.35) {
+      escape_clear_frames_++;
+    } else {
+      escape_clear_frames_ = 0;
+    }
+    const bool early_recovered =
+      (escape_elapsed_sec_ >= config_.escape_min_dur_sec) && (escape_clear_frames_ >= 3);
+    if (early_recovered || escape_elapsed_sec_ >= config_.escape_reverse_dur_sec) {
       escape_active_ = false;
       escape_elapsed_sec_ = 0.0;
+      escape_clear_frames_ = 0;
       stall_accum_sec_ = 0.0;
+      lost_accum_sec_ = 0.0;
       last_speed_cmd_ = 0.0;
       return false;
     }
@@ -3112,22 +3225,44 @@ bool BevDwaPlanner::try_anti_stall_escape(
     io_res.mode_tag = mode_tag;
     return true;
   }
+
+  // Normal driving recovery resets retry budget so multiple incidents on one lap can escape
+  if (!edge_lost && corridor_len_m >= 0.30) {
+    lost_accum_sec_ = 0.0;
+    escape_recovery_arc_m_ += std::max(0.0, frame_ds_);
+    if (escape_retries_used_ > 0 && escape_recovery_arc_m_ >= config_.escape_reset_arc_m) {
+      escape_retries_used_ = 0;
+      escape_recovery_arc_m_ = 0.0;
+      io_res.escape_retries_used = 0;
+    }
+  } else if (edge_lost) {
+    lost_accum_sec_ += dt;
+    escape_recovery_arc_m_ = 0.0;
+  }
+
   if (pose.valid && last_speed_cmd_ > 0.06 && std::abs(pose.linear_v) < 0.02) {
     stall_accum_sec_ += dt;
-    if (stall_accum_sec_ >= config_.stall_detect_sec &&
-      escape_retries_used_ < config_.max_escape_retries)
-    {
-      escape_active_ = true;
-      escape_elapsed_sec_ = 0.0;
-      escape_retries_used_++;
-      io_res.escape_active = true;
-      io_res.linear_speed_mps = -config_.escape_reverse_speed_mps;
-      io_res.yaw_rate_rps = 0.0;
-      io_res.mode_tag = mode_tag;
-      return true;
-    }
   } else {
     stall_accum_sec_ = std::max(0.0, stall_accum_sec_ - 2.0 * dt);
+  }
+
+  const bool stall_trig = (stall_accum_sec_ >= config_.stall_detect_sec);
+  const bool lost_trig = (lost_accum_sec_ >= config_.lost_escape_sec);
+  if ((stall_trig || lost_trig) && escape_retries_used_ < config_.max_escape_retries) {
+    escape_active_ = true;
+    escape_elapsed_sec_ = 0.0;
+    escape_clear_frames_ = 0;
+    escape_recovery_arc_m_ = 0.0;
+    escape_retries_used_++;
+    io_res.escape_retries_used = escape_retries_used_;
+    io_res.escape_active = true;
+    io_res.linear_speed_mps = -config_.escape_reverse_speed_mps;
+    const double rk = std::abs(config_.escape_reverse_kappa);
+    const double rev_kappa = (kappa_star >= 0.0) ? -rk : +rk;
+    io_res.yaw_rate_rps = clamp_d(
+      io_res.linear_speed_mps * rev_kappa, -config_.max_yaw_rate, config_.max_yaw_rate);
+    io_res.mode_tag = mode_tag;
+    return true;
   }
   return false;
 }
@@ -3557,7 +3692,9 @@ BevDwaPlanResult BevDwaPlanner::step(
   res.chosen_candidate = chosen_snap;
 
   // 8) Level-3 Anti-Stall Escape (only if physically wedged for > stall_detect_sec away from yellow)
-  if (try_anti_stall_escape(pose, dt, yellow_ahead, kappa_star, "bev_escape_rev", res)) {
+  if (try_anti_stall_escape(
+      pose, dt, yellow_ahead, !res.has_feasible_arc, corridor_len_m, kappa_star, "bev_escape_rev", res))
+  {
     return res;
   }
 
@@ -3705,10 +3842,45 @@ BevDwaPlanResult BevDwaPlanner::step_edge_arc(
   if (is_holding_yellow_stop) {
     last_speed_cmd_ = 0.0;
     stall_accum_sec_ = 0.0;
+    lost_accum_sec_ = 0.0;
     escape_active_ = false;
+    escape_clear_frames_ = 0;
     has_edge_kappa_ = false;
     res.mode_tag = "edge_yellow_stop";
     return res;
+  }
+
+  // Dead-reckon and refresh Stage-1 Fork/RB Digit Capture (if active) and hand off cleanly to Stage 2
+  if (fork_digit_capture_active_) {
+    const double cd = std::cos(frame_dyaw_);
+    const double sd = std::sin(frame_dyaw_);
+    const double d_old = fork_digit_d_m_ - frame_ds_;
+    const double y_old = fork_digit_y_m_ - frame_dlat_;
+    fork_digit_d_m_ = d_old * cd + y_old * sd;
+    fork_digit_y_m_ = -d_old * sd + y_old * cd;
+    for (const auto & gd : valid_digits) {
+      if (gd.type == SemanticObjectType::BONUS_DIGIT && gd.digit == fork_digit_id_ &&
+        gd.confidence >= config_.digit_min_conf)
+      {
+        const double dd = gd.d_bumper_m - fork_digit_d_m_;
+        const double dy = gd.y_lat_m - fork_digit_y_m_;
+        if (dd * dd + dy * dy <= 0.16 * 0.16) {
+          fork_digit_d_m_ = 0.55 * fork_digit_d_m_ + 0.45 * gd.d_bumper_m;
+          fork_digit_y_m_ = 0.55 * fork_digit_y_m_ + 0.45 * gd.y_lat_m;
+          break;
+        }
+      }
+    }
+    const bool obs_blocks_fork_digit =
+      (has_near_cone || has_near_no_entry) &&
+      (edge_res.nearest_obs_d_min_m < std::max(0.20, fork_digit_d_m_ + config_.obs_digit_sep_m));
+    const bool rolled_past = (fork_digit_d_m_ <= -config_.fork_digit_overshoot_m);
+    const bool max_arc_reached =
+      ((phase_arc_m_ - fork_digit_arc_start_) >= config_.fork_digit_max_dist_m);
+    const bool throat_closing = (straight_free_len_m < 0.28);
+    if (rolled_past || max_arc_reached || throat_closing || obs_blocks_fork_digit) {
+      fork_digit_capture_active_ = false;
+    }
   }
 
   double goal_yaw = 0.0;
@@ -3724,26 +3896,58 @@ BevDwaPlanResult BevDwaPlanner::step_edge_arc(
 
   res.has_near_obstacle = has_near_cone || has_near_no_entry;
   res.has_no_entry_near = has_near_no_entry;
+  res.nearest_obs_d_m = edge_res.nearest_obs_d_min_m;
+  res.glare_rows_clamped = edge_res.glare_rows_clamped;
+  res.fork_digit_capture_active = fork_digit_capture_active_;
 
   const bool in_fork_or_t =
-    (branch_bias != 0) ||
-    (phase_ == TopologyPhase::FORK_RIGHT_ENTER) ||
-    (phase_ == TopologyPhase::FORK_T_RIGHT_TURN) ||
-    (phase_ == TopologyPhase::RB1_ACTIVE) ||
-    (phase_ == TopologyPhase::RB2_ACTIVE);
+    (!fork_digit_capture_active_) && (
+      (branch_bias != 0) ||
+      (phase_ == TopologyPhase::FORK_RIGHT_ENTER) ||
+      (phase_ == TopologyPhase::FORK_T_RIGHT_TURN) ||
+      (phase_ == TopologyPhase::RB1_ACTIVE) ||
+      (phase_ == TopologyPhase::RB2_ACTIVE));
   const bool yellow_near = yellow_ahead ||
     (yellow_dist_valid && yellow_d_bumper_m < config_.yellow_digit_gate_dist_m);
+  // Spatial obs/digit coexistence: NEVER wipe straight digit tracker when a distant red cone appears!
   const bool allow_digit_bonus =
-    (!yellow_near) && (!res.has_near_obstacle) && (!in_fork_or_t) &&
-    (config_.max_digit_lateral_shift_m > 0.01) && (width_m < 0.58);
-  const std::vector<GroundDetection> locked_digits =
-    filter_and_lock_straight_digits(valid_digits, allow_digit_bonus);
+    (!yellow_near) && (!in_fork_or_t) &&
+    (config_.max_digit_lateral_shift_m > 0.01) && (width_m < 0.58 || fork_digit_capture_active_);
+
+  std::vector<GroundDetection> locked_digits;
+  if (fork_digit_capture_active_) {
+    GroundDetection fk{};
+    fk.type = SemanticObjectType::BONUS_DIGIT;
+    fk.digit = fork_digit_id_;
+    fk.confidence = 0.90;
+    fk.d_bumper_m = fork_digit_d_m_;
+    fk.y_lat_m = fork_digit_y_m_;
+    locked_digits.push_back(fk);
+  } else {
+    locked_digits = filter_and_lock_straight_digits(valid_digits, allow_digit_bonus);
+  }
+
+  // If the primary obstacle sits directly ahead or overlaps the target digit longitudinally,
+  // respect spatial ordering locally (only pause digit steering while close behind the obstacle);
+  // if the digit is clearly in front of a far obstacle, steer straight onto the digit first!
+  bool apply_digit_this_frame = allow_digit_bonus && !locked_digits.empty();
+  if (apply_digit_this_frame && res.has_near_obstacle) {
+    const double d_dig = locked_digits[0].d_bumper_m;
+    const double d_obs_lo = edge_res.nearest_obs_d_min_m;
+    const double d_obs_hi = edge_res.nearest_obs_d_max_m;
+    const bool digit_behind_or_overlapping_obs =
+      (d_obs_lo < 0.45) && (d_dig > d_obs_lo - config_.obs_digit_sep_m) &&
+      (d_dig <= d_obs_hi + 0.35);
+    if (digit_behind_or_overlapping_obs) {
+      apply_digit_this_frame = false;
+    }
+  }
 
   res.corridor_slices = edge_res.corridor_slices;
   int hud_hit_digit = 0;
   double hud_digit_shift_m = 0.0;
   apply_digit_bias_to_corridor(
-    locked_digits, allow_digit_bonus, res.corridor_slices, hud_hit_digit, hud_digit_shift_m);
+    locked_digits, apply_digit_this_frame, res.corridor_slices, hud_hit_digit, hud_digit_shift_m);
   if (hud_hit_digit > 0) {
     smooth_corridor_centerline(res.corridor_slices);
   }
@@ -3887,8 +4091,10 @@ BevDwaPlanResult BevDwaPlanner::step_edge_arc(
   res.kappa_curv_ff = k_ff;
   res.kappa_digit_shift = hud_digit_shift_m;
 
-  // Anti-stall escape
-  if (try_anti_stall_escape(pose, dt, yellow_ahead, kappa_star, "edge_escape_rev", res)) {
+  // Anti-stall / lost-line escape
+  if (try_anti_stall_escape(
+      pose, dt, yellow_ahead, !has_hard, corridor_len_m, kappa_star, "edge_escape_rev", res))
+  {
     return res;
   }
 
@@ -3942,7 +4148,7 @@ BevDwaPlanResult BevDwaPlanner::step_edge_arc(
     v_target = std::min(v_target, v_bend);
   }
 
-  if (digit_slowdown_cap_mps_ < 1e8) {
+  if (digit_slowdown_cap_mps_ < 1e8 && std::abs(road_kappa) < 0.85) {
     v_target = std::min(v_target, digit_slowdown_cap_mps_);
   }
   if (yellow_ahead && is_yellow_rearmed() && std::isfinite(yellow_speed_cap_mps)) {
@@ -3960,6 +4166,8 @@ BevDwaPlanResult BevDwaPlanner::step_edge_arc(
     mode_suffix = "avoid_ne";
   } else if (has_near_cone) {
     mode_suffix = "avoid_cone";
+  } else if (fork_digit_capture_active_) {
+    mode_suffix = "fork_dig";
   } else if (branch_bias < 0) {
     mode_suffix = "fork_L";
   } else if (branch_bias > 0) {

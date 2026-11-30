@@ -429,28 +429,32 @@ while [[ $STOPPING -eq 0 ]]; do
     fi
   fi
 
-  # ---- 面板请求的重启
+  # ---- 面板请求的重启（支持单个或逗号分隔多节点顺序重启，如 camera,follow）
   if [[ -f "$STATE/cmd.restart" ]]; then
-    want="$(read_file "$STATE/cmd.restart")"
+    want_raw="$(read_file "$STATE/cmd.restart")"
     rm -f "$STATE/cmd.restart"
-    if [[ -n "$want" && "$(idx_of "$want")" != "-1" ]]; then
-      i="$(idx_of "$want")"
-      log "面板请求重启 $want"
-      printf '[DEC] proc restart name=%s by=panel\n' "$want"
-      # 必须把旧进程组整组杀干净再拉起，否则新旧两套节点会同时发 cmd_vel，
-      # 表现就是"参数有时生效、日志里两段输出混着、面板端口被旧进程占着"。
-      kill_proc "$want" 6
-      RESTARTS[i]=0
-      launch_proc "$want"
-      [[ "$want" == "follow" ]] && FOLLOW_GRACE_UNTIL=$(( $(date +%s) + FOLLOW_GRACE ))
-      # 等新进程真的报就绪再宣告完成：面板据此提示“已更新”，而不是点完就算
-      if wait_for_log "$want" "$(ready_pat "$want")" 15; then
-        printf '[DEC] proc ready name=%s\n' "$want"
-      else
-        printf '[DEC] proc timeout name=%s\n' "$want"
-        log "\033[31m$want 重启后 15s 内没等到就绪标记（查 $RUN_DIR/$want.log）\033[0m"
+    IFS=',' read -ra _restart_list <<< "$want_raw"
+    for want in "${_restart_list[@]}"; do
+      want="${want// /}"
+      if [[ -n "$want" && "$(idx_of "$want")" != "-1" ]]; then
+        i="$(idx_of "$want")"
+        log "面板请求重启 $want"
+        printf '[DEC] proc restart name=%s by=panel\n' "$want"
+        # 必须把旧进程组整组杀干净再拉起，否则新旧两套节点会同时发 cmd_vel，
+        # 表现就是"参数有时生效、日志里两段输出混着、面板端口被旧进程占着"。
+        kill_proc "$want" 6
+        RESTARTS[i]=0
+        launch_proc "$want"
+        [[ "$want" == "follow" ]] && FOLLOW_GRACE_UNTIL=$(( $(date +%s) + FOLLOW_GRACE ))
+        # 等新进程真的报就绪再继续下一个或宣告完成
+        if wait_for_log "$want" "$(ready_pat "$want")" 15; then
+          printf '[DEC] proc ready name=%s\n' "$want"
+        else
+          printf '[DEC] proc timeout name=%s\n' "$want"
+          log "\033[31m$want 重启后 15s 内没等到就绪标记（查 $RUN_DIR/$want.log）\033[0m"
+        fi
       fi
-    fi
+    done
   fi
 
   # ---- 进程存活与重启

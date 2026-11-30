@@ -1860,8 +1860,8 @@ def load_params(map_name):
     }
 
 
-def save_params(map_name, values):
-    """values: {section: {key: value}}"""
+def save_params_with_sections(map_name, values):
+    """values: {section: {key: value}} -> (ok, msg, changed_sections)"""
     path = os.path.join(CONFIG_DIR, f'{map_name}.yaml')
     with open(path, 'r', encoding='utf-8') as f:
         data = yaml.safe_load(f) or {}
@@ -1871,10 +1871,12 @@ def save_params(map_name, values):
     backup = copy.deepcopy(data)
 
     changed = []
+    changed_sections = []
     for section, kv in values.items():
         params = (data.get(section) or {}).get('ros__parameters')
         if params is None:
             continue
+        sec_changed = False
         for key, val in kv.items():
             spec = find_param_spec(section, key)
             if spec is None:
@@ -1885,34 +1887,37 @@ def save_params(map_name, values):
             elif typ == 'enum':
                 val = str(val)
                 if val not in lo:
-                    return False, f'{key}={val} 不在可选项 {lo} 中'
+                    return False, f'{key}={val} 不在可选项 {lo} 中', []
             elif typ == 'int':
                 if isinstance(val, bool):
-                    return False, f'{key} 数值无效'
+                    return False, f'{key} 数值无效', []
                 try:
                     fval = float(val)
                 except (TypeError, ValueError):
-                    return False, f'{key} 数值无效'
+                    return False, f'{key} 数值无效', []
                 if not math.isfinite(fval):
-                    return False, f'{key} 数值无效'
+                    return False, f'{key} 数值无效', []
                 val = int(round(fval))
             else:
                 if isinstance(val, bool):
-                    return False, f'{key} 数值无效'
+                    return False, f'{key} 数值无效', []
                 try:
                     val = float(val)
                 except (TypeError, ValueError):
-                    return False, f'{key} 数值无效'
+                    return False, f'{key} 数值无效', []
                 if not math.isfinite(val):
-                    return False, f'{key} 数值无效'
+                    return False, f'{key} 数值无效', []
             if typ in ('int', 'float') and not (lo <= val <= hi):
-                return False, f'{key}={val} 超出范围 [{lo}, {hi}]'
+                return False, f'{key}={val} 超出范围 [{lo}, {hi}]', []
             if params.get(key) != val:
                 changed.append(f'{key}:{params.get(key)}->{val}')
+                sec_changed = True
             params[key] = val
+        if sec_changed and section not in changed_sections:
+            changed_sections.append(section)
 
     if not changed:
-        return True, 'no change'
+        return True, 'no change', []
 
     with open(path + '.bak', 'w', encoding='utf-8') as f:
         yaml.safe_dump(backup, f, allow_unicode=True, sort_keys=False)
@@ -1923,7 +1928,13 @@ def save_params(map_name, values):
     os.replace(tmp_path, path)
 
     print(f'[DEC] panel param_write map={map_name} ' + ' '.join(changed), flush=True)
-    return True, '; '.join(changed)
+    return True, '; '.join(changed), changed_sections
+
+
+def save_params(map_name, values):
+    """values: {section: {key: value}} -> (ok, msg)"""
+    ok, msg, _ = save_params_with_sections(map_name, values)
+    return ok, msg
 
 
 def apply_preset(map_name, preset_id):
@@ -2017,8 +2028,11 @@ class Handler(BaseHTTPRequestHandler):
                 if self._is_running():
                     return self._err(423, '已发车，参数锁定（赛规禁止赛中调车）')
                 body = self._body()
-                ok, msg = save_params(_resolve_map_name(body.get('map')), body.get('values', {}))
-                return self._json({'ok': ok, 'msg': msg}, 200 if ok else 400)
+                ok, msg, changed_sections = save_params_with_sections(
+                    _resolve_map_name(body.get('map')), body.get('values', {}))
+                return self._json(
+                    {'ok': ok, 'msg': msg, 'changed_sections': changed_sections},
+                    200 if ok else 400)
 
             if path == '/api/params/preset':
                 if self._is_running():
@@ -2039,10 +2053,18 @@ class Handler(BaseHTTPRequestHandler):
             if path.startswith('/api/restart/'):
                 if self._is_running():
                     return self._err(423, '已发车，禁止重启节点')
-                name = path.rsplit('/', 1)[-1]
+                raw_name = path.rsplit('/', 1)[-1]
+                targets = [t.strip() for t in raw_name.split(',') if t.strip()]
                 allowed = {'base', 'camera', 'yolo', 'follow', 'panel', 'safety', 'collector'}
-                if name not in allowed:
-                    return self._err(400, f'未知进程 {name}')
+                if not targets or any(t not in allowed for t in targets):
+                    return self._err(400, f'未知进程 {raw_name}')
+                # 去重并保持顺序
+                uniq_targets = []
+                for t in targets:
+                    if t not in uniq_targets:
+                        uniq_targets.append(t)
+                track_name = uniq_targets[-1]
+                want_spec = ','.join(uniq_targets)
                 # 发车信号还是开的时候重启 follow，新节点一订阅到 true 就会立刻开动。
                 # 必须先真的停车（⑤窗口按空格），不能靠急停绕过去。
                 with SH.lock:
@@ -2055,15 +2077,15 @@ class Handler(BaseHTTPRequestHandler):
                 rd = run_dir()
                 if rd:
                     try:
-                        off = os.path.getsize(os.path.join(rd, f'{name}.log'))
+                        off = os.path.getsize(os.path.join(rd, f'{track_name}.log'))
                     except OSError:
                         off = 0
                 with SH.lock:
-                    SH.restart = {'name': name, 't0': time.time(), 'off': off}
+                    SH.restart = {'name': track_name, 't0': time.time(), 'off': off, 'targets': want_spec}
                 with open(os.path.join(STATE_DIR, 'cmd.restart'), 'w', encoding='utf-8') as f:
-                    f.write(name)
-                print(f'[DEC] panel restart name={name}', flush=True)
-                return self._json({'ok': True, 'msg': f'已请求重启 {name}，正在等新进程就绪…',
+                    f.write(want_spec)
+                print(f'[DEC] panel restart name={want_spec}', flush=True)
+                return self._json({'ok': True, 'msg': f'已请求重启 {want_spec}，正在等新进程就绪…',
                                    'restart': restart_state()})
 
             if path == '/api/round/reset':

@@ -1260,8 +1260,9 @@
           <span class="memo" id="memo">未修改</span>
           <div class="foot-actions">
             <button id="btnUndo" title="撤销所有未保存修改" disabled>↺ 撤销</button>
+            <button id="btnRestartCam" type="button" title="单独重启②相机节点以加载相机曝光参数">📷 重启相机</button>
             <button id="btnSave">仅保存</button>
-            <button class="primary" id="btnSaveRestart">✦ 保存并重启巡线</button>
+            <button class="primary" id="btnSaveRestart">✦ 保存并重启生效</button>
           </div>
         </div>
       </div>
@@ -2334,6 +2335,7 @@ function updateButtons(){
   const locked = lastLocked === true;
   $('btnSave').disabled = locked;
   $('btnUndo').disabled = locked || !dirty;
+  if($('btnRestartCam')) $('btnRestartCam').disabled = locked || restarting;
   $('btnSaveRestart').disabled = locked || mismatch || restarting;
   $('btnSaveRestart').title = mismatch
     ? ('当前运行的是 ' + runningMap + '.yaml；可先点「切换运行此地图」')
@@ -2417,7 +2419,7 @@ async function loadParams(map){
     const tid = TIER_IDS.indexOf(g.tier) >= 0 ? g.tier : 'calibration';
     const det = document.createElement('details');
     det.className='grp';
-    det.open = tid === 'bev_core' ? true : !!g.default_open;
+    det.open = (g.default_open !== undefined) ? !!g.default_open : (tid === 'bev_core');
     const sum = document.createElement('summary'); sum.textContent = g.group; det.appendChild(sum);
     if(g.desc){
       const desc = document.createElement('div'); desc.className = 'grp-desc'; desc.textContent = g.desc; det.appendChild(desc);
@@ -2665,10 +2667,16 @@ async function saveParams(thenRestart){
       updateButtons();
       return;
     }
-    await restartProc('follow', changed);
+    const secs = Array.isArray(d.changed_sections) ? d.changed_sections : [];
+    const camChanged = secs.includes('camera_publisher_node');
+    const followChanged = secs.includes('line_follower_node') || secs.includes('cmd_mux_node');
+    let targetProc = 'follow';
+    if(camChanged && followChanged) targetProc = 'camera,follow';
+    else if(camChanged) targetProc = 'camera';
+    await restartProc(targetProc, changed);
   } else {
-    $('memo').textContent = '已保存，需重启巡线才生效';
-    toast('已保存。参数要重启巡线才生效，点「保存并重启巡线」');
+    $('memo').textContent = '已保存，需重启生效';
+    toast('已保存。参数要重启节点才生效，点「保存并重启生效」');
   }
 }
 
@@ -2811,6 +2819,7 @@ async function pollLogs(){
 // ---------------- 事件绑定
 $('btnSave').addEventListener('click',()=>saveParams(false));
 $('btnSaveRestart').addEventListener('click',()=>saveParams(true));
+if($('btnRestartCam')) $('btnRestartCam').addEventListener('click',()=>restartProc('camera', '手动重启相机'));
 $('btnUndo').addEventListener('click', undoParams);
 $('btnApplyPreset').addEventListener('click', applySelectedPreset);
 

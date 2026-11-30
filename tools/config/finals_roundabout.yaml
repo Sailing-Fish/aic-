@@ -41,9 +41,18 @@ line_follower_node:
     steering_controller_mode: edge_arc
     pp_lookahead_base_m: 0.16
     pp_lookahead_speed_gain: 0.22
+    pp_lookahead_min_m: 0.16
+    pp_lookahead_max_m: 0.42
     pp_curv_ff_gain: 0.25
     edge_grad_thresh: 28
     edge_dark_ratio: 0.58
+    edge_glare_blue_b_minus_r: 12
+    edge_glare_blue_b_minus_g: 5
+    edge_glare_max_width_excess_m: 0.12
+    edge_glare_row_jump_px: 45
+    cone_bypass_wall_margin_m: 0.032
+    cone_curve_inside_bias_m: 0.08
+    no_entry_max_length_m: 0.42
     target_speed: 0.42
     max_speed: 0.80
     min_speed: 0.0
@@ -64,6 +73,14 @@ line_follower_node:
     bev_rollout_horizon_m: 0.85
     forward_memory_ttl_sec: 0.40
     enable_anti_stall_escape: true
+    stall_detect_sec: 1.0
+    lost_escape_sec: 0.85
+    escape_reverse_speed_mps: 0.22
+    escape_reverse_dur_sec: 1.45
+    escape_min_dur_sec: 0.65
+    escape_reverse_kappa: 0.65
+    max_escape_retries: 3
+    escape_reset_arc_m: 0.80
     roi_top_ratio: 0.68
     roi_bottom_ratio: 0.22
 
@@ -197,6 +214,16 @@ line_follower_node:
     digit_min_conf: 0.35
     max_digit_lateral_shift_m: 0.12
     digit_approach_speed_mps: 0.20
+    digit_commit_dist_m: 0.48
+    digit_min_confirm_obs: 3
+    digit_pass_hold_m: 0.18
+    digit_plateau_half_len_m: 0.12
+    digit_border_margin_m: 0.015
+    obs_digit_sep_m: 0.15
+    enable_fork_digit_capture: true
+    fork_digit_overshoot_m: 0.06
+    fork_digit_max_dist_m: 0.45
+    yellow_digit_gate_dist_m: 0.95
     crc_yellow_pad_y_px: 0.0
 
     # 丢线安全减速

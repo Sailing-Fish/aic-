@@ -354,6 +354,12 @@ void extract_red_obstacles_common(
 
     bool is_3d_cone = red_above_roi || (aspect_hw > 0.68 && fill_ratio > 0.30);
 
+    // Tall red cone clipped by left/right frame border or extending continuously above road top
+    const bool touches_side_edge = (r_roi.x <= 4) || ((r_roi.x + r_roi.width) >= img_w - 4);
+    if (!is_3d_cone && touches_side_edge && r_roi.height >= 35) {
+      is_3d_cone = true;
+    }
+
     if (!is_3d_cone) {
       const int band_top = std::max(0, r_top + r_roi.y - 90);
       const int band_bot = std::min(img_h, r_top + r_roi.y);
@@ -366,6 +372,10 @@ void extract_red_obstacles_common(
         const int threshold = std::max(24, (r_roi.width * 18) / 10);
         if (red_above_count >= threshold &&
           red_above_count >= std::max(12, red_here / 2))
+        {
+          is_3d_cone = true;
+        } else if (red_above_count >= std::max(18, strip_w / 2) && r_roi.height >= 28 &&
+          (static_cast<double>(r_roi.height) / std::max(1, r_roi.width)) > 0.55)
         {
           is_3d_cone = true;
         }
@@ -471,7 +481,7 @@ void extract_red_obstacles_common(
         }
       } else {
         box_m.d_min = d_lo;
-        box_m.d_max = d_hi;
+        box_m.d_max = std::min(d_hi, d_lo + std::max(0.15, cfg.no_entry_max_length_m));
         box_m.y_min = y_lo;
         box_m.y_max = y_hi;
       }

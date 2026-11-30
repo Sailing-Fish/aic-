@@ -1590,6 +1590,7 @@ void test_aic2026_D_digit_slowdown_and_flip()
   BevDwaConfig cfg{};
   cfg.track_mode = "fork";
   cfg.digit_approach_speed_mps = 0.20;
+  cfg.digit_commit_dist_m = 0.75;
   BevDwaPlanner pl(cfg);
   pl.reset(0.0, VehiclePose2D{true, 0.0, 0.0, 0.0, 0.30, 0.0, 0.0});
   const auto g = nt_make_straight(0.215);
@@ -2140,6 +2141,180 @@ void test_edge_lane_tracker_and_arc_solver()
     CHECK(e2.yellow_final_stop);
     CHECK(sm.state().permanent_stop);
     CHECK(sm.step(false, true, 1.50, false).yellow_hold_stop);
+  }
+
+  // 14) Anti-glare 3-layer shield: washed-out grey black tape (lum=86) + weak blue mat (B-R=14)
+  //     MUST stop edge crawl without false-triggering on an interior blue digit sticker!
+  {
+    const auto glare_mat_img = make_bgr([](int, int, double d, double y, uint8_t & b, uint8_t & g, uint8_t & r) {
+      if (d < 0.01 || d > 1.5) { return; }
+      const double ay = std::abs(y);
+      if (ay <= 0.215) {
+        // Interior blue digit sticker at (d in [0.35, 0.45], y in [-0.04, 0.04])
+        if (d >= 0.35 && d <= 0.45 && std::abs(y) <= 0.04) {
+          b = 115; g = 75; r = 65;
+        } else {
+          b = 135; g = 137; r = 135;  // real road luma ~136
+        }
+      } else if (ay <= 0.245) {
+        b = 85; g = 88; r = 86;      // glare-washed grey tape!
+      } else {
+        b = 115; g = 104; r = 98;    // glare-washed weak blue mat: B-R=17, B-G=11, lum=103!
+      }
+    });
+    tracker.reset();
+    const auto r_gl = tracker.track(
+      glare_mat_img.data(), W, H, W * 3, proj, {}, EdgeYellowCue{}, {}, 0, false, 0.033);
+    CHECK(r_gl.valid);
+    CHECK(r_gl.measured_lane_width_m >= 0.38 && r_gl.measured_lane_width_m <= 0.48);
+  }
+
+  // 15) Sharp right curve + red cone inside curve: Frenet bypass MUST NOT flip left (+1.5)!
+  {
+    const double R_r = 0.65;
+    const auto right_curve = make_bgr([R_r](int, int, double d, double y, uint8_t & b, uint8_t & g, uint8_t & r) {
+      if (d < 0.01 || d > 1.5) { return; }
+      const double rho = std::hypot(d, y + R_r);
+      if (std::abs(rho - R_r) <= 0.215) {
+        b = 220; g = 220; r = 220;
+      } else if (std::abs(rho - R_r) <= 0.245) {
+        b = 25; g = 25; r = 25;
+      } else {
+        b = 175; g = 55; r = 20;
+      }
+    });
+    const double d_c = 0.42;
+    const double yc = std::sqrt(std::max(0.0, R_r * R_r - d_c * d_c)) - R_r;
+    // Cone sitting on the right side of the curved corridor (leaving left pass side, yet curved RIGHT!)
+    const EdgeObstacleBox obs{0.37, 0.49, yc - 0.16, yc - 0.04, false};
+    tracker.reset();
+    const auto r_rc = tracker.track(
+      right_curve.data(), W, H, W * 3, proj, {}, EdgeYellowCue{}, {obs}, 0, false, 0.033);
+    CHECK(r_rc.valid);
+    CHECK(r_rc.has_active_cone);
+    // Near point at d=0.20 must STILL track gently right/near zero, NOT violently jerk +0.12 left!
+    double y_near = 0.0;
+    for (const auto & cp : r_rc.centerline) {
+      if (std::abs(cp.d_m - 0.20) < 0.03) { y_near = cp.y_m; }
+    }
+    CHECK(y_near < 0.06);
+  }
+
+  // 16) Spatial obs/digit coexistence + blind-zone digit plateau hold + Fork 2-stage capture
+  {
+    BevDwaConfig cfg{};
+    cfg.track_mode = "fork";
+    cfg.steering_controller_mode = "edge_arc";
+    cfg.digit_min_confirm_obs = 2;
+    cfg.digit_commit_dist_m = 0.55;
+    cfg.digit_pass_hold_m = 0.18;
+    cfg.digit_plateau_half_len_m = 0.12;
+    cfg.obs_digit_sep_m = 0.15;
+    cfg.enable_fork_digit_capture = true;
+    cfg.fork_digit_overshoot_m = 0.06;
+    auto planner_ptr = std::make_unique<BevDwaPlanner>(cfg);
+    BevDwaPlanner & pl = *planner_ptr;
+    pl.reset(0.0, VehiclePose2D{true, 0.0, 0.0, 0.0, 0.30, 0.0, 0.0});
+
+    // Edge result with a FAR red cone at d=0.70m and a NEAR digit at d=0.28m, y=+0.09m
+    tracker.reset();
+    const EdgeObstacleBox far_cone{0.66, 0.78, -0.10, +0.02, false};
+    const auto e_far = tracker.track(
+      straight_img.data(), W, H, W * 3, proj, {}, EdgeYellowCue{}, {far_cone}, 0, false, 0.033);
+    CHECK(e_far.has_active_cone);
+    GroundDetection near_dig{SemanticObjectType::BONUS_DIGIT, 8, 0.90, 0.28, +0.09, 0.04, 0.04, 1, 0.1};
+    line_follower::BevDwaPlanResult pr{};
+    for (int f = 1; f <= 3; ++f) {
+      pr = pl.step_edge_arc(
+        e_far, e_far.has_active_cone, false,
+        VehiclePose2D{true, 0.02 * f, 0.0, 0.0, 0.30, 0.0, 0.05 * f},
+        {near_dig}, false, false, 0.0, 1e9, false, 0.05 * f);
+      near_dig.d_bumper_m -= 0.02;
+    }
+    // Far cone at d=0.66m MUST NOT cancel near digit at d=0.24m!
+    CHECK(pr.digit_target_active);
+    CHECK(pr.target_digit == 8);
+    CHECK(pr.lookahead_y_m > 0.03);
+
+    // Move past digit (now at d=-0.06m inside front blind zone, no YOLO detection) -> STILL holds!
+    const auto e_clean = tracker.track(
+      straight_img.data(), W, H, W * 3, proj, {}, EdgeYellowCue{}, {}, 0, false, 0.033);
+    const auto pr_hold = pl.step_edge_arc(
+      e_clean, false, false,
+      VehiclePose2D{true, 0.34, 0.0, 0.0, 0.30, 0.0, 0.30},
+      {}, false, false, 0.0, 1e9, false, 0.30);
+    CHECK(pr_hold.digit_target_active);
+
+    // Fork 2-stage digit capture: win right digit 5 at (d=0.30m, y=-0.09m)
+    pl.reset(0.0, VehiclePose2D{true, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0});
+    GroundDetection fd4{SemanticObjectType::BONUS_DIGIT, 4, 0.90, 0.30, +0.11, 0.04, 0.04, 1, 1.0};
+    GroundDetection fd5{SemanticObjectType::BONUS_DIGIT, 5, 0.90, 0.30, -0.09, 0.04, 0.04, 2, 1.0};
+    pl.notify_yellow_stop_triggered(0.5);
+    pl.update_fork_votes({fd4, fd5}, true);
+    pl.update_fork_votes({fd4, fd5}, true);
+    CHECK(pl.finalize_fork_decision() == +1);
+    // Stage 1: active_branch_bias() stays 0 while car rolls over digit 5!
+    CHECK(pl.active_branch_bias() == 0);
+    const auto fk1 = pl.step_edge_arc(
+      e_clean, false, false, VehiclePose2D{true, 0.15, 0.0, 0.0, 0.25, 0.0, 1.2},
+      {}, false, false, 0.0, 1e9, false, 1.2);
+    CHECK(fk1.fork_digit_capture_active);
+    CHECK(fk1.mode_tag == "edge_fork_dig");
+    // Roll past digit + overshoot (0.15 + 0.25 = 0.40m -> past d=0.30 + 0.06m overshoot) -> releases Stage 2!
+    const auto fk2 = pl.step_edge_arc(
+      e_clean, false, false, VehiclePose2D{true, 0.40, 0.0, 0.0, 0.25, 0.0, 1.4},
+      {}, false, false, 0.0, 1e9, false, 1.4);
+    CHECK(!fk2.fork_digit_capture_active);
+    CHECK(pl.active_branch_bias() == +1);
+  }
+
+  // 17) Upgraded reverse escape: lost_escape_sec trigger, early exit on 3 clear frames, arc reset
+  {
+    BevDwaConfig ecfg{};
+    ecfg.enable_anti_stall_escape = true;
+    ecfg.lost_escape_sec = 0.50;
+    ecfg.escape_min_dur_sec = 0.40;
+    ecfg.escape_reverse_dur_sec = 1.45;
+    ecfg.escape_reverse_speed_mps = 0.22;
+    ecfg.max_escape_retries = 3;
+    ecfg.escape_reset_arc_m = 0.60;
+    auto ep_ptr = std::make_unique<BevDwaPlanner>(ecfg);
+    BevDwaPlanner & ep = *ep_ptr;
+    ep.reset(0.0, VehiclePose2D{true, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0});
+    line_follower::EdgeLaneResult lost_edge{};
+    lost_edge.valid = false;
+    line_follower::BevDwaPlanResult er{};
+    double t = 0.0;
+    for (int i = 1; i <= 7; ++i) {
+      t = 0.1 * i;
+      er = ep.step_edge_arc(
+        lost_edge, false, false, VehiclePose2D{true, 0.0, 0.0, 0.0, 0.0, 0.0, t},
+        {}, false, false, 0.0, 1e9, false, t);
+    }
+    CHECK(er.escape_active);
+    CHECK(er.linear_speed_mps < -0.15);
+    CHECK(er.escape_retries_used == 1);
+
+    // Regain valid lane after min_dur -> 3 clear frames triggers early stop of reverse!
+    tracker.reset();
+    const auto e_clean = tracker.track(
+      straight_img.data(), W, H, W * 3, proj, {}, EdgeYellowCue{}, {}, 0, false, 0.033);
+    for (int i = 1; i <= 6; ++i) {
+      t += 0.1;
+      er = ep.step_edge_arc(
+        e_clean, false, false, VehiclePose2D{true, 0.0, 0.0, 0.0, -0.20, 0.0, t},
+        {}, false, false, 0.0, 1e9, false, t);
+    }
+    CHECK(!er.escape_active);
+    CHECK(er.linear_speed_mps > 0.0);
+    // Drive 0.70m clean -> resets escape_retries_used back to 0!
+    for (int i = 1; i <= 7; ++i) {
+      t += 0.1;
+      er = ep.step_edge_arc(
+        e_clean, false, false, VehiclePose2D{true, 0.11 * i, 0.0, 0.0, 0.30, 0.0, t},
+        {}, false, false, 0.0, 1e9, false, t);
+    }
+    CHECK(er.escape_retries_used == 0);
   }
 }
 

@@ -96,6 +96,11 @@ inline bool is_blue_px(int b, int g, int r, int blue_margin)
   return false;
 }
 
+inline bool is_glare_blue_px(int b, int g, int r, int b_minus_r, int b_minus_g)
+{
+  return (b > 65) && ((b - r) >= b_minus_r) && ((b - g) >= b_minus_g) && (b > g) && (b > r);
+}
+
 inline bool is_red_px(int b, int g, int r, int red_margin)
 {
   const int max_gb = std::max(g, b);
@@ -802,7 +807,8 @@ EdgeLaneResult EdgeLaneTracker::track(
   };
 
   // Outward horizontal border scan from u_seed in direction dir (-1 left, +1 right)
-  auto scan_edge = [&](int v, int u_seed, int dir, int & out_u, bool & out_valid) {
+  auto scan_edge = [&](
+    int v, int u_seed, int dir, int & out_u, bool & out_valid, bool & out_hit_red_border) {
     const int seed_lum = local_seed_luma(row_ptr(v), img_w, u_seed);
     int prev_lum_0 = seed_lum;
     int prev_lum_1 = seed_lum;
@@ -810,12 +816,16 @@ EdgeLaneResult EdgeLaneTracker::track(
     int cur = u_seed;
     int hit_edge = -1;
     bool hit_image_border = false;
+    out_hit_red_border = false;
 
     const int max_red_peek = std::max(28, static_cast<int>(0.26 * img_w));
     const int max_sticker_px = sticker_max_px_at_row(v);
     const int grad_luma_cap = std::min(
       y_road_ref - 20,
       static_cast<int>(std::round(0.76 * static_cast<double>(y_road_ref))));
+    const int glare_luma_cap = std::min(
+      y_road_ref - 10,
+      static_cast<int>(std::round(0.85 * static_cast<double>(y_road_ref))));
 
     while (true) {
       const int nxt = cur + dir;
@@ -889,13 +899,49 @@ EdgeLaneResult EdgeLaneTracker::track(
           continue;
         } else {
           hit_edge = nxt;
+          out_hit_red_border = true;
           break;
         }
       } else {
-        // Gradient drop check (White -> Black tape transition even in dim/bright spots)
         const uint8_t * npx = row_ptr(v) + static_cast<size_t>(nxt) * 3U;
         const bool nxt_yellow = is_yellow_px(npx[0], npx[1], npx[2], cfg_.red_wall_margin);
         const int inner_avg = (prev_lum_0 + prev_lum_1 + prev_lum_2) / 3;
+
+        // Anti-glare Shield 1: continuous cool glare-washed blue mat (>= 4 px outward, not a sticker)
+        if (!nxt_yellow && !point_in_boxes(nxt, v, exempt_boxes, 0) &&
+          is_glare_blue_px(
+            npx[0], npx[1], npx[2], cfg_.glare_blue_b_minus_r, cfg_.glare_blue_b_minus_g))
+        {
+          int gb_cnt = 1;
+          for (int s = 1; s < 5; ++s) {
+            const int ux = nxt + s * dir;
+            if (ux < 0 || ux >= img_w) {
+              break;
+            }
+            const uint8_t * uxpx = row_ptr(v) + static_cast<size_t>(ux) * 3U;
+            if (is_blue_px(uxpx[0], uxpx[1], uxpx[2], cfg_.blue_margin) ||
+              is_glare_blue_px(
+                uxpx[0], uxpx[1], uxpx[2], cfg_.glare_blue_b_minus_r, cfg_.glare_blue_b_minus_g))
+            {
+              gb_cnt++;
+            } else {
+              break;
+            }
+          }
+          if (gb_cnt >= 4) {
+            const int skip_to = peek_interior_sticker(v, nxt, dir, max_sticker_px);
+            if (skip_to >= 0) {
+              cur = skip_to;
+              const int resume_lum = local_seed_luma(row_ptr(v), img_w, cur);
+              prev_lum_0 = prev_lum_1 = prev_lum_2 = resume_lum;
+              continue;
+            }
+            hit_edge = nxt;
+            break;
+          }
+        }
+
+        // Gradient drop check (White -> Black tape transition even in dim/bright spots)
         if (!nxt_yellow && (inner_avg - lum) >= cfg_.edge_grad_thresh && lum < grad_luma_cap) {
           const int nxt2 = nxt + dir;
           int lum2 = lum;
@@ -903,6 +949,36 @@ EdgeLaneResult EdgeLaneTracker::track(
             classify_px(nxt2, v, lum2);
           }
           if ((inner_avg - lum2) >= (cfg_.edge_grad_thresh - 4) && lum2 < (grad_luma_cap + 4)) {
+            const int skip_to = peek_interior_sticker(v, nxt, dir, max_sticker_px);
+            if (skip_to >= 0) {
+              cur = skip_to;
+              const int resume_lum = local_seed_luma(row_ptr(v), img_w, cur);
+              prev_lum_0 = prev_lum_1 = prev_lum_2 = resume_lum;
+              continue;
+            }
+            hit_edge = nxt;
+            break;
+          }
+        }
+
+        // Anti-glare Shield 2: glare-washed grey tape (lum 82..95) immediately followed by weak/strong blue
+        const int glare_drop_thresh = std::max(14, cfg_.edge_grad_thresh - 10);
+        if (!nxt_yellow && (inner_avg - lum) >= glare_drop_thresh && lum < glare_luma_cap) {
+          int blue_peek = 0;
+          for (int s = 3; s <= 10; ++s) {
+            const int ux = nxt + s * dir;
+            if (ux < 0 || ux >= img_w) {
+              break;
+            }
+            const uint8_t * uxpx = row_ptr(v) + static_cast<size_t>(ux) * 3U;
+            if (is_blue_px(uxpx[0], uxpx[1], uxpx[2], cfg_.blue_margin) ||
+              is_glare_blue_px(
+                uxpx[0], uxpx[1], uxpx[2], cfg_.glare_blue_b_minus_r, cfg_.glare_blue_b_minus_g))
+            {
+              blue_peek++;
+            }
+          }
+          if (blue_peek >= 3) {
             const int skip_to = peek_interior_sticker(v, nxt, dir, max_sticker_px);
             if (skip_to >= 0) {
               cur = skip_to;
@@ -927,7 +1003,7 @@ EdgeLaneResult EdgeLaneTracker::track(
       hit_image_border = true;
     }
     out_u = hit_edge;
-    out_valid = (!hit_image_border) && (out_u > 2) && (out_u < img_w - 3);
+    out_valid = (!hit_image_border) && (!out_hit_red_border) && (out_u > 2) && (out_u < img_w - 3);
   };
 
   struct Span
@@ -1069,8 +1145,9 @@ EdgeLaneResult EdgeLaneTracker::track(
 
     int u_l = 0, u_r = img_w - 1;
     bool lv = false, rv = false;
-    scan_edge(v, u_seed, -1, u_l, lv);
-    scan_edge(v, u_seed, +1, u_r, rv);
+    bool hr_l = false, hr_r = false;
+    scan_edge(v, u_seed, -1, u_l, lv, hr_l);
+    scan_edge(v, u_seed, +1, u_r, rv, hr_r);
 
     if (u_r - u_l < 10) {
       if (!has_prev_row) {
@@ -1171,6 +1248,39 @@ EdgeLaneResult EdgeLaneTracker::track(
   res.road_top_v = top_v;
   if (rows.size() < 4U) {
     return res;
+  }
+
+  // Anti-glare Shield 3: reject sudden single-side glare blowout when non-fork/non-T width expands abruptly
+  if (branch_bias == 0 && !force_right_t_turn) {
+    int prev_cl_u = -1, prev_cr_u = -1;
+    bool has_prev_clean = false;
+    const double max_glare_w = cfg_.nominal_lane_width_m + cfg_.glare_max_width_excess_m;
+    const int jump_px = std::max(16, cfg_.glare_row_jump_px);
+    for (auto & row : rows) {
+      if (row.left_valid && row.right_valid && has_prev_clean) {
+        double dl = 0.0, yl = 0.0, dr = 0.0, yr = 0.0;
+        if (projector.pixel_to_ground(static_cast<double>(row.u_l), static_cast<double>(row.v), dl, yl) &&
+          projector.pixel_to_ground(static_cast<double>(row.u_r), static_cast<double>(row.v), dr, yr))
+        {
+          if ((yl - yr) > max_glare_w) {
+            const int dl_px = std::abs(row.u_l - prev_cl_u);
+            const int dr_px = std::abs(row.u_r - prev_cr_u);
+            if (dl_px > jump_px && dr_px <= jump_px / 2) {
+              row.left_valid = false;
+              res.glare_rows_clamped++;
+            } else if (dr_px > jump_px && dl_px <= jump_px / 2) {
+              row.right_valid = false;
+              res.glare_rows_clamped++;
+            }
+          }
+        }
+      }
+      if (row.left_valid && row.right_valid) {
+        prev_cl_u = row.u_l;
+        prev_cr_u = row.u_r;
+        has_prev_clean = true;
+      }
+    }
   }
 
   // 2b) Image-space 5-tap smoothing of crawled edges to kill 1px staircase quantization
@@ -1521,6 +1631,8 @@ void EdgeLaneTracker::apply_red_obstacles(
 {
   io_result.has_active_cone = false;
   io_result.has_active_no_entry = false;
+  io_result.nearest_obs_d_min_m = 99.0;
+  io_result.nearest_obs_d_max_m = 99.0;
   if (!io_result.valid || io_result.centerline.empty()) {
     return;
   }
@@ -1565,15 +1677,19 @@ void EdgeLaneTracker::apply_red_obstacles(
     } else {
       io_result.has_active_cone = true;
     }
+    if (obs.d_min < io_result.nearest_obs_d_min_m) {
+      io_result.nearest_obs_d_min_m = obs.d_min;
+      io_result.nearest_obs_d_max_m = obs.d_max;
+    }
 
     const double gap_l = ref.y_raw_left - obs.y_max;
     const double gap_r = obs.y_min - ref.y_raw_right;
     double score_l = gap_l;
     double score_r = gap_r;
     if (!io_result.left_metric.empty() && io_result.right_metric.empty()) {
-      score_r += 0.08;
+      score_r += cfg_.cone_curve_inside_bias_m;
     } else if (!io_result.right_metric.empty() && io_result.left_metric.empty()) {
-      score_l += 0.08;
+      score_l += cfg_.cone_curve_inside_bias_m;
     }
     if (!updated_primary && prev_obs_pass_side_ != 0 && prev_obs_miss_frames_ <= 12 &&
       std::abs(obs.d_min - prev_obs_d_) < 0.28 &&
@@ -1597,12 +1713,39 @@ void EdgeLaneTracker::apply_red_obstacles(
 
     const double margin = obs.is_no_entry ? cfg_.no_entry_margin_m : cfg_.cone_margin_m;
     const double min_clr = r_car + margin;
-    const double wall_clr_bypass = r_car + std::max(cfg_.border_margin_m, 0.034);
+    const double wall_clr_bypass = r_car + std::max(cfg_.border_margin_m, cfg_.cone_bypass_wall_margin_m);
 
-    const double d_in_start = obs.d_min - 0.34;
+    // Frenet relative bypass shift computed strictly at the obstacle's own longitudinal slice `ref`
+    // so far curve geometry is NEVER mixed with near slices (kills outer-wall counter-steer!)
+    double ref_safe_l = std::max(
+      ref.y_safe_right, std::min(ref.y_safe_left, ref.y_raw_left - wall_clr_bypass));
+    double ref_safe_r = std::min(
+      ref.y_safe_left, std::max(ref.y_safe_right, ref.y_raw_right + wall_clr_bypass));
+    if (ref_safe_r > ref_safe_l) {
+      const double mid_s = 0.5 * (ref_safe_l + ref_safe_r);
+      ref_safe_l = mid_s;
+      ref_safe_r = mid_s;
+    }
+
+    double y_target_ref = ref.y_m;
+    if (pass_side > 0) {
+      const double y_mid_gap = 0.5 * (obs.y_max + ref.y_raw_left);
+      const double y_req = obs.y_max + min_clr;
+      const double y_pref = (y_mid_gap >= obs.y_max + r_car + 0.015) ? y_mid_gap : y_req;
+      y_target_ref = clamp_d(y_pref, ref_safe_r, ref_safe_l);
+    } else {
+      const double y_mid_gap = 0.5 * (ref.y_raw_right + obs.y_min);
+      const double y_req = obs.y_min - min_clr;
+      const double y_pref = (y_mid_gap <= obs.y_min - r_car - 0.015) ? y_mid_gap : y_req;
+      y_target_ref = clamp_d(y_pref, ref_safe_r, ref_safe_l);
+    }
+    const double shift_ref = y_target_ref - ref.y_m;
+    const double obs_rel_edge = (pass_side > 0) ? (obs.y_max - ref.y_m) : (obs.y_min - ref.y_m);
+
+    const double d_in_start = obs.d_min - 0.30;
     const double d_hold_start = obs.d_min - 0.04;
     const double d_hold_end = obs.d_max + 0.16;
-    const double d_out_end = obs.d_max + 0.34;
+    const double d_out_end = obs.d_max + 0.30;
 
     for (size_t i = 0; i < n; ++i) {
       auto & cp = io_result.centerline[i];
@@ -1628,23 +1771,18 @@ void EdgeLaneTracker::apply_red_obstacles(
         bypass_safe_r = mid_s;
       }
 
-      // Natural midpoint between obstacle edge and black border with balanced wall margin!
-      double y_target_pass = cp.y_m;
-      if (pass_side > 0) {
-        const double y_mid_gap = 0.5 * (obs.y_max + cp.y_raw_left);
-        const double y_req = obs.y_max + min_clr;
-        const double y_pref = (y_mid_gap >= obs.y_max + r_car + 0.015) ? y_mid_gap : y_req;
-        y_target_pass = clamp_d(y_pref, bypass_safe_r, bypass_safe_l);
-        cp.y_safe_right = std::max(cp.y_safe_right, std::min(cp.y_safe_left, obs.y_max + r_car + 0.01));
-      } else {
-        const double y_mid_gap = 0.5 * (cp.y_raw_right + obs.y_min);
-        const double y_req = obs.y_min - min_clr;
-        const double y_pref = (y_mid_gap <= obs.y_min - r_car - 0.015) ? y_mid_gap : y_req;
-        y_target_pass = clamp_d(y_pref, bypass_safe_r, bypass_safe_l);
-        cp.y_safe_left = std::min(cp.y_safe_left, std::max(cp.y_safe_right, obs.y_min - r_car - 0.01));
+      const double cand_y = clamp_d(cp.y_m + w_env * shift_ref, bypass_safe_r, bypass_safe_l);
+      if (cp.d_m >= obs.d_min - 0.10 && cp.d_m <= obs.d_max + 0.14) {
+        if (pass_side > 0) {
+          cp.y_safe_right = std::max(
+            cp.y_safe_right, std::min(cp.y_safe_left, cp.y_m + obs_rel_edge + r_car + 0.01));
+        } else {
+          cp.y_safe_left = std::min(
+            cp.y_safe_left, std::max(cp.y_safe_right, cp.y_m + obs_rel_edge - r_car - 0.01));
+        }
       }
 
-      const double shift = w_env * (y_target_pass - cp.y_m);
+      const double shift = cand_y - cp.y_m;
       if (std::abs(shift) > std::abs(lateral_shift[i])) {
         lateral_shift[i] = shift;
       }

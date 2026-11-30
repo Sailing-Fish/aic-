@@ -64,6 +64,14 @@ struct EdgeLaneConfig
   double border_margin_m{0.020};
   double cone_margin_m{0.025};
   double no_entry_margin_m{0.035};
+  double cone_bypass_wall_margin_m{0.032};
+  double cone_curve_inside_bias_m{0.08};
+
+  // Anti-glare thresholds (exposed for live field tuning)
+  int glare_blue_b_minus_r{12};
+  int glare_blue_b_minus_g{5};
+  double glare_max_width_excess_m{0.12};
+  int glare_row_jump_px{45};
 
   double min_d_m{0.04};
   double max_d_m{0.90};
@@ -110,6 +118,9 @@ struct EdgeLaneResult
   double black_yellow_ratio{0.0};
   bool has_active_cone{false};
   bool has_active_no_entry{false};
+  double nearest_obs_d_min_m{99.0};
+  double nearest_obs_d_max_m{99.0};
+  int glare_rows_clamped{0};
 
   // Image-space crawled boundaries & projected centerline (for crisp debug overlay)
   std::vector<EdgeImgPoint> left_edge_px{};

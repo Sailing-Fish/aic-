@@ -28,6 +28,7 @@ struct BevMapperConfig
   int red_s_min{90};
   int red_v_min{70};
   double min_red_area_px{65.0};
+  double no_entry_max_length_m{0.42};
 
   // Physical YOLO digit gate thresholds
   double digit_max_red_ratio{0.08};

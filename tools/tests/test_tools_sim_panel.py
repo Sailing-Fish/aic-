@@ -1637,12 +1637,40 @@ class TestPanelBevWhitebox(unittest.TestCase):
         for hook in (
             'id="bevHud"', 'id="bevHudPhase"',
             'id="bevHudFlags"', 'id="bevCostBars"', 'id="btnLogFollowHud"',
+            'id="btnRestartCam"',
             'data-lvl="bev"', 'data-tier="bev_core"',
             "applyViewLoadPolicy", "area=bev", "setStreamActive",
         ):
             self.assertIn(hook, html, f"Missing BEV/term UI hook: {hook}")
         self.assertNotIn('data-tier="legacy_core"', html)
         self.assertNotIn('id="estop"', html)
+
+    def test_save_params_with_sections_and_multi_restart_validation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_dir = Path(tmp) / "config"
+            cfg_dir.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(REPO_ROOT / "tools" / "config" / "finals_fork.yaml", cfg_dir / "finals_fork.yaml")
+            orig_cfg_dir = panel_server.CONFIG_DIR
+            panel_server.CONFIG_DIR = str(cfg_dir)
+            try:
+                ok, msg, secs = panel_server.save_params_with_sections(
+                    "finals_fork",
+                    {"camera_publisher_node": {"ae_awb_mode": "lock_on_start"}},
+                )
+                self.assertTrue(ok, msg)
+                self.assertEqual(secs, ["camera_publisher_node"])
+
+                ok2, msg2, secs2 = panel_server.save_params_with_sections(
+                    "finals_fork",
+                    {
+                        "camera_publisher_node": {"ae_awb_mode": "auto"},
+                        "line_follower_node": {"target_speed": 0.45},
+                    },
+                )
+                self.assertTrue(ok2, msg2)
+                self.assertEqual(set(secs2), {"camera_publisher_node", "line_follower_node"})
+            finally:
+                panel_server.CONFIG_DIR = orig_cfg_dir
 
 
 if __name__ == "__main__":

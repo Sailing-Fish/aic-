@@ -166,6 +166,15 @@ struct BevDwaConfig
   double digit_repel_weight{0.95};
   bool allow_dual_digit_cover{false};
   double max_digit_lateral_shift_m{0.12};
+  double digit_commit_dist_m{0.48};
+  int digit_min_confirm_obs{3};
+  double digit_pass_hold_m{0.18};
+  double digit_plateau_half_len_m{0.12};
+  double digit_border_margin_m{0.015};
+  double obs_digit_sep_m{0.15};
+  bool enable_fork_digit_capture{true};
+  double fork_digit_overshoot_m{0.06};
+  double fork_digit_max_dist_m{0.45};
 
   // Finish gate (zero yellow-count dependence; immune to random yellow lines & +/-25% odom drift)
   double finish_min_cum_yaw_rad{2.2};
@@ -176,16 +185,19 @@ struct BevDwaConfig
   // Edge-Arc / corridor strategy thresholds (configurable instead of hardcoded literals)
   double yellow_digit_gate_dist_m{0.95};
   double t_turn_min_right_kappa{-1.6};
-  double escape_reverse_kappa{1.2};
+  double escape_reverse_kappa{0.65};
   double pp_lookahead_min_m{0.16};
   double pp_lookahead_max_m{0.42};
 
-  // Anti-stall Level-3 escape
+  // Anti-stall / lost-line Level-3 escape
   bool enable_anti_stall_escape{true};
-  double stall_detect_sec{1.5};
-  double escape_reverse_speed_mps{0.18};
-  double escape_reverse_dur_sec{0.50};
-  int max_escape_retries{2};
+  double stall_detect_sec{1.0};
+  double lost_escape_sec{0.85};
+  double escape_reverse_speed_mps{0.22};
+  double escape_reverse_dur_sec{1.45};
+  double escape_min_dur_sec{0.65};
+  int max_escape_retries{3};
+  double escape_reset_arc_m{0.80};
 
   // Pre-flight homography self-check bounds
   double nominal_lane_width_m{0.430};
@@ -270,7 +282,11 @@ struct BevDwaPlanResult
   bool has_no_entry_near{false};
   bool digit_target_active{false};
   int target_digit{0};
+  bool fork_digit_capture_active{false};
+  double nearest_obs_d_m{99.0};
   bool escape_active{false};
+  int escape_retries_used{0};
+  int glare_rows_clamped{0};
   bool visual_dead_end_ahead{false};
   bool is_finish_line{false};
 
@@ -540,6 +556,8 @@ private:
     const VehiclePose2D & pose,
     double dt,
     bool yellow_ahead,
+    bool edge_lost,
+    double corridor_len_m,
     double kappa_star,
     const char * mode_tag,
     BevDwaPlanResult & io_res);
@@ -622,6 +640,17 @@ private:
   int best_left_votes_{0};
   int best_right_digit_{0};
   int best_right_votes_{0};
+  double left_digit_d_m_{0.0};
+  double left_digit_y_m_{0.0};
+  bool has_left_digit_pos_{false};
+  double right_digit_d_m_{0.0};
+  double right_digit_y_m_{0.0};
+  bool has_right_digit_pos_{false};
+  bool fork_digit_capture_active_{false};
+  int fork_digit_id_{0};
+  double fork_digit_d_m_{0.0};
+  double fork_digit_y_m_{0.0};
+  double fork_digit_arc_start_{0.0};
   // Task6: require a genuine left+right separated dual branch for >=3 frames before auto-split
   int split_dual_branch_frames_{0};
 
@@ -630,8 +659,11 @@ private:
   bool has_edge_kappa_{false};
   double last_speed_cmd_{0.0};
   double stall_accum_sec_{0.0};
+  double lost_accum_sec_{0.0};
   bool escape_active_{false};
   double escape_elapsed_sec_{0.0};
+  int escape_clear_frames_{0};
+  double escape_recovery_arc_m_{0.0};
   int escape_retries_used_{0};
 
   // Hysteresis memory for primary obstacle bypass side (+1 = pass left, -1 = pass right, 0 = none)

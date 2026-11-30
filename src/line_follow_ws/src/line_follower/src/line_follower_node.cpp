@@ -342,13 +342,32 @@ void LineFollowerNode::declare_parameters()
   // First-Principles BEV + Topology Compass + 2-Stage Lattice parameters
   // (Calibrated to measured Wheeltec mini_akm: +18.0 deg left / -21.4 deg right)
   // ============================================================
-  this->declare_parameter("bev_wheelbase_m", 0.1395);
   this->declare_parameter("steering_controller_mode", std::string("edge_arc"));
   this->declare_parameter("pp_lookahead_base_m", 0.16);
   this->declare_parameter("pp_lookahead_speed_gain", 0.22);
+  this->declare_parameter("pp_lookahead_min_m", 0.16);
+  this->declare_parameter("pp_lookahead_max_m", 0.42);
   this->declare_parameter("pp_curv_ff_gain", 0.25);
   this->declare_parameter("edge_grad_thresh", 28);
   this->declare_parameter("edge_dark_ratio", 0.58);
+  this->declare_parameter("edge_glare_blue_b_minus_r", 12);
+  this->declare_parameter("edge_glare_blue_b_minus_g", 5);
+  this->declare_parameter("edge_glare_max_width_excess_m", 0.12);
+  this->declare_parameter("edge_glare_row_jump_px", 45);
+  this->declare_parameter("cone_bypass_wall_margin_m", 0.032);
+  this->declare_parameter("cone_curve_inside_bias_m", 0.08);
+  this->declare_parameter("no_entry_max_length_m", 0.42);
+  this->declare_parameter("digit_commit_dist_m", 0.48);
+  this->declare_parameter("digit_min_confirm_obs", 3);
+  this->declare_parameter("digit_pass_hold_m", 0.18);
+  this->declare_parameter("digit_plateau_half_len_m", 0.12);
+  this->declare_parameter("digit_border_margin_m", 0.015);
+  this->declare_parameter("obs_digit_sep_m", 0.15);
+  this->declare_parameter("enable_fork_digit_capture", true);
+  this->declare_parameter("fork_digit_overshoot_m", 0.06);
+  this->declare_parameter("fork_digit_max_dist_m", 0.45);
+  this->declare_parameter("yellow_digit_gate_dist_m", 0.95);
+  this->declare_parameter("bev_wheelbase_m", 0.1395);
   this->declare_parameter("bev_kappa_max_left", 2.38);
   this->declare_parameter("bev_kappa_max_right", 2.80);
   this->declare_parameter("bev_control_latency_s", 0.15);
@@ -361,6 +380,14 @@ void LineFollowerNode::declare_parameters()
   this->declare_parameter("forward_memory_ttl_sec", 0.40);
   this->declare_parameter("digit_approach_speed_mps", 0.20);
   this->declare_parameter("enable_anti_stall_escape", true);
+  this->declare_parameter("stall_detect_sec", 1.0);
+  this->declare_parameter("lost_escape_sec", 0.85);
+  this->declare_parameter("escape_reverse_speed_mps", 0.22);
+  this->declare_parameter("escape_reverse_dur_sec", 1.45);
+  this->declare_parameter("escape_min_dur_sec", 0.65);
+  this->declare_parameter("escape_reverse_kappa", 0.65);
+  this->declare_parameter("max_escape_retries", 3);
+  this->declare_parameter("escape_reset_arc_m", 0.80);
 
   image_topic_ = this->get_parameter("image_topic").as_string();
   cmd_vel_topic_ = this->get_parameter("cmd_vel_topic").as_string();
@@ -692,6 +719,8 @@ void LineFollowerNode::sync_runtime_parameters()
   bev_cfg.steering_controller_mode = this->get_parameter("steering_controller_mode").as_string();
   bev_cfg.pp_lookahead_base_m = this->get_parameter("pp_lookahead_base_m").as_double();
   bev_cfg.pp_lookahead_speed_gain = this->get_parameter("pp_lookahead_speed_gain").as_double();
+  bev_cfg.pp_lookahead_min_m = this->get_parameter("pp_lookahead_min_m").as_double();
+  bev_cfg.pp_lookahead_max_m = this->get_parameter("pp_lookahead_max_m").as_double();
   bev_cfg.pp_curv_ff_gain = this->get_parameter("pp_curv_ff_gain").as_double();
   bev_cfg.wheelbase_m = this->get_parameter("bev_wheelbase_m").as_double();
   bev_cfg.car_width_m = this->get_parameter("car_width_m").as_double();
@@ -721,6 +750,17 @@ void LineFollowerNode::sync_runtime_parameters()
   bev_cfg.rollout_horizon_m = this->get_parameter("bev_rollout_horizon_m").as_double();
   bev_cfg.forward_memory_ttl_sec = this->get_parameter("forward_memory_ttl_sec").as_double();
   bev_cfg.digit_approach_speed_mps = this->get_parameter("digit_approach_speed_mps").as_double();
+  bev_cfg.digit_commit_dist_m = this->get_parameter("digit_commit_dist_m").as_double();
+  bev_cfg.digit_min_confirm_obs =
+    std::max(1, static_cast<int>(this->get_parameter("digit_min_confirm_obs").as_int()));
+  bev_cfg.digit_pass_hold_m = this->get_parameter("digit_pass_hold_m").as_double();
+  bev_cfg.digit_plateau_half_len_m = this->get_parameter("digit_plateau_half_len_m").as_double();
+  bev_cfg.digit_border_margin_m = this->get_parameter("digit_border_margin_m").as_double();
+  bev_cfg.obs_digit_sep_m = this->get_parameter("obs_digit_sep_m").as_double();
+  bev_cfg.enable_fork_digit_capture = this->get_parameter("enable_fork_digit_capture").as_bool();
+  bev_cfg.fork_digit_overshoot_m = this->get_parameter("fork_digit_overshoot_m").as_double();
+  bev_cfg.fork_digit_max_dist_m = this->get_parameter("fork_digit_max_dist_m").as_double();
+  bev_cfg.yellow_digit_gate_dist_m = this->get_parameter("yellow_digit_gate_dist_m").as_double();
   bev_cfg.fork_outer_branch = static_cast<int>(this->get_parameter("fork_outer_branch").as_int());
   bev_cfg.fork_outer_time_penalty_s =
     this->get_parameter("fork_outer_time_penalty_s").as_double();
@@ -734,6 +774,15 @@ void LineFollowerNode::sync_runtime_parameters()
   bev_cfg.finish_force_dist_m = fg_cfg.finish_force_dist_m;
   bev_cfg.yellow_rearm_dist_m = fg_cfg.rearm_travel_dist_m;
   bev_cfg.enable_anti_stall_escape = this->get_parameter("enable_anti_stall_escape").as_bool();
+  bev_cfg.stall_detect_sec = this->get_parameter("stall_detect_sec").as_double();
+  bev_cfg.lost_escape_sec = this->get_parameter("lost_escape_sec").as_double();
+  bev_cfg.escape_reverse_speed_mps = this->get_parameter("escape_reverse_speed_mps").as_double();
+  bev_cfg.escape_reverse_dur_sec = this->get_parameter("escape_reverse_dur_sec").as_double();
+  bev_cfg.escape_min_dur_sec = this->get_parameter("escape_min_dur_sec").as_double();
+  bev_cfg.escape_reverse_kappa = this->get_parameter("escape_reverse_kappa").as_double();
+  bev_cfg.max_escape_retries =
+    std::max(0, static_cast<int>(this->get_parameter("max_escape_retries").as_int()));
+  bev_cfg.escape_reset_arc_m = this->get_parameter("escape_reset_arc_m").as_double();
   bev_cfg.nominal_lane_width_m = this->get_parameter("default_lane_width_m").as_double();
   bev_dwa_planner_.set_config(bev_cfg);
 
@@ -746,6 +795,7 @@ void LineFollowerNode::sync_runtime_parameters()
   map_cfg.red_h_high_2 = red_h_high_2_;
   map_cfg.red_s_min = red_s_min_;
   map_cfg.red_v_min = red_v_min_;
+  map_cfg.no_entry_max_length_m = this->get_parameter("no_entry_max_length_m").as_double();
   bev_mapper_.set_config(map_cfg);
 
   EdgeLaneConfig edge_cfg{};
@@ -753,11 +803,23 @@ void LineFollowerNode::sync_runtime_parameters()
   edge_cfg.blue_margin = img_cfg.blue_margin;
   edge_cfg.edge_grad_thresh = static_cast<int>(this->get_parameter("edge_grad_thresh").as_int());
   edge_cfg.edge_dark_ratio = this->get_parameter("edge_dark_ratio").as_double();
+  edge_cfg.glare_blue_b_minus_r =
+    static_cast<int>(this->get_parameter("edge_glare_blue_b_minus_r").as_int());
+  edge_cfg.glare_blue_b_minus_g =
+    static_cast<int>(this->get_parameter("edge_glare_blue_b_minus_g").as_int());
+  edge_cfg.glare_max_width_excess_m =
+    this->get_parameter("edge_glare_max_width_excess_m").as_double();
+  edge_cfg.glare_row_jump_px =
+    static_cast<int>(this->get_parameter("edge_glare_row_jump_px").as_int());
   edge_cfg.nominal_lane_width_m = bev_cfg.nominal_lane_width_m;
   edge_cfg.car_width_m = bev_cfg.car_width_m;
   edge_cfg.border_margin_m = bev_cfg.border_margin_m;
   edge_cfg.cone_margin_m = bev_cfg.cone_margin_m;
   edge_cfg.no_entry_margin_m = bev_cfg.no_entry_margin_m;
+  edge_cfg.cone_bypass_wall_margin_m =
+    this->get_parameter("cone_bypass_wall_margin_m").as_double();
+  edge_cfg.cone_curve_inside_bias_m =
+    this->get_parameter("cone_curve_inside_bias_m").as_double();
   edge_lane_tracker_.set_config(edge_cfg);
 }
 
@@ -1631,7 +1693,7 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
       RCLCPP_INFO(
         this->get_logger(),
         "[DEC] ctrl mode=%s phase=%s branch=%d k=%+.2f k2=%+.2f kr=%+.2f ey=%+.3f ld=%.2f L=%.2f th=%+.1fd "
-        "v=%.2f yaw=%+.2f w_bev=%.2f s=%.2f clr=[w=%+.2f,o=%+.2f] obs=%d "
+        "v=%.2f yaw=%+.2f w_bev=%.2f s=%.2f clr=[w=%+.2f,o=%+.2f] obs=%d obsd=%.2f fkdig=%d glr=%d esc=%d "
         "arc=%d/%d cap=%.2f goal=%+.0fd dig=L%d(%d)R%d(%d) age=%dms flg=%d",
         bev_plan.mode_tag.c_str(),
         topology_phase_to_string(bev_plan.phase),
@@ -1650,6 +1712,10 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
         bev_plan.min_wall_clearance_m,
         bev_plan.min_obs_clearance_m,
         bev_plan.has_near_obstacle ? 1 : 0,
+        bev_plan.nearest_obs_d_m < 10.0 ? bev_plan.nearest_obs_d_m : -1.0,
+        bev_plan.fork_digit_capture_active ? 1 : 0,
+        bev_plan.glare_rows_clamped,
+        bev_plan.escape_retries_used,
         static_cast<int>(bev_plan.candidates.size()),
         bev_plan.feasible_arc_count,
         bev_plan.speed_cap_mps,
