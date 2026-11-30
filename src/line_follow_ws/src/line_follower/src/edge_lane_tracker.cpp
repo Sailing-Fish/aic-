@@ -1,0 +1,1434 @@
+#include "line_follower/edge_lane_tracker.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+
+namespace line_follower
+{
+
+namespace
+{
+
+constexpr double kPi = 3.14159265358979323846;
+
+inline double clamp_d(double v, double lo, double hi)
+{
+  return std::max(lo, std::min(hi, v));
+}
+
+inline int clamp_i(int v, int lo, int hi)
+{
+  return std::max(lo, std::min(hi, v));
+}
+
+struct MetricPt
+{
+  double d{0.0};
+  double y{0.0};
+  double s{0.0};
+};
+
+enum PxClass : uint8_t
+{
+  PX_ROAD = 0,
+  PX_WALL_BLUE = 1,
+  PX_WALL_BLACK = 2,
+  PX_WALL_RED = 3
+};
+
+struct RowScanInfo
+{
+  int v{0};
+  int u_l{0};
+  int u_r{0};
+  bool left_valid{false};
+  bool right_valid{false};
+};
+
+inline bool point_in_boxes(int x, int y, const std::vector<EdgeImgBox> & boxes, int pad = 0)
+{
+  for (const auto & b : boxes) {
+    if (b.w <= 0 || b.h <= 0) {
+      continue;
+    }
+    if (x >= b.x - pad && x < b.x + b.w + pad &&
+      y >= b.y - pad && y < b.y + b.h + pad)
+    {
+      return true;
+    }
+  }
+  return false;
+}
+
+inline int bgr_luma(const uint8_t * px)
+{
+  return (29 * static_cast<int>(px[0]) +
+          150 * static_cast<int>(px[1]) +
+          77 * static_cast<int>(px[2])) >> 8;
+}
+
+inline bool is_blue_px(int b, int g, int r, int blue_margin)
+{
+  const int max_rg = std::max(g, r);
+  const int diff = b - max_rg;
+  if (diff > blue_margin && b > 50) {
+    return true;
+  }
+  if (diff > std::max(6, blue_margin - 5) && b > r + 16 && b > g + 12 && b > 60) {
+    return true;
+  }
+  return false;
+}
+
+inline bool is_red_px(int b, int g, int r, int red_margin)
+{
+  const int max_gb = std::max(g, b);
+  return ((r - max_gb) > red_margin && r > 75);
+}
+
+std::vector<MetricPt> resample_and_smooth_polyline(
+  const std::vector<MetricPt> & raw,
+  double ds_step,
+  int smooth_passes)
+{
+  std::vector<MetricPt> out;
+  if (raw.size() < 2U) {
+    return raw;
+  }
+
+  std::vector<double> cum_s(raw.size(), 0.0);
+  for (size_t i = 1; i < raw.size(); ++i) {
+    const double seg = std::hypot(raw[i].d - raw[i - 1].d, raw[i].y - raw[i - 1].y);
+    cum_s[i] = cum_s[i - 1] + seg;
+  }
+  const double total_s = cum_s.back();
+  if (total_s < ds_step * 0.5) {
+    out.push_back(raw.front());
+    return out;
+  }
+
+  size_t seg_idx = 0;
+  for (double s = 0.0; s <= total_s + 1e-6; s += ds_step) {
+    const double s_clamped = std::min(s, total_s);
+    while (seg_idx + 1 < raw.size() && cum_s[seg_idx + 1] < s_clamped) {
+      ++seg_idx;
+    }
+    if (seg_idx + 1 >= raw.size()) {
+      MetricPt p = raw.back();
+      p.s = s_clamped;
+      out.push_back(p);
+      break;
+    }
+    const double seg_len = cum_s[seg_idx + 1] - cum_s[seg_idx];
+    const double t = (seg_len > 1e-6) ? ((s_clamped - cum_s[seg_idx]) / seg_len) : 0.0;
+    MetricPt p{};
+    p.d = raw[seg_idx].d + t * (raw[seg_idx + 1].d - raw[seg_idx].d);
+    p.y = raw[seg_idx].y + t * (raw[seg_idx + 1].y - raw[seg_idx].y);
+    p.s = s_clamped;
+    out.push_back(p);
+  }
+
+  if (out.size() >= 3U) {
+    std::vector<MetricPt> tmp(out.size());
+    for (int pass = 0; pass < smooth_passes; ++pass) {
+      tmp = out;
+      for (size_t i = 1; i + 1 < out.size(); ++i) {
+        out[i].d = 0.25 * tmp[i - 1].d + 0.50 * tmp[i].d + 0.25 * tmp[i + 1].d;
+        out[i].y = 0.25 * tmp[i - 1].y + 0.50 * tmp[i].y + 0.25 * tmp[i + 1].y;
+      }
+    }
+    out[0].s = 0.0;
+    for (size_t i = 1; i < out.size(); ++i) {
+      out[i].s = out[i - 1].s + std::hypot(out[i].d - out[i - 1].d, out[i].y - out[i - 1].y);
+    }
+  }
+
+  return out;
+}
+
+// Offset a boundary polyline inward by `half_w`:
+//   For left edge (+y side), inward is RIGHT -> inward_sign = -1 -> (+uy, -ux)
+//   For right edge (-y side), inward is LEFT -> inward_sign = +1 -> (-uy, +ux)
+// Uses a +/-4-sample (~0.24 m) chord tangent so 1px perspective quantization never
+// blows up normal vectors into zigzag artifacts.
+std::vector<MetricPt> offset_edge_inward(
+  const std::vector<MetricPt> & poly,
+  double inward_sign,
+  double half_w)
+{
+  std::vector<MetricPt> out;
+  if (poly.size() < 2U) {
+    return out;
+  }
+  out.reserve(poly.size());
+  const size_t win = 4U;
+  for (size_t i = 0; i < poly.size(); ++i) {
+    const size_t i0 = (i > win) ? (i - win) : 0U;
+    const size_t i1 = std::min(poly.size() - 1U, i + win);
+    const double dx = poly[i1].d - poly[i0].d;
+    const double dy = poly[i1].y - poly[i0].y;
+    const double len = std::hypot(dx, dy);
+    if (len < 1e-6) {
+      continue;
+    }
+    const double ux = dx / len;
+    const double uy = dy / len;
+    // Left normal = (-uy, +ux); Right normal = (+uy, -ux)
+    const double nx = -inward_sign * uy;
+    const double ny = inward_sign * ux;
+    MetricPt p{};
+    p.d = poly[i].d + half_w * nx;
+    p.y = poly[i].y + half_w * ny;
+    p.s = poly[i].s;
+    out.push_back(p);
+  }
+  return resample_and_smooth_polyline(out, 0.025, 4);
+}
+
+// Query closest lateral coordinate on a polyline at longitudinal coordinate d_q
+bool interp_y_at_d(const std::vector<MetricPt> & poly, double d_q, double & out_y)
+{
+  if (poly.empty()) {
+    return false;
+  }
+  int best_i = -1;
+  double best_dd = 1e9;
+  for (size_t i = 0; i < poly.size(); ++i) {
+    const double dd = std::abs(poly[i].d - d_q);
+    if (dd < best_dd) {
+      best_dd = dd;
+      best_i = static_cast<int>(i);
+    }
+  }
+  if (best_i < 0 || best_dd > 0.08) {
+    return false;
+  }
+  out_y = poly[static_cast<size_t>(best_i)].y;
+  return true;
+}
+
+// Solve 3x3 linear system M * x = rhs via Gaussian elimination with partial pivoting
+bool solve_3x3(double M[3][4], double x[3])
+{
+  for (int col = 0; col < 3; ++col) {
+    int piv = col;
+    for (int r = col + 1; r < 3; ++r) {
+      if (std::abs(M[r][col]) > std::abs(M[piv][col])) {
+        piv = r;
+      }
+    }
+    if (std::abs(M[piv][col]) < 1e-11) {
+      return false;
+    }
+    if (piv != col) {
+      for (int j = col; j < 4; ++j) {
+        std::swap(M[col][j], M[piv][j]);
+      }
+    }
+    const double diag = M[col][col];
+    for (int r = col + 1; r < 3; ++r) {
+      const double f = M[r][col] / diag;
+      for (int j = col; j < 4; ++j) {
+        M[r][j] -= f * M[col][j];
+      }
+    }
+  }
+  for (int r = 2; r >= 0; --r) {
+    double sum = M[r][3];
+    for (int j = r + 1; j < 3; ++j) {
+      sum -= M[r][j] * x[j];
+    }
+    x[r] = sum / M[r][r];
+  }
+  return std::isfinite(x[0]) && std::isfinite(x[1]) && std::isfinite(x[2]);
+}
+
+// Chord-rotated quadratic + exact sagitta-circle curvature formula:
+//   1) Zero straight-line degeneracy (collinear points yield c2 = 0 -> kappa = 0)
+//   2) Singularity-free from 0 to 180 deg (no vertical-slope blowup on 90-deg T turns)
+void fit_2d_circle_kappa(
+  const std::vector<EdgeCenterPoint> & pts,
+  double & out_kappa,
+  double & out_radius_m,
+  double & out_lat_err_m,
+  double & out_heading_err_rad)
+{
+  out_kappa = 0.0;
+  out_radius_m = 99.0;
+  out_lat_err_m = 0.0;
+  out_heading_err_rad = 0.0;
+
+  if (pts.empty()) {
+    return;
+  }
+
+  // Near lateral error near d = 0.12 m (or closest start point)
+  double best_sd = 1e9;
+  for (const auto & p : pts) {
+    const double dd = std::abs(p.d_m - 0.12);
+    if (dd < best_sd) {
+      best_sd = dd;
+      out_lat_err_m = p.y_m;
+    }
+  }
+
+  if (pts.size() < 4U) {
+    return;
+  }
+
+  // Initial heading from tangent between s ~ 0.04 and s ~ 0.22
+  const EdgeCenterPoint & p0 = pts.front();
+  size_t p_tan_idx = std::min(pts.size() - 1U, size_t{5});
+  for (size_t i = 1; i < pts.size(); ++i) {
+    if (pts[i].s_m - p0.s_m >= 0.18) {
+      p_tan_idx = i;
+      break;
+    }
+  }
+  const double tdx = pts[p_tan_idx].d_m - p0.d_m;
+  const double tdy = pts[p_tan_idx].y_m - p0.y_m;
+  if (std::hypot(tdx, tdy) > 1e-4) {
+    out_heading_err_rad = std::atan2(tdy, tdx);
+  }
+
+  // Collect points within golden horizon s <= 0.76 m
+  size_t last_idx = 0;
+  for (size_t i = 0; i < pts.size(); ++i) {
+    if (pts[i].s_m > 0.76) {
+      break;
+    }
+    last_idx = i;
+  }
+  if (last_idx < 4U || (pts[last_idx].s_m - p0.s_m) < 0.14) {
+    return;
+  }
+
+  const EdgeCenterPoint & p_last = pts[last_idx];
+  const double chord_dx = p_last.d_m - p0.d_m;
+  const double chord_dy = p_last.y_m - p0.y_m;
+  const double chord_len = std::hypot(chord_dx, chord_dy);
+  if (chord_len < 0.12) {
+    return;
+  }
+  const double theta = std::atan2(chord_dy, chord_dx);
+  const double ct = std::cos(theta);
+  const double st = std::sin(theta);
+  const double mx = 0.5 * (p0.d_m + p_last.d_m);
+  const double my = 0.5 * (p0.y_m + p_last.y_m);
+
+  double s0 = 0.0, s1 = 0.0, s2 = 0.0, s3 = 0.0, s4 = 0.0;
+  double b0 = 0.0, b1 = 0.0, b2 = 0.0;
+  for (size_t i = 0; i <= last_idx; ++i) {
+    const double dx = pts[i].d_m - mx;
+    const double dy = pts[i].y_m - my;
+    const double u = dx * ct + dy * st;
+    const double v = -dx * st + dy * ct;
+    const double w = std::exp(-0.8 * pts[i].s_m);
+    const double u2 = u * u;
+    s0 += w;
+    s1 += w * u;
+    s2 += w * u2;
+    s3 += w * u2 * u;
+    s4 += w * u2 * u2;
+    b0 += w * v;
+    b1 += w * u * v;
+    b2 += w * u2 * v;
+  }
+  s4 += 1e-5;
+
+  double M[3][4] = {
+    {s0, s1, s2, b0},
+    {s1, s2, s3, b1},
+    {s2, s3, s4, b2}
+  };
+  double c[3] = {0.0, 0.0, 0.0};
+  if (!solve_3x3(M, c)) {
+    return;
+  }
+
+  const double c1 = c[1];
+  const double c2 = c[2];
+  const double denom = std::pow(1.0 + c1 * c1, 1.5);
+  double kappa = (2.0 * c2) / std::max(1e-6, denom);
+  if (!std::isfinite(kappa)) {
+    return;
+  }
+  if (std::abs(kappa) < 0.03) {
+    kappa = 0.0;
+  }
+  out_kappa = clamp_d(kappa, -3.5, 3.5);
+  out_radius_m = (std::abs(out_kappa) > 1e-3) ? (1.0 / std::abs(out_kappa)) : 99.0;
+}
+
+void build_corridor_slices_from_centerline(
+  const std::vector<EdgeCenterPoint> & cl,
+  double max_horizon_m,
+  std::vector<BevCorridorSlice> & out_slices)
+{
+  out_slices.clear();
+  if (cl.empty()) {
+    return;
+  }
+  for (double d = 0.04; d <= max_horizon_m + 1e-6; d += 0.02) {
+    BevCorridorSlice sl{};
+    sl.d_m = d;
+    // Find closest centerline point in d (within 0.035m)
+    int best_i = -1;
+    double best_dd = 1e9;
+    for (size_t i = 0; i < cl.size(); ++i) {
+      const double dd = std::abs(cl[i].d_m - d);
+      if (dd < best_dd) {
+        best_dd = dd;
+        best_i = static_cast<int>(i);
+      }
+    }
+    if (best_i >= 0 && best_dd <= 0.035) {
+      const auto & cp = cl[static_cast<size_t>(best_i)];
+      sl.valid = true;
+      sl.y_raw_left = cp.y_raw_left;
+      sl.y_raw_right = cp.y_raw_right;
+      sl.y_safe_left = cp.y_safe_left;
+      sl.y_safe_right = cp.y_safe_right;
+      sl.y_target = cp.y_m;
+    }
+    out_slices.push_back(sl);
+  }
+}
+
+}  // namespace
+
+EdgeLaneTracker::EdgeLaneTracker(const EdgeLaneConfig & cfg)
+{
+  set_config(cfg);
+}
+
+void EdgeLaneTracker::set_config(const EdgeLaneConfig & cfg)
+{
+  cfg_ = cfg;
+  cfg_.roi_top_ratio = clamp_d(cfg_.roi_top_ratio, 0.20, 0.92);
+  cfg_.blue_margin = clamp_i(cfg_.blue_margin, 5, 100);
+  cfg_.edge_grad_thresh = clamp_i(cfg_.edge_grad_thresh, 6, 120);
+  cfg_.edge_dark_ratio = clamp_d(cfg_.edge_dark_ratio, 0.25, 0.85);
+  cfg_.red_wall_margin = clamp_i(cfg_.red_wall_margin, 15, 140);
+  cfg_.nominal_lane_width_m = clamp_d(cfg_.nominal_lane_width_m, 0.25, 0.80);
+}
+
+void EdgeLaneTracker::reset()
+{
+  has_prev_kappa_ = false;
+  prev_kappa_ema_ = 0.0;
+  prev_obs_pass_side_ = 0;
+  prev_obs_d_ = 0.0;
+  prev_obs_y_ = 0.0;
+  prev_obs_miss_frames_ = 10;
+  prev_obs_peak_shift_ = 0.0;
+}
+
+EdgeLaneResult EdgeLaneTracker::track(
+  const uint8_t * bgr_data,
+  int img_w,
+  int img_h,
+  int stride_bytes,
+  const GroundProjector & projector,
+  const std::vector<EdgeImgBox> & digit_exempt_boxes,
+  const EdgeYellowCue & yellow_cue,
+  const std::vector<EdgeObstacleBox> & red_obstacles,
+  int branch_bias,
+  bool force_right_t_turn,
+  double dt_sec)
+{
+  EdgeLaneResult res{};
+  res.img_w = img_w;
+  res.img_h = img_h;
+  if (bgr_data == nullptr || img_w < 32 || img_h < 32 || stride_bytes < img_w * 3) {
+    return res;
+  }
+
+  res.row_u_min.assign(static_cast<size_t>(img_h), -1);
+  res.row_u_max.assign(static_cast<size_t>(img_h), -1);
+
+  std::vector<EdgeImgBox> exempt_boxes = digit_exempt_boxes;
+  if (yellow_cue.detected && yellow_cue.bbox.w > 0 && yellow_cue.bbox.h > 0) {
+    EdgeImgBox yb = yellow_cue.bbox;
+    yb.x -= 2;
+    yb.y -= 2;
+    yb.w += 4;
+    yb.h += 4;
+    exempt_boxes.push_back(yb);
+  }
+
+  auto row_ptr = [&](int y) -> const uint8_t * {
+    return bgr_data + static_cast<size_t>(y) * static_cast<size_t>(stride_bytes);
+  };
+
+  // 1) Dynamic white road reference Y_road (75th percentile of bottom-center non-wall luma)
+  std::vector<int> y_samples;
+  const int sy0 = clamp_i(static_cast<int>(img_h * 0.72), 0, img_h - 1);
+  const int sy1 = clamp_i(static_cast<int>(img_h * 0.96), sy0 + 1, img_h);
+  const int sx0 = clamp_i(static_cast<int>(img_w * 0.25), 0, img_w - 1);
+  const int sx1 = clamp_i(static_cast<int>(img_w * 0.75), sx0 + 1, img_w);
+  y_samples.reserve(static_cast<size_t>(((sy1 - sy0 + 1) / 3) * ((sx1 - sx0 + 1) / 4)));
+  for (int y = sy0; y < sy1; y += 3) {
+    const uint8_t * rptr = row_ptr(y);
+    for (int x = sx0; x < sx1; x += 4) {
+      if (point_in_boxes(x, y, exempt_boxes, 1)) {
+        continue;
+      }
+      const uint8_t * px = rptr + static_cast<size_t>(x) * 3U;
+      const int b = px[0];
+      const int g = px[1];
+      const int r = px[2];
+      if (is_blue_px(b, g, r, cfg_.blue_margin) || is_red_px(b, g, r, cfg_.red_wall_margin)) {
+        continue;
+      }
+      const int lum = bgr_luma(px);
+      if (lum >= 65) {
+        y_samples.push_back(lum);
+      }
+    }
+  }
+  int y_road_ref = 160;
+  if (y_samples.size() >= 30U) {
+    const size_t p75 = (y_samples.size() * 3U) / 4U;
+    std::nth_element(
+      y_samples.begin(),
+      y_samples.begin() + static_cast<std::ptrdiff_t>(p75),
+      y_samples.end());
+    y_road_ref = clamp_i(y_samples[p75], 85, 240);
+  }
+  const int dark_thresh = clamp_i(
+    static_cast<int>(std::round(static_cast<double>(y_road_ref) * cfg_.edge_dark_ratio)),
+    32,
+    115);
+  res.y_road_ref = y_road_ref;
+  res.dark_luma_thresh = dark_thresh;
+
+  auto classify_px = [&](int x, int y, int & out_luma) -> PxClass {
+    const uint8_t * px = row_ptr(y) + static_cast<size_t>(x) * 3U;
+    const int b = px[0];
+    const int g = px[1];
+    const int r = px[2];
+    out_luma = bgr_luma(px);
+    if (point_in_boxes(x, y, exempt_boxes, 0)) {
+      return PX_ROAD;
+    }
+    if (is_blue_px(b, g, r, cfg_.blue_margin)) {
+      return PX_WALL_BLUE;
+    }
+    if (is_red_px(b, g, r, cfg_.red_wall_margin)) {
+      return PX_WALL_RED;
+    }
+    if (out_luma < dark_thresh) {
+      return PX_WALL_BLACK;
+    }
+    return PX_ROAD;
+  };
+
+  auto sticker_max_px_at_row = [&](int v) -> int {
+    const double lw_px = projector.lane_width_px_at_row(
+      static_cast<double>(v), cfg_.nominal_lane_width_m);
+    if (lw_px > 20.0) {
+      return clamp_i(static_cast<int>(std::round(0.42 * lw_px)), 16, 110);
+    }
+    return clamp_i(static_cast<int>(0.18 * img_w), 24, 110);
+  };
+
+  // Unified metric-bounded (<= ~18cm) interior digit-sticker detector:
+  // A digit sticker is a blue disc directly on white road (at most 1-2px anti-alias dark edge),
+  // resuming >= 8px bright white road on the far side within max_sticker_px.
+  // True track borders / roundabout islands have a black tape border (>= 3px) + blue mat
+  // or exceed max_sticker_px, so they are NEVER crossed onto floor tiles!
+  auto peek_interior_sticker = [&](int v, int start_x, int dir, int max_px) -> int {
+    int p = start_x;
+    int dark_lead = 0;
+    int blue_cnt = 0;
+    int total = 0;
+    int white_after = 0;
+    while (p >= 0 && p < img_w && total < max_px) {
+      int pl = 0;
+      const PxClass pcls = classify_px(p, v, pl);
+      if (pcls == PX_WALL_RED) {
+        return -1;
+      }
+      if (pcls == PX_WALL_BLACK) {
+        if (blue_cnt == 0) {
+          dark_lead++;
+          if (dark_lead >= 3) {
+            return -1;  // Genuine black border tape!
+          }
+        } else {
+          // Dark ink or edge on far side of blue sticker
+          dark_lead++;
+          if (dark_lead >= 4) {
+            return -1;
+          }
+        }
+        white_after = 0;
+      } else if (pcls == PX_WALL_BLUE) {
+        blue_cnt++;
+        dark_lead = 0;
+        white_after = 0;
+      } else {
+        if (pl >= static_cast<int>(0.64 * y_road_ref)) {
+          white_after++;
+          if (white_after >= 8 && blue_cnt >= 4) {
+            return p;
+          }
+        } else {
+          white_after = 0;
+        }
+      }
+      p += dir;
+      total++;
+    }
+    return -1;
+  };
+
+  auto is_hard_wall = [&](int x, int y) -> bool {
+    int lum = 0;
+    const PxClass cls = classify_px(x, y, lum);
+    if (cls == PX_ROAD) {
+      return false;
+    }
+    if (cls == PX_WALL_BLUE || cls == PX_WALL_BLACK) {
+      const int max_half = sticker_max_px_at_row(y) / 2;
+      bool open_l = false, open_r = false;
+      int dark_l = 0, dark_r = 0;
+      int blue_l = 0, blue_r = 0;
+      for (int dx = 1; dx <= max_half && (x - dx) >= 0; ++dx) {
+        int l2 = 0;
+        const PxClass c2 = classify_px(x - dx, y, l2);
+        if (c2 == PX_WALL_RED) { break; }
+        if (c2 == PX_WALL_BLACK && ++dark_l >= 3) { break; }
+        if (c2 == PX_WALL_BLUE) { blue_l++; dark_l = 0; }
+        if (c2 == PX_ROAD && l2 >= static_cast<int>(0.64 * y_road_ref) &&
+          (blue_l > 0 || cls == PX_WALL_BLUE))
+        {
+          open_l = true;
+          break;
+        }
+      }
+      for (int dx = 1; dx <= max_half && (x + dx) < img_w; ++dx) {
+        int l2 = 0;
+        const PxClass c2 = classify_px(x + dx, y, l2);
+        if (c2 == PX_WALL_RED) { break; }
+        if (c2 == PX_WALL_BLACK && ++dark_r >= 3) { break; }
+        if (c2 == PX_WALL_BLUE) { blue_r++; dark_r = 0; }
+        if (c2 == PX_ROAD && l2 >= static_cast<int>(0.64 * y_road_ref) &&
+          (blue_r > 0 || cls == PX_WALL_BLUE))
+        {
+          open_r = true;
+          break;
+        }
+      }
+      if (open_l && open_r) {
+        return false;
+      }
+    }
+    return true;
+  };
+
+  // Outward horizontal border scan from u_seed in direction dir (-1 left, +1 right)
+  auto scan_edge = [&](int v, int u_seed, int dir, int & out_u, bool & out_valid) {
+    int prev_lum_0 = y_road_ref;
+    int prev_lum_1 = y_road_ref;
+    int prev_lum_2 = y_road_ref;
+    int cur = u_seed;
+    int hit_edge = -1;
+    bool hit_image_border = false;
+
+    const int max_red_peek = std::max(28, static_cast<int>(0.26 * img_w));
+    const int max_sticker_px = sticker_max_px_at_row(v);
+
+    while (true) {
+      const int nxt = cur + dir;
+      if (nxt < 0 || nxt >= img_w) {
+        hit_edge = cur;
+        hit_image_border = true;
+        break;
+      }
+
+      int lum = 0;
+      const PxClass cls = classify_px(nxt, v, lum);
+
+      if (cls == PX_WALL_BLUE) {
+        const int skip_to = peek_interior_sticker(v, nxt, dir, max_sticker_px);
+        if (skip_to >= 0) {
+          cur = skip_to;
+          prev_lum_0 = prev_lum_1 = prev_lum_2 = y_road_ref;
+          continue;
+        }
+        hit_edge = nxt;
+        break;
+      } else if (cls == PX_WALL_BLACK) {
+        // First check if this dark edge is merely the 1-2px rim of an interior blue sticker
+        const int skip_to = peek_interior_sticker(v, nxt, dir, max_sticker_px);
+        if (skip_to >= 0) {
+          cur = skip_to;
+          prev_lum_0 = prev_lum_1 = prev_lum_2 = y_road_ref;
+          continue;
+        }
+        const int nxt2 = nxt + dir;
+        if (nxt2 < 0 || nxt2 >= img_w) {
+          hit_edge = nxt;
+          break;
+        }
+        int lum2 = 0;
+        if (classify_px(nxt2, v, lum2) != PX_ROAD) {
+          hit_edge = nxt;
+          break;
+        }
+      } else if (cls == PX_WALL_RED) {
+        // Smart red handling: peek past contiguous red pixels.
+        // If followed by blue/black/image border -> stop BEFORE the cone (border cone!).
+        // If followed by >= 8px bright road -> pass through interior cone to outer track border!
+        int p = nxt;
+        int red_len = 0;
+        while (p >= 0 && p < img_w && red_len < max_red_peek) {
+          int pl = 0;
+          if (classify_px(p, v, pl) != PX_WALL_RED) {
+            break;
+          }
+          p += dir;
+          red_len++;
+        }
+        int road_after = 0;
+        int q = p;
+        while (q >= 0 && q < img_w && road_after < 8) {
+          int ql = 0;
+          const PxClass qcls = classify_px(q, v, ql);
+          if (qcls != PX_ROAD || ql < static_cast<int>(0.62 * y_road_ref)) {
+            break;
+          }
+          q += dir;
+          road_after++;
+        }
+        if (road_after >= 8) {
+          cur = q - dir;
+          prev_lum_0 = prev_lum_1 = prev_lum_2 = y_road_ref;
+          continue;
+        } else {
+          hit_edge = nxt;
+          break;
+        }
+      } else {
+        // Gradient drop check (White -> Black tape transition even in dim/bright spots)
+        const int inner_avg = (prev_lum_0 + prev_lum_1 + prev_lum_2) / 3;
+        if ((inner_avg - lum) >= cfg_.edge_grad_thresh && lum < (y_road_ref - 20)) {
+          const int nxt2 = nxt + dir;
+          int lum2 = lum;
+          if (nxt2 >= 0 && nxt2 < img_w) {
+            classify_px(nxt2, v, lum2);
+          }
+          if ((inner_avg - lum2) >= (cfg_.edge_grad_thresh - 4) && lum2 < (y_road_ref - 16)) {
+            const int skip_to = peek_interior_sticker(v, nxt, dir, max_sticker_px);
+            if (skip_to >= 0) {
+              cur = skip_to;
+              prev_lum_0 = prev_lum_1 = prev_lum_2 = y_road_ref;
+              continue;
+            }
+            hit_edge = nxt;
+            break;
+          }
+        }
+      }
+
+      prev_lum_2 = prev_lum_1;
+      prev_lum_1 = prev_lum_0;
+      prev_lum_0 = lum;
+      cur = nxt;
+    }
+
+    if (hit_edge < 0) {
+      hit_edge = (dir < 0) ? 0 : (img_w - 1);
+      hit_image_border = true;
+    }
+    out_u = hit_edge;
+    out_valid = (!hit_image_border) && (out_u > 2) && (out_u < img_w - 3);
+  };
+
+  struct Span
+  {
+    int u0{0};
+    int u1{0};
+    int width() const { return u1 - u0 + 1; }
+    int center() const { return (u0 + u1) / 2; }
+  };
+
+  auto find_spans_in_range = [&](int v, int x_min, int x_max, int min_w) -> std::vector<Span> {
+    std::vector<Span> spans;
+    const int x0 = clamp_i(x_min, 0, img_w - 1);
+    const int x1 = clamp_i(x_max, x0, img_w - 1);
+    int run_start = -1;
+    for (int x = x0; x <= x1 + 1; ++x) {
+      const bool ok = (x <= x1) ? (!is_hard_wall(x, v)) : false;
+      if (ok && run_start < 0) {
+        run_start = x;
+      } else if (!ok && run_start >= 0) {
+        const int w = x - run_start;
+        if (w >= min_w) {
+          spans.push_back(Span{run_start, x - 1});
+        }
+        run_start = -1;
+      }
+    }
+    return spans;
+  };
+
+  // 2) Bottom seed row & upward center-tracked row crawl
+  const int v_bot_start = img_h - 4;
+  const int v_top_limit = clamp_i(
+    static_cast<int>(std::round(static_cast<double>(img_h) * (1.0 - cfg_.roi_top_ratio))),
+    4,
+    v_bot_start - 10);
+
+  int seed_v = -1;
+  int seed_u = img_w / 2;
+  for (int v = v_bot_start; v >= std::max(v_top_limit, img_h - 40); v -= 2) {
+    const auto spans = find_spans_in_range(v, 0, img_w - 1, 24);
+    if (!spans.empty()) {
+      int best_idx = 0;
+      double best_score = -1e9;
+      for (size_t i = 0; i < spans.size(); ++i) {
+        const double sc = static_cast<double>(spans[i].width()) -
+          0.65 * std::abs(static_cast<double>(spans[i].center()) - 0.5 * img_w);
+        if (sc > best_score) {
+          best_score = sc;
+          best_idx = static_cast<int>(i);
+        }
+      }
+      seed_v = v;
+      seed_u = spans[static_cast<size_t>(best_idx)].center();
+      break;
+    }
+  }
+  if (seed_v < 0) {
+    return res;
+  }
+
+  std::vector<RowScanInfo> rows;
+  rows.reserve(static_cast<size_t>((seed_v - v_top_limit) / 2 + 2));
+
+  int prev_ul = 0;
+  int prev_ur = img_w - 1;
+  int prev_umid = seed_u;
+  bool has_prev_row = false;
+  int consec_invalid = 0;
+  int top_v = seed_v;
+
+  for (int v = seed_v; v >= v_top_limit; v -= 2) {
+    int u_seed = prev_umid;
+
+    if (has_prev_row) {
+      if (is_hard_wall(u_seed, v)) {
+        const auto spans = find_spans_in_range(
+          v, std::max(0, prev_ul - 14), std::min(img_w - 1, prev_ur + 14), 14);
+        if (spans.empty()) {
+          // Allow turning sideways onto sharp 90-deg T/fork exit only when branch says so
+          bool recovered = false;
+          if (branch_bias > 0 || force_right_t_turn) {
+            const auto r_spans = find_spans_in_range(v, prev_ur, img_w - 1, 16);
+            if (!r_spans.empty()) {
+              u_seed = r_spans.front().center();
+              recovered = true;
+            }
+          } else if (branch_bias < 0) {
+            const auto l_spans = find_spans_in_range(v, 0, prev_ul, 16);
+            if (!l_spans.empty()) {
+              u_seed = l_spans.back().center();
+              recovered = true;
+            }
+          }
+          if (!recovered) {
+            consec_invalid++;
+            if (consec_invalid >= 2) {
+              break;
+            }
+            continue;
+          }
+        } else if (spans.size() >= 2U) {
+          if (branch_bias < 0) {
+            u_seed = spans.front().center();
+          } else if (branch_bias > 0 || force_right_t_turn) {
+            u_seed = spans.back().center();
+          } else {
+            int best_i = 0;
+            int best_dist = 100000;
+            for (size_t i = 0; i < spans.size(); ++i) {
+              const int dist = std::abs(spans[i].center() - prev_umid);
+              if (dist < best_dist) {
+                best_dist = dist;
+                best_i = static_cast<int>(i);
+              }
+            }
+            u_seed = spans[static_cast<size_t>(best_i)].center();
+          }
+        } else {
+          u_seed = spans[0].center();
+        }
+      } else {
+        // Even if prev_umid is free, check if a fork island split opened within [prev_ul, prev_ur]
+        if (branch_bias != 0) {
+          const auto spans = find_spans_in_range(
+            v, std::max(0, prev_ul - 6), std::min(img_w - 1, prev_ur + 6), 14);
+          if (spans.size() >= 2U) {
+            u_seed = (branch_bias < 0) ? spans.front().center() : spans.back().center();
+          }
+        }
+      }
+    }
+
+    int u_l = 0, u_r = img_w - 1;
+    bool lv = false, rv = false;
+    scan_edge(v, u_seed, -1, u_l, lv);
+    scan_edge(v, u_seed, +1, u_r, rv);
+
+    if (u_r - u_l < 10) {
+      consec_invalid++;
+      if (consec_invalid >= 2) {
+        break;
+      }
+      continue;
+    }
+    consec_invalid = 0;
+    top_v = v;
+
+    // Fill compact road span table (interpolating 2px step row v+1)
+    res.row_u_min[static_cast<size_t>(v)] = static_cast<int16_t>(u_l);
+    res.row_u_max[static_cast<size_t>(v)] = static_cast<int16_t>(u_r);
+    if (v + 1 < img_h && res.row_u_min[static_cast<size_t>(v + 1)] < 0) {
+      res.row_u_min[static_cast<size_t>(v + 1)] = static_cast<int16_t>(u_l);
+      res.row_u_max[static_cast<size_t>(v + 1)] = static_cast<int16_t>(u_r);
+    }
+
+    // Outlier jump guard: suppress single-step horizontal wall hooks (> 28px inward or outward)
+    bool lv_clean = lv;
+    bool rv_clean = rv;
+    if (has_prev_row) {
+      if (lv_clean && std::abs(u_l - prev_ul) > 28) {
+        lv_clean = false;
+      }
+      if (rv_clean && std::abs(u_r - prev_ur) > 28) {
+        rv_clean = false;
+      }
+    }
+
+    rows.push_back(RowScanInfo{v, u_l, u_r, lv_clean, rv_clean});
+
+    // Next-row tracking seed: follow visible edges smoothly
+    if (lv_clean && rv_clean) {
+      prev_umid = (u_l + u_r) / 2;
+    } else if (lv_clean) {
+      prev_umid = clamp_i(u_l + std::max(24, (prev_ur - prev_ul) / 2), 0, img_w - 1);
+    } else if (rv_clean) {
+      prev_umid = clamp_i(u_r - std::max(24, (prev_ur - prev_ul) / 2), 0, img_w - 1);
+    } else {
+      prev_umid = (u_l + u_r) / 2;
+    }
+    prev_ul = u_l;
+    prev_ur = u_r;
+    has_prev_row = true;
+  }
+
+  res.road_top_v = top_v;
+  if (rows.size() < 4U) {
+    return res;
+  }
+
+  // 2b) Image-space 5-tap smoothing of crawled edges to kill 1px staircase quantization
+  //     before ground projection (prevents perspective amplification at far d).
+  {
+    const size_t nr = rows.size();
+    if (nr >= 5U) {
+      std::vector<int> ul_sm(nr, 0);
+      std::vector<int> ur_sm(nr, 0);
+      for (size_t i = 0; i < nr; ++i) {
+        ul_sm[i] = rows[i].u_l;
+        ur_sm[i] = rows[i].u_r;
+      }
+      for (size_t i = 0; i < nr; ++i) {
+        if (rows[i].left_valid) {
+          int sum = 0, cnt = 0;
+          for (int k = -2; k <= 2; ++k) {
+            const int idx = static_cast<int>(i) + k;
+            if (idx >= 0 && idx < static_cast<int>(nr) &&
+              rows[static_cast<size_t>(idx)].left_valid &&
+              std::abs(rows[static_cast<size_t>(idx)].u_l - rows[i].u_l) < 35)
+            {
+              sum += rows[static_cast<size_t>(idx)].u_l;
+              cnt++;
+            }
+          }
+          if (cnt >= 2) {
+            ul_sm[i] = (sum + cnt / 2) / cnt;
+          }
+        }
+        if (rows[i].right_valid) {
+          int sum = 0, cnt = 0;
+          for (int k = -2; k <= 2; ++k) {
+            const int idx = static_cast<int>(i) + k;
+            if (idx >= 0 && idx < static_cast<int>(nr) &&
+              rows[static_cast<size_t>(idx)].right_valid &&
+              std::abs(rows[static_cast<size_t>(idx)].u_r - rows[i].u_r) < 35)
+            {
+              sum += rows[static_cast<size_t>(idx)].u_r;
+              cnt++;
+            }
+          }
+          if (cnt >= 2) {
+            ur_sm[i] = (sum + cnt / 2) / cnt;
+          }
+        }
+      }
+      for (size_t i = 0; i < nr; ++i) {
+        rows[i].u_l = ul_sm[i];
+        rows[i].u_r = ur_sm[i];
+      }
+    }
+  }
+
+  // 3) Project valid boundary pixels to ground (d, y) + measure near lane width
+  std::vector<MetricPt> raw_left;
+  std::vector<MetricPt> raw_right;
+  raw_left.reserve(rows.size());
+  raw_right.reserve(rows.size());
+
+  std::vector<double> width_samples;
+  width_samples.reserve(rows.size());
+  double max_d_seen = 0.0;
+
+  for (const auto & row : rows) {
+    double dl = 0.0, yl = 0.0, dr = 0.0, yr = 0.0;
+    bool ok_l = false, ok_r = false;
+    if (row.left_valid &&
+      projector.pixel_to_ground(static_cast<double>(row.u_l), static_cast<double>(row.v), dl, yl))
+    {
+      if (dl >= cfg_.min_d_m && dl <= cfg_.max_d_m && std::abs(yl) <= 0.85) {
+        ok_l = true;
+        raw_left.push_back(MetricPt{dl, yl, 0.0});
+        res.left_edge_px.push_back(EdgeImgPoint{row.u_l, row.v});
+        max_d_seen = std::max(max_d_seen, dl);
+      }
+    }
+    if (row.right_valid &&
+      projector.pixel_to_ground(static_cast<double>(row.u_r), static_cast<double>(row.v), dr, yr))
+    {
+      if (dr >= cfg_.min_d_m && dr <= cfg_.max_d_m && std::abs(yr) <= 0.85) {
+        ok_r = true;
+        raw_right.push_back(MetricPt{dr, yr, 0.0});
+        res.right_edge_px.push_back(EdgeImgPoint{row.u_r, row.v});
+        max_d_seen = std::max(max_d_seen, dr);
+      }
+    }
+    if (ok_l && ok_r) {
+      const double w = yl - yr;
+      const double d_mid = 0.5 * (dl + dr);
+      if (d_mid >= 0.14 && d_mid <= 0.50 && w >= 0.20 && w <= 1.20) {
+        width_samples.push_back(w);
+      }
+    }
+    // Also track max d of road interior even if both sides hit image border at bottom
+    if (!ok_l && !ok_r) {
+      double dm = 0.0, ym = 0.0;
+      const double u_mid = 0.5 * static_cast<double>(row.u_l + row.u_r);
+      if (projector.pixel_to_ground(u_mid, static_cast<double>(row.v), dm, ym) &&
+        dm >= cfg_.min_d_m && dm <= cfg_.max_d_m)
+      {
+        max_d_seen = std::max(max_d_seen, dm);
+      }
+    }
+  }
+  res.road_max_d_m = max_d_seen;
+
+  if (!width_samples.empty()) {
+    const size_t mid = width_samples.size() / 2U;
+    std::nth_element(
+      width_samples.begin(),
+      width_samples.begin() + static_cast<std::ptrdiff_t>(mid),
+      width_samples.end());
+    res.measured_lane_width_m = width_samples[mid];
+  } else {
+    res.measured_lane_width_m = cfg_.nominal_lane_width_m;
+  }
+
+  // 4) Resample & smooth boundaries (6 passes kill 1px projection ripple),
+  //    then build clean centerline with chord-normal inward offset
+  const std::vector<MetricPt> left_sm = resample_and_smooth_polyline(raw_left, 0.03, 6);
+  const std::vector<MetricPt> right_sm = resample_and_smooth_polyline(raw_right, 0.03, 6);
+
+  for (const auto & p : left_sm) {
+    res.left_metric.push_back(EdgeCenterPoint{p.s, p.d, p.y, p.y, p.y, p.y, p.y});
+  }
+  for (const auto & p : right_sm) {
+    res.right_metric.push_back(EdgeCenterPoint{p.s, p.d, p.y, p.y, p.y, p.y, p.y});
+  }
+
+  const double half_w = 0.5 * cfg_.nominal_lane_width_m;
+  const std::vector<MetricPt> from_left = offset_edge_inward(left_sm, -1.0, half_w);
+  const std::vector<MetricPt> from_right = offset_edge_inward(right_sm, +1.0, half_w);
+
+  std::vector<MetricPt> raw_center;
+  if (branch_bias < 0 && from_left.size() >= 3U) {
+    raw_center = from_left;
+  } else if ((branch_bias > 0 || force_right_t_turn) && from_right.size() >= 3U) {
+    raw_center = from_right;
+  } else if (from_left.size() >= 2U && from_right.size() >= 2U) {
+    // Fuse the two normal-offset centerlines cleanly:
+    // stop averaging as soon as the two sides diverge (> 0.10m, e.g., at a fork/roundabout
+    // opening) and continue monotonically along the chosen backbone so the centerline
+    // never zigzags or jumps sideways between diverging walls!
+    const double len_l = from_left.back().s;
+    const double len_r = from_right.back().s;
+    const bool use_left_backbone = (len_l >= len_r);
+    const std::vector<MetricPt> & backbone = use_left_backbone ? from_left : from_right;
+    const std::vector<MetricPt> & partner = use_left_backbone ? from_right : from_left;
+
+    raw_center.reserve(backbone.size());
+    bool diverged = false;
+    for (const auto & bp : backbone) {
+      if (!diverged) {
+        double best_d2 = 1e9;
+        size_t best_j = 0;
+        for (size_t j = 0; j < partner.size(); ++j) {
+          const double dd = bp.d - partner[j].d;
+          const double dy = bp.y - partner[j].y;
+          const double d2 = dd * dd + dy * dy;
+          if (d2 < best_d2) {
+            best_d2 = d2;
+            best_j = j;
+          }
+        }
+        if (best_d2 <= 0.10 * 0.10) {
+          raw_center.push_back(MetricPt{
+            0.5 * (bp.d + partner[best_j].d),
+            0.5 * (bp.y + partner[best_j].y),
+            0.0});
+        } else {
+          diverged = true;
+          raw_center.push_back(bp);
+        }
+      } else {
+        raw_center.push_back(bp);
+      }
+    }
+  } else if (from_left.size() >= 2U) {
+    raw_center = from_left;
+  } else if (from_right.size() >= 2U) {
+    raw_center = from_right;
+  } else {
+    // Fallback if only image-space center exists (e.g., wide opening right at bottom)
+    for (const auto & row : rows) {
+      const double u_mid = 0.5 * static_cast<double>(row.u_l + row.u_r);
+      double dm = 0.0, ym = 0.0;
+      if (projector.pixel_to_ground(u_mid, static_cast<double>(row.v), dm, ym) &&
+        dm >= cfg_.min_d_m && dm <= cfg_.max_d_m && std::abs(ym) <= 0.85)
+      {
+        raw_center.push_back(MetricPt{dm, ym, 0.0});
+      }
+    }
+  }
+
+  const std::vector<MetricPt> center_sm = resample_and_smooth_polyline(raw_center, 0.025, 6);
+  if (center_sm.size() < 2U) {
+    return res;
+  }
+
+  res.valid = true;
+  const double wall_shrink = 0.5 * cfg_.car_width_m + cfg_.border_margin_m;
+  res.centerline.reserve(center_sm.size());
+
+  for (const auto & cp : center_sm) {
+    EdgeCenterPoint ecp{};
+    ecp.s_m = cp.s;
+    ecp.d_m = cp.d;
+    ecp.y_m = cp.y;
+    double yl = cp.y + half_w;
+    double yr = cp.y - half_w;
+    double q_yl = 0.0, q_yr = 0.0;
+    if (interp_y_at_d(left_sm, cp.d, q_yl)) {
+      yl = q_yl;
+    }
+    if (interp_y_at_d(right_sm, cp.d, q_yr)) {
+      yr = q_yr;
+    }
+    if (yl < yr + 0.16) {
+      yl = cp.y + half_w;
+      yr = cp.y - half_w;
+    }
+    ecp.y_raw_left = yl;
+    ecp.y_raw_right = yr;
+    ecp.y_safe_left = yl - wall_shrink;
+    ecp.y_safe_right = yr + wall_shrink;
+    if (ecp.y_safe_right > ecp.y_safe_left) {
+      const double mid = 0.5 * (yl + yr);
+      ecp.y_safe_left = mid;
+      ecp.y_safe_right = mid;
+    }
+    res.centerline.push_back(ecp);
+  }
+
+  // 5) Measure forward straight sight distance along y = 0 & branch openings
+  double straight_len = 0.0;
+  for (double d = 0.06; d <= cfg_.max_d_m; d += 0.02) {
+    double u = 0.0, v = 0.0;
+    if (!projector.ground_to_pixel(d, 0.0, u, v)) {
+      break;
+    }
+    const int ui = static_cast<int>(std::round(u));
+    const int vi = static_cast<int>(std::round(v));
+    if (!res.is_pixel_on_road(ui, vi, 2)) {
+      break;
+    }
+    straight_len = d;
+  }
+  res.straight_free_len_m = straight_len;
+
+  int left_open_cnt = 0;
+  int right_open_cnt = 0;
+  for (double d = 0.28; d <= 0.72; d += 0.04) {
+    for (double y = 0.24; y <= 0.44; y += 0.04) {
+      double u = 0.0, v = 0.0;
+      if (projector.ground_to_pixel(d, y, u, v) &&
+        res.is_pixel_on_road(static_cast<int>(std::round(u)), static_cast<int>(std::round(v))))
+      {
+        left_open_cnt++;
+      }
+      if (projector.ground_to_pixel(d, -y, u, v) &&
+        res.is_pixel_on_road(static_cast<int>(std::round(u)), static_cast<int>(std::round(v))))
+      {
+        right_open_cnt++;
+      }
+    }
+  }
+  res.left_branch_open = (left_open_cnt >= 6);
+  res.right_branch_open = (right_open_cnt >= 6);
+  res.t_junction_right_open = (straight_len < 0.72) && (right_open_cnt >= 5);
+
+  // 6) Black+Yellow finish-line dead-end check (black border / blue mat directly above yellow)
+  if (yellow_cue.detected && yellow_cue.bbox.w > 0 && yellow_cue.bbox.h > 0) {
+    const int strip_bot = clamp_i(yellow_cue.bbox.y - 2, 0, img_h);
+    const int strip_top = clamp_i(strip_bot - 32, 0, strip_bot);
+    const int strip_x0 = clamp_i(yellow_cue.bbox.x, 0, img_w - 1);
+    const int strip_x1 = clamp_i(yellow_cue.bbox.x + yellow_cue.bbox.w, strip_x0 + 1, img_w);
+
+    int wall_cnt = 0;
+    int total_px = 0;
+    for (int y = strip_top; y < strip_bot; ++y) {
+      for (int x = strip_x0; x < strip_x1; ++x) {
+        total_px++;
+        int lum = 0;
+        const PxClass cls = classify_px(x, y, lum);
+        if (cls == PX_WALL_BLACK || cls == PX_WALL_BLUE) {
+          wall_cnt++;
+        }
+      }
+    }
+    const double ratio = (total_px > 0) ?
+      (static_cast<double>(wall_cnt) / static_cast<double>(total_px)) : 0.0;
+    res.black_yellow_ratio = ratio;
+
+    const double d_yel = yellow_cue.d_bumper_m;
+    const bool truncated_after_yellow =
+      (d_yel > 0.02) && (res.road_max_d_m <= d_yel + 0.24);
+    res.edge_dead_end_ahead =
+      (ratio >= 0.42) || (truncated_after_yellow && ratio >= 0.22);
+  }
+
+  // 7) Zero-memory red obstacle midpoint bypass & 2D circle curvature solve
+  apply_red_obstacles(red_obstacles, projector, dt_sec, res);
+  return res;
+}
+
+void EdgeLaneTracker::apply_red_obstacles(
+  const std::vector<EdgeObstacleBox> & red_obstacles,
+  const GroundProjector & projector,
+  double dt_sec,
+  EdgeLaneResult & io_result)
+{
+  if (!io_result.valid || io_result.centerline.empty()) {
+    return;
+  }
+
+  const double r_car = 0.5 * cfg_.car_width_m;
+  const size_t n = io_result.centerline.size();
+
+  // Filter obstacles to those physically overlapping the active lane corridor
+  std::vector<EdgeObstacleBox> sorted = red_obstacles;
+  std::sort(
+    sorted.begin(), sorted.end(),
+    [](const EdgeObstacleBox & a, const EdgeObstacleBox & b) { return a.d_min < b.d_min; });
+
+  bool updated_primary = false;
+  double max_abs_shift_applied = 0.0;
+  std::vector<double> lateral_shift(n, 0.0);
+
+  for (const auto & obs : sorted) {
+    if (obs.d_max < -0.05 || obs.d_min > 0.85) {
+      continue;
+    }
+    const double d_mid = 0.5 * (obs.d_min + obs.d_max);
+    int ref_idx = -1;
+    double best_dd = 1e9;
+    for (size_t i = 0; i < n; ++i) {
+      const double dd = std::abs(io_result.centerline[i].d_m - d_mid);
+      if (dd < best_dd) {
+        best_dd = dd;
+        ref_idx = static_cast<int>(i);
+      }
+    }
+    if (ref_idx < 0) {
+      continue;
+    }
+    const auto & ref = io_result.centerline[static_cast<size_t>(ref_idx)];
+    if (obs.y_max < ref.y_raw_right - 0.03 || obs.y_min > ref.y_raw_left + 0.03) {
+      continue;
+    }
+
+    const double gap_l = ref.y_raw_left - obs.y_max;
+    const double gap_r = obs.y_min - ref.y_raw_right;
+    double score_l = gap_l;
+    double score_r = gap_r;
+    if (!updated_primary && prev_obs_pass_side_ != 0 && prev_obs_miss_frames_ <= 6 &&
+      std::abs(obs.d_min - prev_obs_d_) < 0.28 &&
+      std::abs(0.5 * (obs.y_min + obs.y_max) - prev_obs_y_) < 0.24)
+    {
+      if (prev_obs_pass_side_ > 0) {
+        score_l += 0.035;
+      } else {
+        score_r += 0.035;
+      }
+    }
+    const int pass_side = (score_l >= score_r) ? +1 : -1;
+
+    if (!updated_primary) {
+      prev_obs_pass_side_ = pass_side;
+      prev_obs_d_ = obs.d_min;
+      prev_obs_y_ = 0.5 * (obs.y_min + obs.y_max);
+      prev_obs_miss_frames_ = 0;
+      updated_primary = true;
+    }
+
+    const double margin = obs.is_no_entry ? cfg_.no_entry_margin_m : cfg_.cone_margin_m;
+    const double min_clr = r_car + margin;
+
+    const double d_in_start = obs.d_min - 0.34;
+    const double d_hold_start = obs.d_min - 0.04;
+    const double d_hold_end = obs.d_max + 0.16;
+    const double d_out_end = obs.d_max + 0.34;
+
+    for (size_t i = 0; i < n; ++i) {
+      auto & cp = io_result.centerline[i];
+      if (cp.d_m < d_in_start || cp.d_m > d_out_end) {
+        continue;
+      }
+      double w_env = 1.0;
+      if (cp.d_m < d_hold_start) {
+        const double t = clamp_d((cp.d_m - d_in_start) / std::max(0.05, d_hold_start - d_in_start), 0.0, 1.0);
+        w_env = 0.5 * (1.0 - std::cos(kPi * t));
+      } else if (cp.d_m > d_hold_end) {
+        const double t = clamp_d((d_out_end - cp.d_m) / std::max(0.05, d_out_end - d_hold_end), 0.0, 1.0);
+        w_env = 0.5 * (1.0 - std::cos(kPi * t));
+      }
+
+      // Natural midpoint between obstacle edge and black border!
+      double y_target_pass = cp.y_m;
+      if (pass_side > 0) {
+        const double y_mid_gap = 0.5 * (obs.y_max + cp.y_raw_left);
+        const double y_req = obs.y_max + min_clr;
+        y_target_pass = clamp_d(std::max(y_mid_gap, y_req), cp.y_safe_right, cp.y_safe_left);
+        cp.y_safe_right = std::max(cp.y_safe_right, std::min(cp.y_safe_left, obs.y_max + r_car + 0.01));
+      } else {
+        const double y_mid_gap = 0.5 * (cp.y_raw_right + obs.y_min);
+        const double y_req = obs.y_min - min_clr;
+        y_target_pass = clamp_d(std::min(y_mid_gap, y_req), cp.y_safe_right, cp.y_safe_left);
+        cp.y_safe_left = std::min(cp.y_safe_left, std::max(cp.y_safe_right, obs.y_min - r_car - 0.01));
+      }
+
+      const double shift = w_env * (y_target_pass - cp.y_m);
+      if (std::abs(shift) > std::abs(lateral_shift[i])) {
+        lateral_shift[i] = shift;
+      }
+      if (std::abs(shift) > std::abs(max_abs_shift_applied)) {
+        max_abs_shift_applied = shift;
+      }
+    }
+  }
+
+  // Gentle return-rate decay when obstacle just slid below bumper FOV (protects rear wheels
+  // naturally without any BEV grid memory!)
+  const double safe_dt = clamp_d(dt_sec, 0.01, 0.15);
+  if (updated_primary) {
+    prev_obs_peak_shift_ = max_abs_shift_applied;
+  } else {
+    prev_obs_miss_frames_ = std::min(100, prev_obs_miss_frames_ + 1);
+    if (prev_obs_miss_frames_ > 10) {
+      prev_obs_pass_side_ = 0;
+    }
+    const double max_step = 0.35 * safe_dt;
+    if (prev_obs_peak_shift_ > max_step) {
+      prev_obs_peak_shift_ -= max_step;
+    } else if (prev_obs_peak_shift_ < -max_step) {
+      prev_obs_peak_shift_ += max_step;
+    } else {
+      prev_obs_peak_shift_ = 0.0;
+    }
+    if (std::abs(prev_obs_peak_shift_) > 0.004) {
+      for (size_t i = 0; i < n; ++i) {
+        const double d = io_result.centerline[i].d_m;
+        if (d <= 0.35) {
+          const double w = clamp_d(1.0 - (d / 0.35), 0.0, 1.0);
+          lateral_shift[i] = w * prev_obs_peak_shift_;
+        }
+      }
+    }
+  }
+
+  for (size_t i = 0; i < n; ++i) {
+    auto & cp = io_result.centerline[i];
+    cp.y_m = clamp_d(cp.y_m + lateral_shift[i], cp.y_safe_right, cp.y_safe_left);
+  }
+
+  // Re-project centerline pixels onto image for crisp debug visualization
+  io_result.center_px.clear();
+  io_result.center_px.reserve(n);
+  for (const auto & cp : io_result.centerline) {
+    double u = 0.0, v = 0.0;
+    if (projector.ground_to_pixel(cp.d_m, cp.y_m, u, v)) {
+      const int ui = static_cast<int>(std::round(u));
+      const int vi = static_cast<int>(std::round(v));
+      if (ui >= 0 && ui < io_result.img_w && vi >= 0 && vi < io_result.img_h) {
+        io_result.center_px.push_back(EdgeImgPoint{ui, vi});
+      }
+    }
+  }
+
+  // Fit 2D algebraic circle curvature + 1st-order EMA smoothing
+  double raw_kappa = 0.0;
+  double rad_m = 99.0;
+  double lat_err = 0.0;
+  double heading_err = 0.0;
+  fit_2d_circle_kappa(io_result.centerline, raw_kappa, rad_m, lat_err, heading_err);
+
+  if (!has_prev_kappa_) {
+    prev_kappa_ema_ = raw_kappa;
+    has_prev_kappa_ = true;
+  } else {
+    prev_kappa_ema_ = 0.65 * raw_kappa + 0.35 * prev_kappa_ema_;
+  }
+  io_result.kappa_road = prev_kappa_ema_;
+  io_result.radius_m = (std::abs(io_result.kappa_road) > 1e-3) ?
+    (1.0 / std::abs(io_result.kappa_road)) : 99.0;
+  io_result.lat_err_m = lat_err;
+  io_result.heading_err_rad = heading_err;
+  io_result.clean_straight =
+    (io_result.straight_free_len_m >= 0.68) &&
+    (std::abs(io_result.kappa_road) < 0.35) &&
+    (std::abs(io_result.lat_err_m) < 0.08);
+
+  build_corridor_slices_from_centerline(
+    io_result.centerline, cfg_.max_d_m, io_result.corridor_slices);
+}
+
+}  // namespace line_follower

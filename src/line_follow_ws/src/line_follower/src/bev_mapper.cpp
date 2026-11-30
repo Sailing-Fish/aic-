@@ -218,6 +218,278 @@ void flood_fill_road(
   cv::resize(road_s, road_span, cv::Size(img_w, rows), 0.0, 0.0, cv::INTER_NEAREST);
 }
 
+void extract_red_obstacles_common(
+  const cv::Mat & frame_bgr,
+  const cv::Mat & lower_hsv,
+  const cv::Mat & road_span,
+  int r_top,
+  const GroundProjector & projector,
+  const BevMapperConfig & cfg,
+  std::array<uint8_t, kBevCells> * opt_out_grid,
+  std::vector<EdgeObstacleBox> * opt_out_obstacles,
+  std::vector<BevRedOverlayBox> & out_red_boxes)
+{
+  const int img_w = frame_bgr.cols;
+  const int img_h = frame_bgr.rows;
+  const int full_roi_h = lower_hsv.rows;
+  if (full_roi_h <= 0 || road_span.empty()) {
+    return;
+  }
+
+  cv::Mat rmask1, rmask2, red_mask;
+  cv::inRange(
+    lower_hsv,
+    cv::Scalar(cfg.red_h_low_1, cfg.red_s_min, cfg.red_v_min),
+    cv::Scalar(cfg.red_h_high_1, 255, 255),
+    rmask1);
+  cv::inRange(
+    lower_hsv,
+    cv::Scalar(cfg.red_h_low_2, cfg.red_s_min, cfg.red_v_min),
+    cv::Scalar(cfg.red_h_high_2, 255, 255),
+    rmask2);
+  cv::bitwise_or(rmask1, rmask2, red_mask);
+
+  // Gate red pixels to road_span (dilated slightly to keep cones grazing the edge)
+  cv::Mat road_gate;
+  const cv::Mat k_gate = cv::getStructuringElement(cv::MORPH_RECT, cv::Size(9, 9));
+  cv::dilate(road_span, road_gate, k_gate);
+  cv::bitwise_and(red_mask, road_gate, red_mask);
+
+  const cv::Mat k_open = cv::getStructuringElement(cv::MORPH_RECT, cv::Size(3, 3));
+  const cv::Mat k_close = cv::getStructuringElement(cv::MORPH_RECT, cv::Size(11, 9));
+  cv::Mat red_clean, red_grouped;
+  cv::morphologyEx(red_mask, red_clean, cv::MORPH_OPEN, k_open);
+  cv::morphologyEx(red_clean, red_grouped, cv::MORPH_CLOSE, k_close);
+
+  std::vector<std::vector<cv::Point>> contours;
+  cv::findContours(red_grouped, contours, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_SIMPLE);
+
+  std::vector<cv::Rect> blobs;
+  for (const auto & cnt : contours) {
+    if (cv::contourArea(cnt) < cfg.min_red_area_px) {
+      continue;
+    }
+    const cv::Rect r = cv::boundingRect(cnt);
+    if (r.width < 6 || r.height < 6) {
+      continue;
+    }
+    blobs.push_back(r);
+  }
+
+  // Merge fragmented strips belonging to the same hollow red no-entry patch or split cone
+  bool merged = true;
+  while (merged && blobs.size() >= 2) {
+    merged = false;
+    for (size_t i = 0; i < blobs.size() && !merged; ++i) {
+      for (size_t j = i + 1; j < blobs.size(); ++j) {
+        const cv::Rect & a = blobs[i];
+        const cv::Rect & b = blobs[j];
+        const int dx = std::max(0, std::max(a.x - (b.x + b.width), b.x - (a.x + a.width)));
+        const int dy = std::max(0, std::max(a.y - (b.y + b.height), b.y - (a.y + a.height)));
+        const bool base_merge = (dx <= 22 && dy <= 16);
+        const int min_w = std::min(a.width, b.width);
+        const double ua = static_cast<double>(a.x) + 0.5 * static_cast<double>(a.width);
+        const double ub = static_cast<double>(b.x) + 0.5 * static_cast<double>(b.width);
+        const bool horiz_overlap = (dx == 0);
+        const bool cone_split_merge =
+          (horiz_overlap || std::abs(ua - ub) <= std::max(24.0, 0.7 * static_cast<double>(min_w))) &&
+          dy <= 34;
+        if (base_merge || cone_split_merge) {
+          const cv::Rect u = a | b;
+          if (u.width <= static_cast<int>(0.55 * img_w)) {
+            blobs[i] = u;
+            blobs.erase(blobs.begin() + static_cast<std::ptrdiff_t>(j));
+            merged = true;
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  struct ClassifiedRedBlob
+  {
+    cv::Rect r_roi;
+    bool is_3d_cone{false};
+  };
+  std::vector<ClassifiedRedBlob> classified_blobs;
+  classified_blobs.reserve(blobs.size());
+
+  for (const auto & r_roi : blobs) {
+    const int u_mid = std::clamp(r_roi.x + r_roi.width / 2, 0, img_w - 1);
+    const int v_bot_roi = std::clamp(r_roi.y + r_roi.height - 1, 0, full_roi_h - 1);
+    if (road_gate.at<uint8_t>(v_bot_roi, u_mid) == 0) {
+      continue;
+    }
+
+    const int raw_red_px = cv::countNonZero(red_clean(r_roi));
+    const double fill_ratio =
+      static_cast<double>(raw_red_px) / std::max(1.0, static_cast<double>(r_roi.area()));
+    const double aspect_hw =
+      static_cast<double>(r_roi.height) / std::max(1.0, static_cast<double>(r_roi.width));
+
+    bool red_above_roi = false;
+    if (r_roi.y <= 4 && r_top >= 12) {
+      const int check_h = std::min(24, r_top);
+      const cv::Rect above_rect(
+        std::clamp(r_roi.x, 0, img_w - 1),
+        r_top - check_h,
+        std::clamp(r_roi.width, 1, img_w - r_roi.x),
+        check_h);
+      cv::Mat above_hsv, am1, am2, am;
+      cv::cvtColor(frame_bgr(above_rect), above_hsv, cv::COLOR_BGR2HSV);
+      cv::inRange(
+        above_hsv,
+        cv::Scalar(cfg.red_h_low_1, cfg.red_s_min, cfg.red_v_min),
+        cv::Scalar(cfg.red_h_high_1, 255, 255),
+        am1);
+      cv::inRange(
+        above_hsv,
+        cv::Scalar(cfg.red_h_low_2, cfg.red_s_min, cfg.red_v_min),
+        cv::Scalar(cfg.red_h_high_2, 255, 255),
+        am2);
+      cv::bitwise_or(am1, am2, am);
+      red_above_roi = (cv::countNonZero(am) >= std::max(12, above_rect.area() / 10));
+    }
+
+    bool is_3d_cone = red_above_roi || (aspect_hw > 0.68 && fill_ratio > 0.30);
+
+    if (!is_3d_cone) {
+      const int band_top = std::max(0, r_top + r_roi.y - 90);
+      const int band_bot = std::min(img_h, r_top + r_roi.y);
+      if (band_bot > band_top) {
+        const int strip_x = std::clamp(r_roi.x, 0, img_w - 1);
+        const int strip_w = std::clamp(r_roi.width, 1, img_w - strip_x);
+        cv::Rect above_rect(strip_x, band_top, strip_w, band_bot - band_top);
+        const int red_above_count = count_red_in_rect(frame_bgr, above_rect, cfg);
+        const int red_here = cv::countNonZero(red_clean(r_roi));
+        const int threshold = std::max(24, (r_roi.width * 18) / 10);
+        if (red_above_count >= threshold &&
+          red_above_count >= std::max(12, red_here / 2))
+        {
+          is_3d_cone = true;
+        }
+      }
+    }
+    classified_blobs.push_back(ClassifiedRedBlob{r_roi, is_3d_cone});
+  }
+
+  for (size_t i = 0; i < classified_blobs.size(); ++i) {
+    if (classified_blobs[i].is_3d_cone) {
+      continue;
+    }
+    const cv::Rect & sub = classified_blobs[i].r_roi;
+    const double sub_u = static_cast<double>(sub.x) + 0.5 * static_cast<double>(sub.width);
+    for (size_t j = 0; j < classified_blobs.size(); ++j) {
+      if (i == j || !classified_blobs[j].is_3d_cone) {
+        continue;
+      }
+      const cv::Rect & cone = classified_blobs[j].r_roi;
+      const double cone_u = static_cast<double>(cone.x) + 0.5 * static_cast<double>(cone.width);
+      const int cone_bot = cone.y + cone.height;
+      const bool horiz_aligned = std::abs(sub_u - cone_u) <= std::max(36.0, 0.85 * cone.width);
+      const bool directly_below = (sub.y >= cone.y) && (sub.y <= cone_bot + 45);
+      if (horiz_aligned && directly_below) {
+        classified_blobs[j].r_roi = cone | sub;
+        classified_blobs.erase(classified_blobs.begin() + static_cast<std::ptrdiff_t>(i));
+        if (i < j) {
+          --j;
+        }
+        --i;
+        break;
+      }
+    }
+  }
+
+  for (const auto & cb : classified_blobs) {
+    const cv::Rect & r_roi = cb.r_roi;
+    const bool is_3d_cone = cb.is_3d_cone;
+
+    const double v_bot_full = static_cast<double>(r_top + r_roi.y + r_roi.height - 1);
+    const double u_center_full = static_cast<double>(r_roi.x) + 0.5 * static_cast<double>(r_roi.width);
+    double d_base = 0.0, y_base = 0.0;
+    if (!projector.pixel_to_ground(u_center_full, v_bot_full, d_base, y_base)) {
+      continue;
+    }
+    if (d_base < 0.02 || d_base > 1.25 || std::abs(y_base) > 0.72) {
+      continue;
+    }
+
+    EdgeObstacleBox box_m{};
+    box_m.is_no_entry = !is_3d_cone;
+
+    if (is_3d_cone) {
+      double dl = 0.0, yl = 0.0, dr = 0.0, yr = 0.0;
+      double radius = 0.070;
+      if (projector.pixel_to_ground(static_cast<double>(r_roi.x), v_bot_full, dl, yl) &&
+        projector.pixel_to_ground(static_cast<double>(r_roi.x + r_roi.width - 1), v_bot_full, dr, yr))
+      {
+        radius = std::clamp(0.5 * std::abs(yl - yr), 0.060, 0.085);
+      }
+      const double dc = d_base + 0.5 * radius;
+      box_m.d_min = dc - radius;
+      box_m.d_max = dc + radius;
+      box_m.y_min = y_base - radius;
+      box_m.y_max = y_base + radius;
+      if (opt_out_grid != nullptr) {
+        stamp_bev_circle(*opt_out_grid, dc, y_base, radius, BEV_OBS_CONE);
+      }
+    } else {
+      int stamped = 0;
+      double d_lo = 1e9, d_hi = -1e9, y_lo = 1e9, y_hi = -1e9;
+      const int y_end = r_roi.y + r_roi.height;
+      const int x_end = r_roi.x + r_roi.width;
+      for (int py = r_roi.y; py < y_end; py += 2) {
+        const uint8_t * row_ptr = red_grouped.ptr<uint8_t>(py);
+        const double vf = static_cast<double>(r_top + py);
+        for (int px = r_roi.x; px < x_end; px += 2) {
+          if (row_ptr[px] == 0) {
+            continue;
+          }
+          double dm = 0.0, ym = 0.0;
+          if (projector.pixel_to_ground(static_cast<double>(px), vf, dm, ym) &&
+            dm >= 0.02 && dm <= 1.22 && std::abs(ym) <= 0.75)
+          {
+            d_lo = std::min(d_lo, dm);
+            d_hi = std::max(d_hi, dm);
+            y_lo = std::min(y_lo, ym);
+            y_hi = std::max(y_hi, ym);
+            if (opt_out_grid != nullptr) {
+              stamp_bev_circle(*opt_out_grid, dm, ym, 0.010, BEV_OBS_NO_ENTRY);
+            }
+            stamped++;
+          }
+        }
+      }
+      if (stamped == 0) {
+        box_m.d_min = d_base;
+        box_m.d_max = d_base + 0.12;
+        box_m.y_min = y_base - 0.075;
+        box_m.y_max = y_base + 0.075;
+        if (opt_out_grid != nullptr) {
+          stamp_bev_circle(*opt_out_grid, d_base + 0.05, y_base, 0.075, BEV_OBS_NO_ENTRY);
+        }
+      } else {
+        box_m.d_min = d_lo;
+        box_m.d_max = d_hi;
+        box_m.y_min = y_lo;
+        box_m.y_max = y_hi;
+      }
+    }
+
+    if (opt_out_obstacles != nullptr) {
+      opt_out_obstacles->push_back(box_m);
+    }
+
+    BevRedOverlayBox ob{};
+    ob.bbox_img = cv::Rect(r_roi.x, r_top + r_roi.y, r_roi.width, r_roi.height);
+    ob.is_no_entry = !is_3d_cone;
+    ob.d_bumper_m = d_base;
+    ob.y_lat_m = y_base;
+    out_red_boxes.push_back(ob);
+  }
+}
+
 }  // namespace
 
 BevMapper::BevMapper(const BevMapperConfig & config)
@@ -440,245 +712,41 @@ void BevMapper::build_live_grid(
   }
 
   // 3) Red obstacle extraction (NEVER masked by YOLO!) + 3D cone ground-base projection!
-  cv::Mat rmask1, rmask2, red_mask;
-  cv::inRange(
-    lower_hsv,
-    cv::Scalar(config_.red_h_low_1, config_.red_s_min, config_.red_v_min),
-    cv::Scalar(config_.red_h_high_1, 255, 255),
-    rmask1);
-  cv::inRange(
-    lower_hsv,
-    cv::Scalar(config_.red_h_low_2, config_.red_s_min, config_.red_v_min),
-    cv::Scalar(config_.red_h_high_2, 255, 255),
-    rmask2);
-  cv::bitwise_or(rmask1, rmask2, red_mask);
+  extract_red_obstacles_common(
+    frame_bgr, lower_hsv, road_span, r_top, projector, config_,
+    &out_grid, nullptr, out_red_boxes);
+}
 
-  // Gate red pixels to road_span (dilated slightly to keep cones grazing the edge)
-  cv::Mat road_gate;
-  const cv::Mat k_gate = cv::getStructuringElement(cv::MORPH_RECT, cv::Size(9, 9));
-  cv::dilate(road_span, road_gate, k_gate);
-  cv::bitwise_and(red_mask, road_gate, red_mask);
+void BevMapper::set_external_road_span(const cv::Mat & road_span, int roi_top)
+{
+  last_road_span_ = road_span.clone();
+  last_roi_top_ = roi_top;
+}
 
-  const cv::Mat k_open = cv::getStructuringElement(cv::MORPH_RECT, cv::Size(3, 3));
-  const cv::Mat k_close = cv::getStructuringElement(cv::MORPH_RECT, cv::Size(11, 9));
-  cv::Mat red_clean, red_grouped;
-  cv::morphologyEx(red_mask, red_clean, cv::MORPH_OPEN, k_open);
-  cv::morphologyEx(red_clean, red_grouped, cv::MORPH_CLOSE, k_close);
-
-  std::vector<std::vector<cv::Point>> contours;
-  cv::findContours(red_grouped, contours, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_SIMPLE);
-
-  std::vector<cv::Rect> blobs;
-  for (const auto & cnt : contours) {
-    if (cv::contourArea(cnt) < config_.min_red_area_px) {
-      continue;
-    }
-    const cv::Rect r = cv::boundingRect(cnt);
-    if (r.width < 6 || r.height < 6) {
-      continue;
-    }
-    blobs.push_back(r);
+void BevMapper::extract_red_obstacles_with_mask(
+  const cv::Mat & frame_bgr,
+  const cv::Mat & road_span,
+  int roi_top,
+  const GroundProjector & projector,
+  std::vector<EdgeObstacleBox> & out_obstacles,
+  std::vector<BevRedOverlayBox> & out_red_boxes) const
+{
+  out_obstacles.clear();
+  out_red_boxes.clear();
+  if (frame_bgr.empty() || road_span.empty()) {
+    return;
   }
-
-  // Merge fragmented strips belonging to the same hollow red no-entry patch
-  bool merged = true;
-  while (merged && blobs.size() >= 2) {
-    merged = false;
-    for (size_t i = 0; i < blobs.size() && !merged; ++i) {
-      for (size_t j = i + 1; j < blobs.size(); ++j) {
-        const cv::Rect & a = blobs[i];
-        const cv::Rect & b = blobs[j];
-        const int dx = std::max(0, std::max(a.x - (b.x + b.width), b.x - (a.x + a.width)));
-        const int dy = std::max(0, std::max(a.y - (b.y + b.height), b.y - (a.y + a.height)));
-        const bool base_merge = (dx <= 22 && dy <= 16);
-        // Task 4(1): a white reflective band (or ROI top crop) can split one cone
-        // into an upper body and a lower base blob. Merge them when they are
-        // horizontally overlapping/close (centres within max(24, 0.7*min_w)) and
-        // vertically stacked within 34 px, while keeping all original conditions.
-        const int min_w = std::min(a.width, b.width);
-        const double ua = static_cast<double>(a.x) + 0.5 * static_cast<double>(a.width);
-        const double ub = static_cast<double>(b.x) + 0.5 * static_cast<double>(b.width);
-        const bool horiz_overlap = (dx == 0);
-        const bool cone_split_merge =
-          (horiz_overlap || std::abs(ua - ub) <= std::max(24.0, 0.7 * static_cast<double>(min_w))) &&
-          dy <= 34;
-        if (base_merge || cone_split_merge) {
-          const cv::Rect u = a | b;
-          if (u.width <= static_cast<int>(0.55 * img_w)) {
-            blobs[i] = u;
-            blobs.erase(blobs.begin() + static_cast<std::ptrdiff_t>(j));
-            merged = true;
-            break;
-          }
-        }
-      }
-    }
+  const int r_top = std::clamp(roi_top, 0, frame_bgr.rows - 1);
+  const int h = std::min(road_span.rows, frame_bgr.rows - r_top);
+  if (h <= 0 || road_span.cols != frame_bgr.cols) {
+    return;
   }
-
-  struct ClassifiedRedBlob
-  {
-    cv::Rect r_roi;
-    bool is_3d_cone{false};
-  };
-  std::vector<ClassifiedRedBlob> classified_blobs;
-  classified_blobs.reserve(blobs.size());
-
-  for (const auto & r_roi : blobs) {
-    const int u_mid = std::clamp(r_roi.x + r_roi.width / 2, 0, img_w - 1);
-    const int v_bot_roi = std::clamp(r_roi.y + r_roi.height - 1, 0, full_roi_h - 1);
-    if (road_gate.at<uint8_t>(v_bot_roi, u_mid) == 0) {
-      continue;
-    }
-
-    const int raw_red_px = cv::countNonZero(red_clean(r_roi));
-    const double fill_ratio =
-      static_cast<double>(raw_red_px) / std::max(1.0, static_cast<double>(r_roi.area()));
-    const double aspect_hw =
-      static_cast<double>(r_roi.height) / std::max(1.0, static_cast<double>(r_roi.width));
-
-    // Check if the red object sticks up ABOVE r_top (3D tall cone!)
-    bool red_above_roi = false;
-    if (r_roi.y <= 4 && r_top >= 12) {
-      const int check_h = std::min(24, r_top);
-      const cv::Rect above_rect(
-        std::clamp(r_roi.x, 0, img_w - 1),
-        r_top - check_h,
-        std::clamp(r_roi.width, 1, img_w - r_roi.x),
-        check_h);
-      cv::Mat above_hsv, am1, am2, am;
-      cv::cvtColor(frame_bgr(above_rect), above_hsv, cv::COLOR_BGR2HSV);
-      cv::inRange(
-        above_hsv,
-        cv::Scalar(config_.red_h_low_1, config_.red_s_min, config_.red_v_min),
-        cv::Scalar(config_.red_h_high_1, 255, 255),
-        am1);
-      cv::inRange(
-        above_hsv,
-        cv::Scalar(config_.red_h_low_2, config_.red_s_min, config_.red_v_min),
-        cv::Scalar(config_.red_h_high_2, 255, 255),
-        am2);
-      cv::bitwise_or(am1, am2, am);
-      red_above_roi = (cv::countNonZero(am) >= std::max(12, above_rect.area() / 10));
-    }
-
-    // 3D cone vs flat ground no-entry:
-    //   - Tall solid object or extends above ROI top -> 3D cone (project ONLY ground base!)
-    //   - Hollow striped / low flat patch -> flat no-entry (project exact ground footprint!)
-    bool is_3d_cone = red_above_roi || (aspect_hw > 0.68 && fill_ratio > 0.30);
-
-    // Task 4(2): if this blob was NOT classified as a 3D cone, look at the original
-    // BGR strip immediately above it. A tall cone body crossing the ROI or reflective
-    // gap leaves vivid red pixels above the base; a genuine flat 24x13cm no-entry
-    // frame does not. If enough red is found directly above, force a cone reclass.
-    if (!is_3d_cone) {
-      const int band_top = std::max(0, r_top + r_roi.y - 90);
-      const int band_bot = std::min(img_h, r_top + r_roi.y);
-      if (band_bot > band_top) {
-        const int strip_x = std::clamp(r_roi.x, 0, img_w - 1);
-        const int strip_w = std::clamp(r_roi.width, 1, img_w - strip_x);
-        cv::Rect above_rect(strip_x, band_top, strip_w, band_bot - band_top);
-        const int red_above_count = count_red_in_rect(frame_bgr, above_rect, config_);
-        const int red_here = cv::countNonZero(red_clean(r_roi));
-        const int threshold = std::max(24, (r_roi.width * 18) / 10);
-        if (red_above_count >= threshold &&
-          red_above_count >= std::max(12, red_here / 2))
-        {
-          is_3d_cone = true;
-        }
-      }
-    }
-    classified_blobs.push_back(ClassifiedRedBlob{r_roi, is_3d_cone});
-  }
-
-  // Close-range cone-base fragment guard:
-  // When a 3D cone gets within d < 0.25m, its shadowed base flange can detach from the upper body
-  // into a low-aspect-ratio strip sitting directly beneath the cone. Merge it back into the cone
-  // instead of falsely spawning a phantom +30s flat no-entry box!
-  for (size_t i = 0; i < classified_blobs.size(); ++i) {
-    if (classified_blobs[i].is_3d_cone) {
-      continue;
-    }
-    const cv::Rect & sub = classified_blobs[i].r_roi;
-    const double sub_u = static_cast<double>(sub.x) + 0.5 * static_cast<double>(sub.width);
-    for (size_t j = 0; j < classified_blobs.size(); ++j) {
-      if (i == j || !classified_blobs[j].is_3d_cone) {
-        continue;
-      }
-      const cv::Rect & cone = classified_blobs[j].r_roi;
-      const double cone_u = static_cast<double>(cone.x) + 0.5 * static_cast<double>(cone.width);
-      const int cone_bot = cone.y + cone.height;
-      const bool horiz_aligned = std::abs(sub_u - cone_u) <= std::max(36.0, 0.85 * cone.width);
-      const bool directly_below = (sub.y >= cone.y) && (sub.y <= cone_bot + 45);
-      if (horiz_aligned && directly_below) {
-        classified_blobs[j].r_roi = cone | sub;
-        classified_blobs.erase(classified_blobs.begin() + static_cast<std::ptrdiff_t>(i));
-        if (i < j) {
-          --j;
-        }
-        --i;
-        break;
-      }
-    }
-  }
-
-  for (const auto & cb : classified_blobs) {
-    const cv::Rect & r_roi = cb.r_roi;
-    const bool is_3d_cone = cb.is_3d_cone;
-
-    const double v_bot_full = static_cast<double>(r_top + r_roi.y + r_roi.height - 1);
-    const double u_center_full = static_cast<double>(r_roi.x) + 0.5 * static_cast<double>(r_roi.width);
-    double d_base = 0.0, y_base = 0.0;
-    if (!projector.pixel_to_ground(u_center_full, v_bot_full, d_base, y_base)) {
-      continue;
-    }
-    if (d_base < 0.02 || d_base > 1.25 || std::abs(y_base) > 0.72) {
-      continue;
-    }
-
-    if (is_3d_cone) {
-      // Ground-contact base projection -> ZERO 1-meter comet tail!
-      double dl = 0.0, yl = 0.0, dr = 0.0, yr = 0.0;
-      double radius = 0.070;
-      if (projector.pixel_to_ground(static_cast<double>(r_roi.x), v_bot_full, dl, yl) &&
-        projector.pixel_to_ground(static_cast<double>(r_roi.x + r_roi.width - 1), v_bot_full, dr, yr))
-      {
-        radius = std::clamp(0.5 * std::abs(yl - yr), 0.060, 0.085);
-      }
-      // Shift center backward by +0.5*radius (bottom edge is the front face of the cone base)
-      stamp_bev_circle(out_grid, d_base + 0.5 * radius, y_base, radius, BEV_OBS_CONE);
-    } else {
-      // Flat red no-entry zone on z=0: project exact ground pixels into BEV!
-      int stamped = 0;
-      const int y_end = r_roi.y + r_roi.height;
-      const int x_end = r_roi.x + r_roi.width;
-      for (int py = r_roi.y; py < y_end; py += 2) {
-        const uint8_t * row_ptr = red_grouped.ptr<uint8_t>(py);
-        const double vf = static_cast<double>(r_top + py);
-        for (int px = r_roi.x; px < x_end; px += 2) {
-          if (row_ptr[px] == 0) {
-            continue;
-          }
-          double dm = 0.0, ym = 0.0;
-          if (projector.pixel_to_ground(static_cast<double>(px), vf, dm, ym) &&
-            dm >= 0.02 && dm <= 1.22 && std::abs(ym) <= 0.75)
-          {
-            stamp_bev_circle(out_grid, dm, ym, 0.010, BEV_OBS_NO_ENTRY);
-            stamped++;
-          }
-        }
-      }
-      if (stamped == 0) {
-        stamp_bev_circle(out_grid, d_base + 0.05, y_base, 0.075, BEV_OBS_NO_ENTRY);
-      }
-    }
-
-    BevRedOverlayBox ob{};
-    ob.bbox_img = cv::Rect(r_roi.x, r_top + r_roi.y, r_roi.width, r_roi.height);
-    ob.is_no_entry = !is_3d_cone;
-    ob.d_bumper_m = d_base;
-    ob.y_lat_m = y_base;
-    out_red_boxes.push_back(ob);
-  }
+  const cv::Mat lower_bgr = frame_bgr(cv::Rect(0, r_top, frame_bgr.cols, h));
+  cv::Mat lower_hsv;
+  cv::cvtColor(lower_bgr, lower_hsv, cv::COLOR_BGR2HSV);
+  extract_red_obstacles_common(
+    frame_bgr, lower_hsv, road_span(cv::Rect(0, 0, frame_bgr.cols, h)),
+    r_top, projector, config_, nullptr, &out_obstacles, out_red_boxes);
 }
 
 bool BevMapper::validate_yolo_digit(
@@ -931,6 +999,130 @@ cv::Mat BevMapper::render_bev_inset(
   }
 
   cv::rectangle(vis, cv::Point(0, 0), cv::Point(inset_size - 1, inset_size - 1), cv::Scalar(90, 220, 255), 1);
+  return vis;
+}
+
+cv::Mat BevMapper::render_edge_arc_inset(
+  const EdgeLaneResult & edge_res,
+  const std::vector<EdgeObstacleBox> & obstacles,
+  const BevDwaPlanResult & plan,
+  const PreFlightStatus & preflight,
+  bool yellow_visible,
+  double yellow_d_m,
+  int inset_size)
+{
+  cv::Mat vis(inset_size, inset_size, CV_8UC3, cv::Scalar(28, 30, 36));
+  const double scale = static_cast<double>(inset_size) / static_cast<double>(kBevRows);
+
+  auto to_px = [scale, inset_size](double d_m, double y_m) -> cv::Point {
+    const double col_f = (kBevYMax - y_m) / kBevRes;
+    const double row_f = (d_m - kBevDMin) / kBevRes;
+    const int px = static_cast<int>(std::round(col_f * scale));
+    const int py = static_cast<int>(std::round((static_cast<double>(kBevRows - 1) - row_f) * scale));
+    return cv::Point(std::clamp(px, 0, inset_size - 1), std::clamp(py, 0, inset_size - 1));
+  };
+
+  // Faint metric reference grid (every 0.25m)
+  for (double d = 0.0; d <= 1.05; d += 0.25) {
+    const int py = to_px(d, 0.0).y;
+    cv::line(vis, cv::Point(0, py), cv::Point(inset_size - 1, py), cv::Scalar(44, 46, 54), 1);
+  }
+  const int cx = to_px(0.0, 0.0).x;
+  cv::line(vis, cv::Point(cx, 0), cv::Point(cx, inset_size - 1), cv::Scalar(48, 50, 58), 1);
+
+  // Crawled left (cyan) & right (orange) physical track borders
+  if (edge_res.left_metric.size() >= 2U) {
+    std::vector<cv::Point> pts;
+    pts.reserve(edge_res.left_metric.size());
+    for (const auto & p : edge_res.left_metric) {
+      pts.push_back(to_px(p.d_m, p.y_m));
+    }
+    cv::polylines(vis, pts, false, cv::Scalar(240, 210, 40), 2, cv::LINE_AA);
+  }
+  if (edge_res.right_metric.size() >= 2U) {
+    std::vector<cv::Point> pts;
+    pts.reserve(edge_res.right_metric.size());
+    for (const auto & p : edge_res.right_metric) {
+      pts.push_back(to_px(p.d_m, p.y_m));
+    }
+    cv::polylines(vis, pts, false, cv::Scalar(40, 165, 255), 2, cv::LINE_AA);
+  }
+
+  // Red obstacles
+  for (const auto & obs : obstacles) {
+    const cv::Point p0 = to_px(obs.d_max, obs.y_max);
+    const cv::Point p1 = to_px(obs.d_min, obs.y_min);
+    const cv::Scalar col = obs.is_no_entry ? cv::Scalar(200, 0, 255) : cv::Scalar(0, 90, 255);
+    cv::rectangle(vis, p0, p1, col, 2);
+  }
+
+  // Yellow stop line
+  if (yellow_visible && yellow_d_m >= 0.0 && yellow_d_m <= kBevDMax) {
+    cv::line(vis, to_px(yellow_d_m, 0.30), to_px(yellow_d_m, -0.30), cv::Scalar(0, 255, 255), 2);
+  }
+
+  // Smooth arc-length centerline (bright green)
+  if (edge_res.centerline.size() >= 2U) {
+    std::vector<cv::Point> mid_pts;
+    mid_pts.reserve(edge_res.centerline.size());
+    for (const auto & cp : edge_res.centerline) {
+      mid_pts.push_back(to_px(cp.d_m, cp.y_m));
+    }
+    cv::polylines(vis, mid_pts, false, cv::Scalar(40, 240, 90), 2, cv::LINE_AA);
+  }
+
+  // Predicted steering arc (gold) & lookahead point (magenta)
+  {
+    double x = 0.0, y = 0.0, th = 0.0;
+    const double ds = 0.03;
+    const double len_m = std::max(0.20, std::min(0.65, plan.chosen_safe_len_m));
+    cv::Point prev = to_px(x, y);
+    for (double s = ds; s <= len_m + 1e-4; s += ds) {
+      const double dth = plan.chosen_kappa * ds;
+      x += ds * std::cos(th + 0.5 * dth);
+      y += ds * std::sin(th + 0.5 * dth);
+      th += dth;
+      const cv::Point cur = to_px(x, y);
+      cv::line(vis, prev, cur, cv::Scalar(0, 220, 255), 2, cv::LINE_AA);
+      prev = cur;
+    }
+  }
+  if (plan.lookahead_x_m > 0.03) {
+    const cv::Point la_pt = to_px(plan.lookahead_x_m, plan.lookahead_y_m);
+    cv::circle(vis, la_pt, 4, cv::Scalar(255, 60, 255), -1, cv::LINE_AA);
+    cv::circle(vis, la_pt, 5, cv::Scalar(255, 255, 255), 1, cv::LINE_AA);
+  }
+
+  // Car footprint
+  cv::rectangle(vis, to_px(0.0, 0.0955), to_px(-0.280, -0.0955), cv::Scalar(0, 230, 255), 2);
+
+  // HUD text
+  char txt1[72];
+  std::snprintf(
+    txt1, sizeof(txt1), "EDGE %s k=%+.2f",
+    topology_phase_to_string(plan.phase), plan.chosen_kappa);
+  cv::putText(vis, txt1, cv::Point(6, 14), cv::FONT_HERSHEY_SIMPLEX, 0.34, cv::Scalar(255, 255, 255), 1);
+
+  char txt2[72];
+  if (edge_res.radius_m < 20.0) {
+    std::snprintf(
+      txt2, sizeof(txt2), "R=%.2fm w=%.2fm L=%.2fm",
+      edge_res.radius_m, edge_res.measured_lane_width_m, edge_res.straight_free_len_m);
+  } else {
+    std::snprintf(
+      txt2, sizeof(txt2), "R=INF w=%.2fm L=%.2fm",
+      edge_res.measured_lane_width_m, edge_res.straight_free_len_m);
+  }
+  cv::putText(vis, txt2, cv::Point(6, 28), cv::FONT_HERSHEY_SIMPLEX, 0.33, cv::Scalar(160, 255, 190), 1);
+
+  if (preflight.checked && !preflight.homography_ok) {
+    cv::rectangle(vis, cv::Point(0, inset_size - 18), cv::Point(inset_size, inset_size), cv::Scalar(0, 0, 200), -1);
+    cv::putText(
+      vis, "WARN: CAM/H TILT!", cv::Point(8, inset_size - 5),
+      cv::FONT_HERSHEY_SIMPLEX, 0.38, cv::Scalar(255, 255, 255), 1);
+  }
+
+  cv::rectangle(vis, cv::Point(0, 0), cv::Point(inset_size - 1, inset_size - 1), cv::Scalar(80, 240, 120), 1);
   return vis;
 }
 

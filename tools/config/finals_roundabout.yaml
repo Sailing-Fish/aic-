@@ -36,12 +36,14 @@ line_follower_node:
     red_v_min: 70
     red_cone_area_ratio_threshold: 0.0006
 
-    # 基础控制（Run 1 稳健完赛 0.42 m/s；已按实测左+18.0°/右-21.4°锁死执行层）
+    # 基础控制（Run 1 稳健完赛 0.42 m/s；默认启用 edge_arc 原图爬线 + 2D 圆弧前馈）
     track_mode: roundabout
-    steering_controller_mode: pure_pursuit
-    pp_lookahead_base_m: 0.24
-    pp_lookahead_speed_gain: 0.30
-    pp_curv_ff_gain: 0.15
+    steering_controller_mode: edge_arc
+    pp_lookahead_base_m: 0.16
+    pp_lookahead_speed_gain: 0.22
+    pp_curv_ff_gain: 0.25
+    edge_grad_thresh: 28
+    edge_dark_ratio: 0.58
     target_speed: 0.42
     max_speed: 0.80
     min_speed: 0.0

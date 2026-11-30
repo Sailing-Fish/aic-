@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -10,6 +11,7 @@
 #include <vector>
 
 #include "line_follower/bev_dwa_planner.hpp"
+#include "line_follower/edge_lane_tracker.hpp"
 #include "line_follower/finals_types.hpp"
 #include "line_follower/finish_guard.hpp"
 #include "line_follower/ground_projector.hpp"
@@ -217,10 +219,10 @@ struct BrainInstance
 {
   // Mode switches
   std::string track_mode{"fork"};
-  std::string steering_controller_mode{"pure_pursuit"};
-  double pp_lookahead_base_m{0.24};
-  double pp_lookahead_speed_gain{0.30};
-  double pp_curv_ff_gain{0.15};
+  std::string steering_controller_mode{"edge_arc"};
+  double pp_lookahead_base_m{0.16};
+  double pp_lookahead_speed_gain{0.22};
+  double pp_curv_ff_gain{0.25};
   std::string lane_seg_mode{"relative_border"};
   std::string yellow_detect_mode{"geometric_cv"};
   bool enable_obstacle_memory{true};
@@ -1726,6 +1728,211 @@ BRAIN_API int32_t bev_dwa_step_c(
     std::memcpy(fused_grid_out, inst->bev_dwa_planner.fused_grid().data(), line_follower::kBevCells);
   }
   return 0;
+}
+
+struct EdgeEvalOutputC
+{
+  int32_t valid;
+  int32_t y_road_ref;
+  int32_t dark_luma_thresh;
+  int32_t road_top_v;
+  double road_max_d_m;
+  double measured_lane_width_m;
+  double kappa_road;
+  double radius_m;
+  double lat_err_m;
+  double heading_err_rad;
+  double straight_free_len_m;
+  int32_t clean_straight;
+  int32_t t_junction_right_open;
+  int32_t edge_dead_end_ahead;
+  double black_yellow_ratio;
+  double lookahead_x_m;
+  double lookahead_y_m;
+  double kappa_cmd;
+  double v_cmd;
+  double w_cmd;
+  int32_t left_px_count;
+  int32_t right_px_count;
+  int32_t center_count;
+  int32_t elapsed_us;
+};
+
+BRAIN_API int32_t eval_edge_lane_frame(
+  const uint8_t * bgr_data,
+  int32_t img_w,
+  int32_t img_h,
+  int32_t stride_bytes,
+  const double * homography_9,
+  double roi_top_ratio,
+  int32_t blue_margin,
+  int32_t edge_grad_thresh,
+  double edge_dark_ratio,
+  int32_t yellow_detected,
+  int32_t yel_x,
+  int32_t yel_y,
+  int32_t yel_w,
+  int32_t yel_h,
+  double yellow_d_bumper_m,
+  const double * obs_5,
+  int32_t num_obs,
+  int32_t branch_bias,
+  int32_t force_right_t_turn,
+  int32_t reset_tracker,
+  double pp_lookahead_base_m,
+  double pp_lookahead_speed_gain,
+  double pp_curv_ff_gain,
+  double target_speed,
+  double max_lat_accel_mps2,
+  EdgeEvalOutputC * out,
+  int32_t * out_left_uv,
+  int32_t max_left_pts,
+  int32_t * out_right_uv,
+  int32_t max_right_pts,
+  double * out_center_dy,
+  int32_t * out_center_uv,
+  int32_t max_center_pts,
+  int32_t * out_row_spans)
+{
+  if (bgr_data == nullptr || homography_9 == nullptr || out == nullptr) {
+    return -1;
+  }
+  const auto t0 = std::chrono::steady_clock::now();
+
+  static line_follower::EdgeLaneTracker tracker;
+  static line_follower::BevDwaPlanner planner;
+  if (reset_tracker != 0) {
+    tracker.reset();
+    planner.reset(0.0);
+  }
+
+  line_follower::GroundProjector projector;
+  std::vector<double> hvec(homography_9, homography_9 + 9);
+  projector.set_homography_from_vector(hvec, true);
+
+  line_follower::EdgeLaneConfig ecfg{};
+  ecfg.roi_top_ratio = roi_top_ratio;
+  ecfg.blue_margin = blue_margin;
+  ecfg.edge_grad_thresh = edge_grad_thresh;
+  ecfg.edge_dark_ratio = edge_dark_ratio;
+  tracker.set_config(ecfg);
+
+  line_follower::BevDwaConfig bcfg{};
+  bcfg.steering_controller_mode = "edge_arc";
+  bcfg.pp_lookahead_base_m = pp_lookahead_base_m;
+  bcfg.pp_lookahead_speed_gain = pp_lookahead_speed_gain;
+  bcfg.pp_curv_ff_gain = pp_curv_ff_gain;
+  bcfg.cruise_speed_mps = target_speed;
+  bcfg.max_lat_accel_mps2 = max_lat_accel_mps2;
+  planner.set_config(bcfg);
+
+  line_follower::EdgeYellowCue ycue{};
+  ycue.detected = (yellow_detected != 0);
+  ycue.bbox = line_follower::EdgeImgBox{yel_x, yel_y, yel_w, yel_h};
+  ycue.d_bumper_m = yellow_d_bumper_m;
+
+  std::vector<line_follower::EdgeObstacleBox> obstacles;
+  if (obs_5 != nullptr && num_obs > 0) {
+    obstacles.reserve(static_cast<size_t>(num_obs));
+    for (int32_t i = 0; i < num_obs; ++i) {
+      line_follower::EdgeObstacleBox ob{};
+      ob.d_min = obs_5[i * 5 + 0];
+      ob.d_max = obs_5[i * 5 + 1];
+      ob.y_min = obs_5[i * 5 + 2];
+      ob.y_max = obs_5[i * 5 + 3];
+      ob.is_no_entry = (obs_5[i * 5 + 4] > 0.5);
+      obstacles.push_back(ob);
+    }
+  }
+
+  std::vector<line_follower::EdgeImgBox> no_exempt;
+  auto res = tracker.track(
+    bgr_data, img_w, img_h, stride_bytes, projector, no_exempt,
+    ycue, obstacles, branch_bias, force_right_t_turn != 0, 0.033);
+
+  static double sim_now = 0.0;
+  sim_now += 0.033;
+  line_follower::VehiclePose2D pose{};
+  std::vector<line_follower::GroundDetection> no_digits;
+  bool has_cone = false;
+  bool has_ne = false;
+  for (const auto & ob : obstacles) {
+    if (ob.is_no_entry) { has_ne = true; } else { has_cone = true; }
+  }
+  const auto plan = planner.step_edge_arc(
+    res, has_cone, has_ne, pose, no_digits,
+    ycue.detected, ycue.detected && yellow_d_bumper_m > 0.01, yellow_d_bumper_m,
+    1e9, false, sim_now);
+
+  const auto t1 = std::chrono::steady_clock::now();
+  const int32_t us = static_cast<int32_t>(
+    std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count());
+
+  out->valid = res.valid ? 1 : 0;
+  out->y_road_ref = res.y_road_ref;
+  out->dark_luma_thresh = res.dark_luma_thresh;
+  out->road_top_v = res.road_top_v;
+  out->road_max_d_m = res.road_max_d_m;
+  out->measured_lane_width_m = res.measured_lane_width_m;
+  out->kappa_road = res.kappa_road;
+  out->radius_m = res.radius_m;
+  out->lat_err_m = res.lat_err_m;
+  out->heading_err_rad = res.heading_err_rad;
+  out->straight_free_len_m = res.straight_free_len_m;
+  out->clean_straight = res.clean_straight ? 1 : 0;
+  out->t_junction_right_open = res.t_junction_right_open ? 1 : 0;
+  out->edge_dead_end_ahead = res.edge_dead_end_ahead ? 1 : 0;
+  out->black_yellow_ratio = res.black_yellow_ratio;
+  out->lookahead_x_m = plan.lookahead_x_m;
+  out->lookahead_y_m = plan.lookahead_y_m;
+  out->kappa_cmd = plan.chosen_kappa;
+  out->v_cmd = plan.linear_speed_mps;
+  out->w_cmd = plan.yaw_rate_rps;
+  out->elapsed_us = us;
+
+  const int32_t nl = std::min(max_left_pts, static_cast<int32_t>(res.left_edge_px.size()));
+  out->left_px_count = nl;
+  if (out_left_uv != nullptr) {
+    for (int32_t i = 0; i < nl; ++i) {
+      out_left_uv[i * 2 + 0] = res.left_edge_px[static_cast<size_t>(i)].u;
+      out_left_uv[i * 2 + 1] = res.left_edge_px[static_cast<size_t>(i)].v;
+    }
+  }
+
+  const int32_t nr = std::min(max_right_pts, static_cast<int32_t>(res.right_edge_px.size()));
+  out->right_px_count = nr;
+  if (out_right_uv != nullptr) {
+    for (int32_t i = 0; i < nr; ++i) {
+      out_right_uv[i * 2 + 0] = res.right_edge_px[static_cast<size_t>(i)].u;
+      out_right_uv[i * 2 + 1] = res.right_edge_px[static_cast<size_t>(i)].v;
+    }
+  }
+
+  const int32_t nc = std::min(max_center_pts, static_cast<int32_t>(res.centerline.size()));
+  out->center_count = nc;
+  if (out_center_dy != nullptr) {
+    for (int32_t i = 0; i < nc; ++i) {
+      out_center_dy[i * 2 + 0] = res.centerline[static_cast<size_t>(i)].d_m;
+      out_center_dy[i * 2 + 1] = res.centerline[static_cast<size_t>(i)].y_m;
+    }
+  }
+  const int32_t ncp = std::min(max_center_pts, static_cast<int32_t>(res.center_px.size()));
+  if (out_center_uv != nullptr) {
+    for (int32_t i = 0; i < ncp; ++i) {
+      out_center_uv[i * 2 + 0] = res.center_px[static_cast<size_t>(i)].u;
+      out_center_uv[i * 2 + 1] = res.center_px[static_cast<size_t>(i)].v;
+    }
+  }
+  if (out_row_spans != nullptr &&
+    static_cast<int>(res.row_u_min.size()) == img_h &&
+    static_cast<int>(res.row_u_max.size()) == img_h)
+  {
+    for (int32_t v = 0; v < img_h; ++v) {
+      out_row_spans[v * 2 + 0] = res.row_u_min[static_cast<size_t>(v)];
+      out_row_spans[v * 2 + 1] = res.row_u_max[static_cast<size_t>(v)];
+    }
+  }
+  return ncp;
 }
 
 }  // extern "C"

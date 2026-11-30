@@ -10,6 +10,8 @@
 namespace line_follower
 {
 
+struct EdgeLaneResult;
+
 // ============================================================================
 // Pure C++17 First-Principles BEV Occupancy + Topology Compass + Ackermann DWA
 // + Real-Car Execution Layer (Zero OpenCV / Zero ROS2 dependencies)
@@ -80,11 +82,11 @@ struct BevDwaConfig
   // Track mode ("fork" | "roundabout")
   std::string track_mode{"fork"};
 
-  // Steering controller mode ("pure_pursuit" | "dwa")
-  std::string steering_controller_mode{"pure_pursuit"};
-  double pp_lookahead_base_m{0.24};
-  double pp_lookahead_speed_gain{0.30};
-  double pp_curv_ff_gain{0.15};
+  // Steering controller mode ("edge_arc" | "pure_pursuit" | "dwa")
+  std::string steering_controller_mode{"edge_arc"};
+  double pp_lookahead_base_m{0.16};
+  double pp_lookahead_speed_gain{0.22};
+  double pp_curv_ff_gain{0.25};
 
   // Real-measured Wheeltec mini_akm physical geometry & asymmetric steering limits
   double wheelbase_m{0.1395};
@@ -319,6 +321,10 @@ public:
     const std::array<uint8_t, kBevCells> & live_grid,
     const VehiclePose2D & pose);
 
+  void update_standstill_check_from_edge(
+    const EdgeLaneResult & edge_res,
+    const VehiclePose2D & pose);
+
   const PreFlightStatus & preflight_status() const { return preflight_; }
 
   // Accumulate fork digit votes (both during approach and stationary yellow stop!)
@@ -351,6 +357,24 @@ public:
     double yellow_speed_cap_mps,
     bool is_holding_yellow_stop,
     double now_sec);
+
+  // First-principles Edge-Crawl + 2D Circle-Arc + Lead-Only Curvature FF step
+  BevDwaPlanResult step_edge_arc(
+    const EdgeLaneResult & edge_res,
+    bool has_near_cone,
+    bool has_near_no_entry,
+    const VehiclePose2D & pose,
+    const std::vector<GroundDetection> & valid_digits,
+    bool yellow_ahead,
+    bool yellow_dist_valid,
+    double yellow_d_bumper_m,
+    double yellow_speed_cap_mps,
+    bool is_holding_yellow_stop,
+    double now_sec);
+
+  // Expose live topology compass hints so EdgeLaneTracker can lock fork/T side cleanly
+  int active_branch_bias() const;
+  bool is_t_right_turn_phase() const { return phase_ == TopologyPhase::FORK_T_RIGHT_TURN; }
 
   // Access fused BEV grid (for live debug panel visualization)
   const std::array<uint8_t, kBevCells> & fused_grid() const { return fused_grid_; }

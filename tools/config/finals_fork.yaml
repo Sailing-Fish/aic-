@@ -36,12 +36,14 @@ line_follower_node:
     red_v_min: 70
     red_cone_area_ratio_threshold: 0.0006
 
-    # 基础控制（支持 pure_pursuit 纯跟踪 / dwa 两段式栅格一键切换对比）
+    # 基础控制（支持 edge_arc 爬线圆弧[推荐] / pure_pursuit / dwa 一键切换对比）
     track_mode: fork
-    steering_controller_mode: pure_pursuit
-    pp_lookahead_base_m: 0.24
-    pp_lookahead_speed_gain: 0.30
-    pp_curv_ff_gain: 0.15
+    steering_controller_mode: edge_arc
+    pp_lookahead_base_m: 0.16
+    pp_lookahead_speed_gain: 0.22
+    pp_curv_ff_gain: 0.25
+    edge_grad_thresh: 28
+    edge_dark_ratio: 0.58
     target_speed: 0.42
     max_speed: 0.80
     min_speed: 0.0

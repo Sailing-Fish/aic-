@@ -7,6 +7,7 @@
 #include <opencv2/core.hpp>
 
 #include "line_follower/bev_dwa_planner.hpp"
+#include "line_follower/edge_lane_tracker.hpp"
 #include "line_follower/ground_projector.hpp"
 #include "line_follower/image_processor.hpp"
 
@@ -77,6 +78,18 @@ public:
     double & out_d_m,
     double & out_y_m) const;
 
+  // Reuse crawled leak-free road span for YOLO digit validation & red obstacle gating
+  void set_external_road_span(const cv::Mat & road_span, int roi_top);
+
+  // Extract 3D cones & flat no-entry zones strictly inside an external leak-free road mask
+  void extract_red_obstacles_with_mask(
+    const cv::Mat & frame_bgr,
+    const cv::Mat & road_span,
+    int roi_top,
+    const GroundProjector & projector,
+    std::vector<EdgeObstacleBox> & out_obstacles,
+    std::vector<BevRedOverlayBox> & out_red_boxes) const;
+
   // Render crisp 200x200 live top-down BEV + 29 candidate Ackermann arcs + compass HUD
   static cv::Mat render_bev_inset(
     const std::array<uint8_t, kBevCells> & fused_grid,
@@ -85,6 +98,16 @@ public:
     bool yellow_visible,
     double yellow_d_m,
     int inset_size = 220);
+
+  // Render crisp 210x210 top-down Edge-Arc inset (crawled borders, arc centerline, R, obstacles)
+  static cv::Mat render_edge_arc_inset(
+    const EdgeLaneResult & edge_res,
+    const std::vector<EdgeObstacleBox> & obstacles,
+    const BevDwaPlanResult & plan,
+    const PreFlightStatus & preflight,
+    bool yellow_visible,
+    double yellow_d_m,
+    int inset_size = 210);
 
 private:
   BevMapperConfig config_{};

@@ -21,20 +21,35 @@ cv::Mat DebugRenderer::render(
   }
 
   cv::Mat overlay = frame_bgr.clone();
-  cv::Mat mask_color;
-  cv::cvtColor(result.binary_mask, mask_color, cv::COLOR_GRAY2BGR);
+  if (finals_overlay.edge_arc_mode) {
+    if (finals_overlay.edge_left_px.size() >= 2U) {
+      cv::polylines(
+        overlay, finals_overlay.edge_left_px, false, cv::Scalar(240, 210, 40), 2, cv::LINE_AA);
+    }
+    if (finals_overlay.edge_right_px.size() >= 2U) {
+      cv::polylines(
+        overlay, finals_overlay.edge_right_px, false, cv::Scalar(40, 165, 255), 2, cv::LINE_AA);
+    }
+    if (finals_overlay.edge_center_px.size() >= 2U) {
+      cv::polylines(
+        overlay, finals_overlay.edge_center_px, false, cv::Scalar(40, 240, 90), 3, cv::LINE_AA);
+    }
+  } else {
+    cv::Mat mask_color;
+    cv::cvtColor(result.binary_mask, mask_color, cv::COLOR_GRAY2BGR);
 
-  cv::Mat blended;
-  cv::addWeighted(result.roi_bgr, 0.6, mask_color, 0.4, 0.0, blended);
+    cv::Mat blended;
+    cv::addWeighted(result.roi_bgr, 0.6, mask_color, 0.4, 0.0, blended);
 
-  blended.copyTo(
-    overlay(cv::Rect(
-      0,
-      result.roi_top,
-      result.roi_bgr.cols,
-      result.roi_bgr.rows)));
+    blended.copyTo(
+      overlay(cv::Rect(
+        0,
+        result.roi_top,
+        result.roi_bgr.cols,
+        result.roi_bgr.rows)));
+  }
 
-  if (result.line_detected) {
+  if (!finals_overlay.edge_arc_mode && result.line_detected) {
     if (result.bounding_box.width > 0 && result.bounding_box.height > 0) {
       cv::rectangle(
         overlay,

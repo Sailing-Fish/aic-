@@ -23,11 +23,13 @@ line_follower_node:
     allow_dual_digit_cover: false
     enable_brake_adaptation: true
 
-    # 正交巡线控制与 Pure Pursuit / DWA 对比开关
-    steering_controller_mode: "pure_pursuit"
-    pp_lookahead_base_m: 0.24
-    pp_lookahead_speed_gain: 0.30
-    pp_curv_ff_gain: 0.15
+    # 正交巡线控制与 Edge-Arc / Pure Pursuit / DWA 对比开关
+    steering_controller_mode: "edge_arc"
+    pp_lookahead_base_m: 0.16
+    pp_lookahead_speed_gain: 0.22
+    pp_curv_ff_gain: 0.25
+    edge_grad_thresh: 28
+    edge_dark_ratio: 0.58
     target_speed: 0.44
     max_speed: 0.85
     min_speed: 0.0

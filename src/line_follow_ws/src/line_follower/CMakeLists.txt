@@ -13,6 +13,7 @@ set(LINE_FOLLOWER_PURE_SOURCES
   src/track_state_machine.cpp
   src/motion_controller.cpp
   src/bev_dwa_planner.cpp
+  src/edge_lane_tracker.cpp
 )
 
 set(LINE_FOLLOWER_ALGO_SOURCES

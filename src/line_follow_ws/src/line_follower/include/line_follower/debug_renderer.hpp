@@ -57,6 +57,12 @@ struct FinalsDebugOverlay
   cv::Mat bev_inset_bgr{};
   std::string preflight_warning{};
 
+  // Edge-Arc mode crisp camera overlay (replaces noisy relative_border mask blend)
+  bool edge_arc_mode{false};
+  std::vector<cv::Point> edge_left_px{};
+  std::vector<cv::Point> edge_right_px{};
+  std::vector<cv::Point> edge_center_px{};
+
   std::vector<DebugDetectionBox> detections{};
 };
 

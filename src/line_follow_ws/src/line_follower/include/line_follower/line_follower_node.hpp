@@ -21,6 +21,7 @@
 #include "line_follower/bev_dwa_planner.hpp"
 #include "line_follower/bev_mapper.hpp"
 #include "line_follower/debug_renderer.hpp"
+#include "line_follower/edge_lane_tracker.hpp"
 #include "line_follower/finals_types.hpp"
 #include "line_follower/finish_guard.hpp"
 #include "line_follower/ground_projector.hpp"
@@ -220,6 +221,7 @@ private:
   FinishGuard finish_guard_;
   BevDwaPlanner bev_dwa_planner_;
   BevMapper bev_mapper_;
+  EdgeLaneTracker edge_lane_tracker_;
   bool preflight_logged_{false};
 
   CurveAssistState curve_assist_{};

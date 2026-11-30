@@ -1,4 +1,5 @@
 #include "line_follower/bev_dwa_planner.hpp"
+#include "line_follower/edge_lane_tracker.hpp"
 #include "line_follower/finals_types.hpp"
 #include "line_follower/finish_guard.hpp"
 #include "line_follower/ground_projector.hpp"
@@ -1679,9 +1680,11 @@ void test_pure_pursuit_controller_and_switch()
   using line_follower::kBevCols;
   using line_follower::kBevRows;
 
-  // 1) Default steering_controller_mode is pure_pursuit; straight tracks centered with zero DWA candidates
+  // 1) Default steering_controller_mode is edge_arc; explicit pure_pursuit still works cleanly
+  BevDwaConfig default_cfg{};
+  CHECK(default_cfg.steering_controller_mode == "edge_arc");
   BevDwaConfig cfg{};
-  CHECK(cfg.steering_controller_mode == "pure_pursuit");
+  cfg.steering_controller_mode = "pure_pursuit";
   BevDwaPlanner pl(cfg);
   pl.reset(0.0, VehiclePose2D{true, 0.0, 0.0, 0.0, 0.30, 0.0, 0.0});
   const auto straight = nt_make_straight(0.215);
@@ -1739,6 +1742,177 @@ void test_pure_pursuit_controller_and_switch()
   CHECK(rf.chosen_kappa < -0.25);
 }
 
+void test_edge_lane_tracker_and_arc_solver()
+{
+  using line_follower::BevDwaConfig;
+  using line_follower::BevDwaPlanner;
+  using line_follower::EdgeLaneConfig;
+  using line_follower::EdgeLaneTracker;
+  using line_follower::EdgeObstacleBox;
+  using line_follower::EdgeYellowCue;
+  using line_follower::GroundProjector;
+  using line_follower::GroundProjectorConfig;
+  using line_follower::VehiclePose2D;
+
+  GroundProjectorConfig pcfg{};
+  pcfg.use_homography = false;
+  pcfg.cam_height_m = 0.11;
+  pcfg.cam_pitch_deg = 12.5;
+  pcfg.focal_px = 325.0;
+  pcfg.cx = 320.0;
+  pcfg.cy = 240.0;
+  pcfg.front_overhang_m = 0.06;
+  GroundProjector proj(pcfg);
+
+  const int W = 640;
+  const int H = 480;
+  auto make_bgr = [&](auto && painter) {
+    std::vector<uint8_t> img(static_cast<size_t>(W * H * 3), 0);
+    for (int v = 0; v < H; ++v) {
+      for (int u = 0; u < W; ++u) {
+        double d = 0.0, y = 0.0;
+        uint8_t b = 205, g = 205, r = 205;  // bright reflective grey floor tiles outside!
+        if (proj.pixel_to_ground(static_cast<double>(u), static_cast<double>(v), d, y)) {
+          painter(u, v, d, y, b, g, r);
+        }
+        const size_t idx = static_cast<size_t>((v * W + u) * 3);
+        img[idx + 0] = b;
+        img[idx + 1] = g;
+        img[idx + 2] = r;
+      }
+    }
+    return img;
+  };
+
+  // 1) Straight lane with bright reflective floor tiles outside black+blue border -> zero leak!
+  const auto straight_img = make_bgr([](int, int, double d, double y, uint8_t & b, uint8_t & g, uint8_t & r) {
+    if (d < 0.01 || d > 1.5) { return; }
+    const double ay = std::abs(y);
+    if (ay <= 0.215) {
+      b = 225; g = 225; r = 225;  // white road
+    } else if (ay <= 0.245) {
+      b = 25; g = 25; r = 25;     // black tape border
+    } else if (ay <= 0.42) {
+      b = 175; g = 55; r = 20;    // blue mat
+    } else {
+      b = 215; g = 215; r = 215;  // bright reflective grey floor tiles!
+    }
+  });
+
+  EdgeLaneTracker tracker;
+  const auto rs = tracker.track(
+    straight_img.data(), W, H, W * 3, proj, {}, EdgeYellowCue{}, {}, 0, false, 0.033);
+  CHECK(rs.valid);
+  CHECK(std::abs(rs.measured_lane_width_m - 0.430) < 0.035);
+  CHECK(std::abs(rs.kappa_road) < 0.12);
+  CHECK(rs.clean_straight);
+
+  // 2) Tight left circular curve (R_center = 0.45m -> kappa = +2.22 1/m) with outer edge visible
+  tracker.reset();
+  const double R_c = 0.45;
+  const auto curve_img = make_bgr([R_c](int, int, double d, double y, uint8_t & b, uint8_t & g, uint8_t & r) {
+    if (d < 0.01 || d > 1.5) { return; }
+    const double rho = std::hypot(d, y - R_c);
+    const double dr = rho - R_c;  // +0.215 = outer right edge, -0.215 = inner left edge
+    if (std::abs(dr) <= 0.215) {
+      b = 225; g = 225; r = 225;
+    } else if (std::abs(dr) <= 0.245) {
+      b = 25; g = 25; r = 25;
+    } else {
+      b = 175; g = 55; r = 20;
+    }
+  });
+  const auto rc = tracker.track(
+    curve_img.data(), W, H, W * 3, proj, {}, EdgeYellowCue{}, {}, 0, false, 0.033);
+  CHECK(rc.valid);
+  CHECK(rc.kappa_road > 1.65 && rc.kappa_road < 2.85);
+
+  BevDwaConfig bcfg{};
+  bcfg.steering_controller_mode = "edge_arc";
+  bcfg.cruise_speed_mps = 0.42;
+  BevDwaPlanner pl(bcfg);
+  pl.reset(0.0, VehiclePose2D{true, 0.0, 0.0, 0.0, 0.30, 0.0, 0.0});
+  const auto p_curve = pl.step_edge_arc(
+    rc, false, false, VehiclePose2D{true, 0.01, 0.0, 0.0, 0.30, 0.0, 0.033},
+    {}, false, false, 0.0, 1e9, false, 0.033);
+  CHECK(p_curve.has_feasible_arc);
+  CHECK(p_curve.chosen_kappa > 1.1);
+  CHECK(p_curve.linear_speed_mps <= 0.42);
+
+  // 3) Red cone ON left border -> zero floor-tile leak; interior left cone -> midpoint bypass RIGHT
+  tracker.reset();
+  const auto border_cone_img = make_bgr([](int, int, double d, double y, uint8_t & b, uint8_t & g, uint8_t & r) {
+    if (d < 0.01 || d > 1.5) { return; }
+    if (d >= 0.35 && d <= 0.50 && y >= 0.16 && y <= 0.32) {
+      b = 20; g = 25; r = 220;  // red cone sitting right on left black+blue border
+      return;
+    }
+    const double ay = std::abs(y);
+    if (ay <= 0.215) {
+      b = 225; g = 225; r = 225;
+    } else if (ay <= 0.245) {
+      b = 25; g = 25; r = 25;
+    } else if (ay <= 0.42) {
+      b = 175; g = 55; r = 20;
+    } else {
+      b = 215; g = 215; r = 215;
+    }
+  });
+  const auto rbc = tracker.track(
+    border_cone_img.data(), W, H, W * 3, proj, {}, EdgeYellowCue{}, {}, 0, false, 0.033);
+  CHECK(rbc.valid);
+  CHECK(rbc.measured_lane_width_m < 0.50);  // never leaks through border cone onto floor tiles!
+
+  tracker.reset();
+  const EdgeObstacleBox mid_cone{0.35, 0.48, 0.02, 0.14, false};
+  const auto rmc = tracker.track(
+    straight_img.data(), W, H, W * 3, proj, {}, EdgeYellowCue{}, {mid_cone}, 0, false, 0.033);
+  CHECK(rmc.valid);
+  double min_y_near_cone = 0.0;
+  for (const auto & cp : rmc.centerline) {
+    if (cp.d_m >= 0.35 && cp.d_m <= 0.48 && cp.y_m < min_y_near_cone) {
+      min_y_near_cone = cp.y_m;
+    }
+  }
+  CHECK(min_y_near_cone < -0.07);  // shifts smoothly to midpoint between cone (+0.02) and right border (-0.215)!
+
+  // 4) Black+yellow finish line vs mid-road yellow line
+  tracker.reset();
+  const auto finish_img = make_bgr([](int, int, double d, double y, uint8_t & b, uint8_t & g, uint8_t & r) {
+    if (d < 0.01 || d > 1.5) { return; }
+    const double ay = std::abs(y);
+    if (d >= 0.38 && d <= 0.42 && ay <= 0.17) {
+      b = 20; g = 210; r = 220;  // yellow stop bar
+    } else if (d <= 0.44 && ay <= 0.215) {
+      b = 225; g = 225; r = 225;
+    } else if (d <= 0.52 && ay <= 0.245) {
+      b = 25; g = 25; r = 25;     // black end wall directly behind yellow bar!
+    } else {
+      b = 175; g = 55; r = 20;
+    }
+  });
+  double yu = 0.0, yv_top = 0.0, yv_bot = 0.0;
+  CHECK(proj.ground_to_pixel(0.42, 0.16, yu, yv_top));
+  double yu_r = 0.0;
+  CHECK(proj.ground_to_pixel(0.38, -0.16, yu_r, yv_bot));
+  EdgeYellowCue finish_cue{};
+  finish_cue.detected = true;
+  finish_cue.d_bumper_m = 0.38;
+  finish_cue.bbox = {
+    static_cast<int>(std::min(yu, yu_r)),
+    static_cast<int>(yv_top),
+    static_cast<int>(std::abs(yu_r - yu)),
+    std::max(4, static_cast<int>(yv_bot - yv_top))};
+
+  const auto rfin = tracker.track(
+    finish_img.data(), W, H, W * 3, proj, {}, finish_cue, {}, 0, false, 0.033);
+  CHECK(rfin.edge_dead_end_ahead);
+
+  const auto rmid = tracker.track(
+    straight_img.data(), W, H, W * 3, proj, {}, finish_cue, {}, 0, false, 0.033);
+  CHECK(!rmid.edge_dead_end_ahead);
+}
+
 }  // namespace
 
 int main()
@@ -1761,6 +1935,7 @@ int main()
   test_aic2026_D_digit_slowdown_and_flip();
   test_aic2026_E_no_false_fork_and_hysteresis();
   test_pure_pursuit_controller_and_switch();
+  test_edge_lane_tracker_and_arc_solver();
   std::cout << "ALL_FINALS_CPP_TESTS_PASSED" << std::endl;
   return 0;
 }
