@@ -366,11 +366,11 @@ void LineFollowerNode::declare_parameters()
   this->declare_parameter("cone_road_gate_pad_px", 16);
   this->declare_parameter("no_entry_max_length_m", 0.42);
   this->declare_parameter("digit_commit_dist_m", 0.48);
-  this->declare_parameter("digit_min_confirm_obs", 3);
+  this->declare_parameter("digit_min_confirm_obs", 2);
   this->declare_parameter("digit_pass_hold_m", 0.18);
-  this->declare_parameter("digit_plateau_half_len_m", 0.12);
+  this->declare_parameter("digit_plateau_half_len_m", 0.06);
   this->declare_parameter("digit_border_margin_m", 0.015);
-  this->declare_parameter("digit_max_kappa", 1.25);
+  this->declare_parameter("digit_max_kappa", 2.00);
   this->declare_parameter("obs_digit_sep_m", 0.15);
   this->declare_parameter("enable_fork_digit_capture", true);
   this->declare_parameter("fork_digit_overshoot_m", 0.06);
@@ -394,8 +394,8 @@ void LineFollowerNode::declare_parameters()
   this->declare_parameter("lost_escape_sec", 0.85);
   this->declare_parameter("escape_reverse_speed_mps", 0.22);
   this->declare_parameter("escape_reverse_dur_sec", 1.45);
-  this->declare_parameter("escape_min_dur_sec", 0.65);
-  this->declare_parameter("escape_reverse_kappa", 0.65);
+  this->declare_parameter("escape_min_dur_sec", 0.95);
+  this->declare_parameter("escape_reverse_kappa", 1.85);
   this->declare_parameter("max_escape_retries", 3);
   this->declare_parameter("escape_reset_arc_m", 0.80);
 
@@ -1664,7 +1664,7 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
     if (step_events.yellow_stop_begin) {
       finish_guard_.mark_yellow_stop_triggered();
       bev_dwa_planner_.notify_yellow_stop_triggered(now_sec);
-      bev_dwa_planner_.clear_fork_votes();
+      bev_dwa_planner_.decay_fork_votes(0.35);
 
       yellow_brake_entry_speed_mps_ = sm_state.odom_seen ?
         sm_state.odom_speed : std::abs(motion_state_.last_linear);
@@ -1758,7 +1758,8 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
         yel_cap,
         step_events.yellow_hold_stop,
         now_sec,
-        det_age_sec) :
+        det_age_sec,
+        new_det_packet) :
       bev_dwa_planner_.step(
         live_bev_grid,
         active_pose_now,

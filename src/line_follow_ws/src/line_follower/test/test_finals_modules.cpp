@@ -2569,7 +2569,7 @@ void test_edge_lane_tracker_and_arc_solver()
     CHECK(std::abs(rg.lat_err_m) < 0.04);
   }
 
-  // 23) Rear-axle FIFO obstacle queue, clipped-border guard, hard anti-charge clamp, and rear-wheel pop
+  // 23) Rear-axle FIFO obstacle queue, clipped-border guard, curve-cone turning preservation, and rear-wheel pop
   {
     BevDwaConfig ocfg{};
     ocfg.steering_controller_mode = "edge_arc";
@@ -2589,24 +2589,49 @@ void test_edge_lane_tracker_and_arc_solver()
     }
     const auto q1 = op.active_ego_obstacles();
     CHECK(q1.size() == 1U);
-    CHECK(q1[0].forced_pass_side == -1);  // Cone on LEFT (+0.09) -> locked pass RIGHT (-1)!
+    CHECK(q1[0].forced_pass_side == -1);  // Cone on LEFT (+0.09) -> pass RIGHT (-1)
 
-    // Move into close/clipped zone with bogus clipped detection + left-pulling centerline ->
-    // FIFO prediction keeps cone pose, rejects clipped update, and clamps LEFT charge!
-    line_follower::EdgeLaneResult left_pull_lane = rs;
-    for (auto & cp : left_pull_lane.centerline) {
-      cp.y_m = +0.16;  // bogus centerline pulling left directly into the cone!
-    }
+    // Move into close/clipped zone with bogus clipped detection -> FIFO prediction keeps cone pose
+    // and rejects clipped noise! Also verify a tight right-curve bypass preserves strong right turn (< -0.90).
     VehiclePose2D p_close{true, 0.28, 0.0, 0.0, 0.25, 0.0, 0.20};
     op.begin_edge_frame(p_close, 0.20);
     line_follower::EdgeObstacleBox clipped_cone{-0.01, 0.08, -0.15, -0.05, false, true, 0};
-    op.update_ego_obstacle_queue({clipped_cone}, 0.0, left_pull_lane);
+    op.update_ego_obstacle_queue({clipped_cone}, 0.0, rs);
     const auto q_close = op.active_ego_obstacles();
     CHECK(q_close.size() == 1U);
     CHECK(q_close[0].y_max > 0.05);  // kept predicted LEFT y, ignored clipped RIGHT noise!
-    const auto r_guard = op.step_edge_arc(
-      left_pull_lane, true, false, p_close, {}, false, false, 0.0, 1e9, false, 0.20);
-    CHECK(r_guard.chosen_kappa <= 0.30);  // Anti-charge guard forbids charging left into cone!
+
+    // Sharp R=0.55m right curve with outer-left cone bypass: MUST keep turning right sharply (not clamped at -0.25!)
+    line_follower::EdgeLaneResult rcurve{};
+    rcurve.valid = true;
+    rcurve.measured_lane_width_m = 0.43;
+    rcurve.far_lane_width_m = 0.43;
+    rcurve.straight_free_len_m = 0.40;
+    const double R_rc = 0.55;
+    rcurve.kappa_near = -1.0 / R_rc;
+    rcurve.kappa_far = -1.0 / R_rc;
+    rcurve.kappa_road = -1.0 / R_rc;
+    rcurve.has_active_cone = true;
+    rcurve.nearest_obs_d_min_m = 0.14;
+    rcurve.nearest_obs_d_max_m = 0.28;
+    for (double d = 0.04; d <= 0.72 + 1e-6; d += 0.025) {
+      const double y_base = -(R_rc - std::sqrt(std::max(0.0, R_rc * R_rc - d * d)));
+      const double y_curve = y_base - 0.03;  // slightly right-bypassing outer cone on the bend
+      line_follower::EdgeCenterPoint pt{};
+      pt.s_m = d - 0.04;
+      pt.d_m = d;
+      pt.y_m = y_curve;
+      pt.y_raw_left = y_base + 0.215;
+      pt.y_raw_right = y_base - 0.215;
+      pt.y_safe_left = y_base + 0.10;
+      pt.y_safe_right = y_base - 0.10;
+      rcurve.centerline.push_back(pt);
+      line_follower::BevCorridorSlice sl{d, pt.y_raw_right, pt.y_raw_left, pt.y_safe_right, pt.y_safe_left, y_curve, true};
+      rcurve.corridor_slices.push_back(sl);
+    }
+    const auto r_curve_cone = op.step_edge_arc(
+      rcurve, true, false, p_close, {}, false, false, 0.0, 1e9, false, 0.20);
+    CHECK(r_curve_cone.chosen_kappa < -0.90);
 
     // Drive past rear wheels (extra +0.42m forward) -> cone pops cleanly out of FIFO queue!
     double t = 0.20;
@@ -2719,6 +2744,233 @@ void test_edge_lane_tracker_and_arc_solver()
       ap.step_edge_arc(rs, false, false, pf, {}, false, false, 0.0, 1e9, false, 0.1 * i);
     }
     CHECK(ap.cmd_speed_arc_m() > 0.20);
+  }
+
+  // 27) Tight-curve non-understeer (R=0.45m -> k>1.75) & angled-exit heading recovery (214115 f=82)
+  {
+    BevDwaConfig ucfg{};
+    ucfg.steering_controller_mode = "edge_arc";
+    ucfg.cruise_speed_mps = 0.42;
+    ucfg.edge_max_dk_rate = 30.0;
+    BevDwaPlanner up(ucfg);
+    up.reset(0.0, VehiclePose2D{true, 0.0, 0.0, 0.0, 0.25, 0.0, 0.0});
+    const auto rc_res = up.step_edge_arc(
+      rc, false, false, VehiclePose2D{true, 0.02, 0.0, 0.0, 0.25, 0.0, 0.10},
+      {}, false, false, 0.0, 1e9, false, 0.10);
+    CHECK(rc_res.has_feasible_arc);
+    CHECK(rc_res.chosen_kappa > 1.75);
+
+    // Angled exit scenario: car angled +25 deg LEFT toward left black border (road tangent -25 deg)
+    // while near point is still +0.02m left -> MUST steer RIGHT (< -0.45), NOT left!
+    line_follower::EdgeLaneResult exit_lane{};
+    exit_lane.valid = true;
+    exit_lane.measured_lane_width_m = 0.43;
+    exit_lane.far_lane_width_m = 0.43;
+    exit_lane.straight_free_len_m = 0.50;
+    const double slope = std::tan(-0.436);  // -25 deg
+    for (double d = 0.04; d <= 0.74; d += 0.025) {
+      const double ym = 0.02 + slope * (d - 0.12);
+      exit_lane.centerline.push_back(line_follower::EdgeCenterPoint{
+        d - 0.04, d, ym, ym + 0.215, ym - 0.215, ym + 0.10, ym - 0.10});
+      exit_lane.corridor_slices.push_back(line_follower::BevCorridorSlice{
+        d, ym - 0.215, ym + 0.215, ym - 0.10, ym + 0.10, ym, true});
+    }
+    up.reset(0.0, VehiclePose2D{true, 0.0, 0.0, 0.0, 0.25, 0.0, 0.0});
+    const auto exit_res = up.step_edge_arc(
+      exit_lane, false, false, VehiclePose2D{true, 0.02, 0.0, 0.0, 0.25, 0.0, 0.10},
+      {}, false, false, 0.0, 1e9, false, 0.10);
+    CHECK(exit_res.chosen_kappa < -0.45);
+  }
+
+  // 28) Paired straight digits on CRUISE_START must NOT trigger fork scout, and glare/far-curve flickers keep lock
+  {
+    BevDwaConfig pcfg28{};
+    pcfg28.track_mode = "fork";
+    pcfg28.steering_controller_mode = "edge_arc";
+    pcfg28.digit_min_confirm_obs = 2;
+    pcfg28.digit_commit_dist_m = 0.48;
+    pcfg28.digit_max_kappa = 2.00;
+    BevDwaPlanner p28(pcfg28);
+    p28.reset(0.0, VehiclePose2D{true, 0.0, 0.0, 0.0, 0.22, 0.0, 0.0});
+
+    line_follower::EdgeLaneResult narrow_st = rs;
+    narrow_st.measured_lane_width_m = 0.43;
+    narrow_st.far_lane_width_m = 0.43;
+    narrow_st.left_branch_open = false;
+    narrow_st.right_branch_open = false;
+
+    GroundDetection d3{SemanticObjectType::BONUS_DIGIT, 3, 0.92, 0.42, +0.08, 0.04, 0.04, 1, 0.05};
+    GroundDetection d8{SemanticObjectType::BONUS_DIGIT, 8, 0.94, 0.42, -0.08, 0.04, 0.04, 2, 0.05};
+    line_follower::BevDwaPlanResult r28{};
+    for (int f = 1; f <= 3; ++f) {
+      r28 = p28.step_edge_arc(
+        narrow_st, false, false, VehiclePose2D{true, 0.02 * f, 0.0, 0.0, 0.22, 0.0, 0.05 * f},
+        {d3, d8}, false, false, 0.0, 1e9, false, 0.05 * f);
+      d3.d_bumper_m -= 0.02;
+      d8.d_bumper_m -= 0.02;
+    }
+    CHECK(p28.phase() == line_follower::TopologyPhase::CRUISE_START);
+    CHECK(r28.digit_target_active);
+    CHECK(r28.target_digit == 8);
+    CHECK(r28.chosen_kappa < -0.35);
+
+    // 1-frame far curve / glare width flicker must NOT clear straight digit slots!
+    line_follower::EdgeLaneResult glare_far = narrow_st;
+    glare_far.measured_lane_width_m = 0.62;
+    glare_far.kappa_near = 0.05;
+    glare_far.kappa_far = -2.20;
+    p28.step_edge_arc(
+      glare_far, false, false, VehiclePose2D{true, 0.08, 0.0, 0.0, 0.20, 0.0, 0.20},
+      {}, false, false, 0.0, 1e9, false, 0.20, 0.0, false);
+
+    // Back to normal straight with far curve still visible ahead -> digit 8 stays locked!
+    line_follower::EdgeLaneResult near_st_far_curve = narrow_st;
+    near_st_far_curve.kappa_near = 0.04;
+    near_st_far_curve.kappa_far = -2.20;
+    const auto r_rec = p28.step_edge_arc(
+      near_st_far_curve, false, false, VehiclePose2D{true, 0.10, 0.0, 0.0, 0.20, 0.0, 0.25},
+      {d3, d8}, false, false, 0.0, 1e9, false, 0.25);
+    CHECK(r_rec.digit_target_active);
+    CHECK(r_rec.target_digit == 8);
+  }
+
+  // 29) Yellow bar directly before a sharp right curve is NOT flagged as DEAD_END / FINISH
+  {
+    const auto bend_yel_img = make_bgr([](int, int, double d, double y, uint8_t & b, uint8_t & g, uint8_t & r) {
+      if (d < 0.01 || d > 1.5) { return; }
+      double yc = 0.0;
+      if (d > 0.34) {
+        const double Rb = 0.55;
+        const double dd = d - 0.34;
+        yc = (dd < Rb) ? -(Rb - std::sqrt(std::max(0.0, Rb * Rb - dd * dd))) : -Rb;
+      }
+      const double ay = std::abs(y - yc);
+      if (d >= 0.29 && d <= 0.33 && ay <= 0.20) {
+        b = 25; g = 215; r = 225;  // yellow bar before right curve
+      } else if (ay <= 0.215) {
+        b = 225; g = 225; r = 225;  // white lane curving right
+      } else if (ay <= 0.245) {
+        b = 25; g = 25; r = 25;
+      } else {
+        b = 175; g = 55; r = 20;    // blue mat straight ahead at y=0 beyond curve
+      }
+    });
+    double u_l = 0.0, v_l = 0.0, u_r = 0.0, v_r = 0.0;
+    proj.ground_to_pixel(0.33, +0.18, u_l, v_l);
+    proj.ground_to_pixel(0.29, -0.18, u_r, v_r);
+    EdgeYellowCue bend_cue{
+      true,
+      line_follower::EdgeImgBox{
+        static_cast<int>(std::round(std::min(u_l, u_r))),
+        static_cast<int>(std::round(std::min(v_l, v_r))),
+        std::max(20, static_cast<int>(std::round(std::abs(u_r - u_l)))),
+        std::max(4, static_cast<int>(std::round(std::abs(v_r - v_l))))},
+      0.29};
+    EdgeLaneTracker bt_yel;
+    auto r_by = bt_yel.track(
+      bend_yel_img.data(), W, H, W * 3, proj, {}, EdgeYellowCue{}, {}, 0, false, 0.033, false);
+    bt_yel.evaluate_and_truncate_dead_end_yellow(
+      bend_yel_img.data(), W, H, W * 3, bend_cue, proj, r_by);
+    CHECK(!r_by.edge_dead_end_ahead);
+    CHECK(r_by.centerline.back().d_m > 0.60);
+  }
+
+  // 30) Mid-range adaptive pass_side + <0.38m lock, decay_fork_votes, and non-YOLO packet survival
+  {
+    BevDwaConfig p30cfg{};
+    p30cfg.steering_controller_mode = "edge_arc";
+    p30cfg.fork_min_votes = 2;
+    BevDwaPlanner p30(p30cfg);
+    p30.reset(0.0, VehiclePose2D{true, 0.0, 0.0, 0.0, 0.25, 0.0, 0.0});
+
+    // At d=0.62m noisy cone reads y=+0.05 (gap_L < gap_R -> -1 RIGHT), then at d=0.44m clearly on right side (gap_L > gap_R -> +1 LEFT)
+    line_follower::EdgeObstacleBox far_noisy{0.56, 0.68, -0.02, +0.12, false, false, 0};
+    VehiclePose2D p_a{true, 0.02, 0.0, 0.0, 0.25, 0.0, 0.05};
+    p30.begin_edge_frame(p_a, 0.05);
+    p30.update_ego_obstacle_queue({far_noisy}, 0.0, rs);
+    CHECK(p30.active_ego_obstacles()[0].forced_pass_side == -1);
+
+    for (int f = 1; f <= 3; ++f) {
+      const double dm = 0.54 - 0.04 * (f - 1);
+      line_follower::EdgeObstacleBox mid_clear{dm - 0.06, dm + 0.06, -0.15, -0.01, false, false, 0};
+      VehiclePose2D p_b{true, 0.02 + 0.04 * f, 0.0, 0.0, 0.25, 0.0, 0.05 + 0.05 * f};
+      p30.begin_edge_frame(p_b, 0.05 + 0.05 * f);
+      p30.update_ego_obstacle_queue({mid_clear}, 0.0, rs);
+    }
+    CHECK(p30.active_ego_obstacles()[0].forced_pass_side == +1);  // Adapted cleanly before <0.38m!
+
+    // Lock permanently once < 0.38m & confirmed
+    line_follower::EdgeObstacleBox close_shift{0.22, 0.34, +0.02, +0.14, false, false, 0};
+    VehiclePose2D p_c{true, 0.20, 0.0, 0.0, 0.25, 0.0, 0.20};
+    p30.begin_edge_frame(p_c, 0.20);
+    p30.update_ego_obstacle_queue({close_shift}, 0.0, rs);
+    CHECK(p30.active_ego_obstacles()[0].forced_pass_side == +1);  // Locked <0.38m!
+
+    // decay_fork_votes keeps fresh approach votes, clears stale >0.80m votes
+    p30.reset(0.0, VehiclePose2D{true, 0.0, 0.0, 0.0, 0.25, 0.0, 0.0});
+    GroundDetection fl{SemanticObjectType::BONUS_DIGIT, 8, 0.90, 0.35, +0.15, 0.04, 0.04, 1, 0.1};
+    GroundDetection fr{SemanticObjectType::BONUS_DIGIT, 3, 0.90, 0.35, -0.15, 0.04, 0.04, 2, 0.1};
+    p30.update_fork_votes({fl, fr}, false);
+    p30.update_fork_votes({fl, fr}, false);
+    p30.decay_fork_votes(0.35);
+    CHECK(p30.finalize_fork_decision() == -1);
+
+    // 15 camera frames with has_new_det_packet=false must NOT expire an unlocked straight digit!
+    p30.reset(0.0, VehiclePose2D{true, 0.0, 0.0, 0.0, 0.20, 0.0, 0.0});
+    GroundDetection d_s{SemanticObjectType::BONUS_DIGIT, 7, 0.90, 0.44, +0.09, 0.04, 0.04, 1, 0.05};
+    p30.step_edge_arc(rs, false, false, VehiclePose2D{true, 0.01, 0.0, 0.0, 0.20, 0.0, 0.05},
+      {d_s}, false, false, 0.0, 1e9, false, 0.05, 0.0, true);
+    for (int k = 1; k <= 15; ++k) {
+      p30.step_edge_arc(rs, false, false, VehiclePose2D{true, 0.01 + 0.005 * k, 0.0, 0.0, 0.20, 0.0, 0.05 + 0.02 * k},
+        {}, false, false, 0.0, 1e9, false, 0.05 + 0.02 * k, 0.0, false);
+    }
+    const auto r_surv = p30.step_edge_arc(
+      rs, false, false, VehiclePose2D{true, 0.09, 0.0, 0.0, 0.20, 0.0, 0.40},
+      {GroundDetection{SemanticObjectType::BONUS_DIGIT, 7, 0.90, 0.35, +0.09, 0.04, 0.04, 1, 0.40}},
+      false, false, 0.0, 1e9, false, 0.40, 0.0, true);
+    CHECK(r_surv.digit_target_active);
+    CHECK(r_surv.target_digit == 7);
+  }
+
+  // 31) Escape reverse direction lock, strong yaw rate (>=0.35 rad/s), & blocking-cone non-early-exit
+  {
+    BevDwaConfig e31cfg{};
+    e31cfg.enable_anti_stall_escape = true;
+    e31cfg.lost_escape_sec = 0.25;
+    e31cfg.escape_min_dur_sec = 0.40;
+    e31cfg.escape_reverse_dur_sec = 1.45;
+    e31cfg.escape_reverse_speed_mps = 0.22;
+    e31cfg.escape_reverse_kappa = 1.85;
+    BevDwaPlanner e31(e31cfg);
+    e31.reset(0.0, VehiclePose2D{true, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0});
+    line_follower::EdgeLaneResult lost_e{};
+    lost_e.valid = false;
+    line_follower::BevDwaPlanResult er{};
+    double t = 0.0;
+    for (int i = 1; i <= 4; ++i) {
+      t = 0.1 * i;
+      er = e31.step_edge_arc(
+        lost_e, false, false, VehiclePose2D{true, 0.0, 0.0, 0.0, 0.0, 0.0, t},
+        {}, false, false, 0.0, 1e9, false, t);
+    }
+    CHECK(er.escape_active);
+    CHECK(std::abs(er.yaw_rate_rps) >= 0.35);
+    const double initial_yaw_sign = er.yaw_rate_rps;
+
+    // Even when clear road appears WITH a near blocking cone (<0.30m), early-exit stays blocked and sign stays locked!
+    line_follower::EdgeLaneResult clear_with_cone = rs;
+    clear_with_cone.has_active_cone = true;
+    clear_with_cone.nearest_obs_d_min_m = 0.15;
+    for (int i = 1; i <= 8; ++i) {
+      t += 0.1;
+      er = e31.step_edge_arc(
+        clear_with_cone, true, false, VehiclePose2D{true, 0.0, 0.0, 0.0, -0.20, 0.0, t},
+        {}, false, false, 0.0, 1e9, false, t);
+      if (er.escape_active) {
+        CHECK(er.yaw_rate_rps * initial_yaw_sign > 0.0);
+      }
+    }
+    CHECK(er.escape_active);
   }
 }
 

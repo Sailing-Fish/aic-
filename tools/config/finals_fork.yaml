@@ -84,8 +84,8 @@ line_follower_node:
     lost_escape_sec: 0.85
     escape_reverse_speed_mps: 0.22
     escape_reverse_dur_sec: 1.45
-    escape_min_dur_sec: 0.65
-    escape_reverse_kappa: 0.65
+    escape_min_dur_sec: 0.95
+    escape_reverse_kappa: 1.85
     max_escape_retries: 3
     escape_reset_arc_m: 0.80
     roi_top_ratio: 0.68
@@ -225,11 +225,11 @@ line_follower_node:
     max_digit_lateral_shift_m: 0.12
     digit_approach_speed_mps: 0.20
     digit_commit_dist_m: 0.48
-    digit_min_confirm_obs: 3
+    digit_min_confirm_obs: 2
     digit_pass_hold_m: 0.18
-    digit_plateau_half_len_m: 0.12
+    digit_plateau_half_len_m: 0.06
     digit_border_margin_m: 0.015
-    digit_max_kappa: 1.25
+    digit_max_kappa: 2.00
     obs_digit_sep_m: 0.15
     enable_fork_digit_capture: true
     fork_digit_overshoot_m: 0.06

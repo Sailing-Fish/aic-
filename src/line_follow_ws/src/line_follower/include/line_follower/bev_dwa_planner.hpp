@@ -168,9 +168,9 @@ struct BevDwaConfig
   bool allow_dual_digit_cover{false};
   double max_digit_lateral_shift_m{0.12};
   double digit_commit_dist_m{0.48};
-  int digit_min_confirm_obs{3};
+  int digit_min_confirm_obs{2};
   double digit_pass_hold_m{0.18};
-  double digit_plateau_half_len_m{0.12};
+  double digit_plateau_half_len_m{0.06};
   double digit_border_margin_m{0.015};
   double obs_digit_sep_m{0.15};
   bool enable_fork_digit_capture{true};
@@ -186,12 +186,12 @@ struct BevDwaConfig
   // Edge-Arc / corridor strategy thresholds (configurable instead of hardcoded literals)
   double yellow_digit_gate_dist_m{0.42};
   double t_turn_min_right_kappa{-1.6};
-  double escape_reverse_kappa{0.65};
+  double escape_reverse_kappa{1.85};
   double pp_lookahead_min_m{0.20};
   double pp_lookahead_max_m{0.42};
   double edge_max_dk_rate{16.0};
   double fork_digit_max_shift_m{0.22};
-  double digit_max_kappa{1.25};
+  double digit_max_kappa{2.00};
 
   // Anti-stall / lost-line Level-3 escape
   bool enable_anti_stall_escape{true};
@@ -199,7 +199,7 @@ struct BevDwaConfig
   double lost_escape_sec{0.85};
   double escape_reverse_speed_mps{0.22};
   double escape_reverse_dur_sec{1.45};
-  double escape_min_dur_sec{0.65};
+  double escape_min_dur_sec{0.95};
   int max_escape_retries{3};
   double escape_reset_arc_m{0.80};
 
@@ -361,6 +361,7 @@ public:
     bool is_stationary_at_yellow);
 
   void clear_fork_votes();
+  void decay_fork_votes(double factor = 0.35);
 
   // Finalize fork branch decision using net-value economics + single-side E=4.5 fallback
   int finalize_fork_decision();
@@ -399,7 +400,8 @@ public:
     double yellow_speed_cap_mps,
     bool is_holding_yellow_stop,
     double now_sec,
-    double det_age_sec = 0.0);
+    double det_age_sec = 0.0,
+    bool has_new_det_packet = true);
 
   // Rear-axle local world: start frame timing once before updating obstacle queue
   void begin_edge_frame(const VehiclePose2D & pose, double now_sec);
@@ -583,7 +585,8 @@ private:
     const char * mode_tag,
     BevDwaPlanResult & io_res,
     bool compass_steer_valid = false,
-    double compass_goal_err_rad = 0.0);
+    double compass_goal_err_rad = 0.0,
+    bool has_near_blocking_obs = false);
 
   void apply_speed_slew_and_ackermann_yaw(
     const VehiclePose2D & pose,
@@ -632,7 +635,8 @@ private:
   };
   std::vector<GroundDetection> filter_and_lock_straight_digits(
     const std::vector<GroundDetection> & valid_digits,
-    bool allow_digit_bonus);
+    bool allow_digit_bonus,
+    bool has_new_det_packet = true);
   std::vector<DigitTrackSlot> digit_slots_;
   std::vector<EgoObstacleSlot> ego_obstacles_{};
   double cmd_speed_arc_m_{0.0};
@@ -691,6 +695,7 @@ private:
   double fork_digit_d_m_{0.0};
   double fork_digit_y_m_{0.0};
   double fork_digit_arc_start_{0.0};
+  double last_fork_vote_arc_m_{-1e9};
   // Task6: require a genuine left+right separated dual branch for >=3 frames before auto-split
   int split_dual_branch_frames_{0};
 
@@ -705,6 +710,7 @@ private:
   int escape_clear_frames_{0};
   double escape_recovery_arc_m_{0.0};
   int escape_retries_used_{0};
+  double escape_locked_rev_kappa_{0.0};
 
   // Hysteresis memory for primary obstacle bypass side (+1 = pass left, -1 = pass right, 0 = none)
   int prev_obs_pass_side_{0};

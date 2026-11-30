@@ -300,7 +300,7 @@ std::vector<MetricPt> offset_edge_inward(
     }
     out.push_back(p);
   }
-  return resample_and_smooth_polyline(out, 0.025, 4);
+  return resample_and_smooth_polyline(out, 0.025, 2);
 }
 
 // Query closest lateral coordinate on a polyline at longitudinal coordinate d_q
@@ -1569,10 +1569,10 @@ EdgeLaneResult EdgeLaneTracker::track(
     res.far_lane_width_m = res.measured_lane_width_m;
   }
 
-  // 4) Resample & smooth boundaries (6 passes kill 1px projection ripple),
+  // 4) Resample & smooth boundaries (moderate 2 passes preserve tight R=0.45m curve radius),
   //    then build clean centerline with chord-normal inward offset
-  const std::vector<MetricPt> left_sm = resample_and_smooth_polyline(raw_left, 0.03, 6);
-  const std::vector<MetricPt> right_sm = resample_and_smooth_polyline(raw_right, 0.03, 6);
+  const std::vector<MetricPt> left_sm = resample_and_smooth_polyline(raw_left, 0.03, 2);
+  const std::vector<MetricPt> right_sm = resample_and_smooth_polyline(raw_right, 0.03, 2);
 
   for (const auto & p : left_sm) {
     res.left_metric.push_back(EdgeCenterPoint{p.s, p.d, p.y, p.y, p.y, p.y, p.y});
@@ -1724,7 +1724,7 @@ EdgeLaneResult EdgeLaneTracker::track(
     }
   }
 
-  const std::vector<MetricPt> center_sm = resample_and_smooth_polyline(raw_center, 0.025, 6);
+  const std::vector<MetricPt> center_sm = resample_and_smooth_polyline(raw_center, 0.025, 2);
   if (center_sm.size() < 2U) {
     return res;
   }
@@ -1733,13 +1733,19 @@ EdgeLaneResult EdgeLaneTracker::track(
   const double wall_shrink = 0.5 * cfg_.car_width_m + cfg_.border_margin_m;
   res.centerline.reserve(center_sm.size());
 
-  for (const auto & cp : center_sm) {
+  for (size_t i = 0; i < center_sm.size(); ++i) {
+    const auto & cp = center_sm[i];
     EdgeCenterPoint ecp{};
     ecp.s_m = cp.s;
     ecp.d_m = cp.d;
     ecp.y_m = cp.y;
-    double yl = cp.y + half_w;
-    double yr = cp.y - half_w;
+    const size_t i0 = (i > 2U) ? (i - 2U) : 0U;
+    const size_t i1 = std::min(center_sm.size() - 1U, i + 2U);
+    const double cd = std::max(1e-4, center_sm[i1].d - center_sm[i0].d);
+    const double cy = center_sm[i1].y - center_sm[i0].y;
+    const double half_w_lat = half_w * clamp_d(std::hypot(1.0, cy / cd), 1.0, 1.40);
+    double yl = cp.y + half_w_lat;
+    double yr = cp.y - half_w_lat;
     double q_yl = 0.0, q_yr = 0.0;
     if (interp_y_at_d(left_sm, cp.d, q_yl)) {
       yl = q_yl;
@@ -1748,8 +1754,8 @@ EdgeLaneResult EdgeLaneTracker::track(
       yr = q_yr;
     }
     if (yl < yr + 0.16) {
-      yl = cp.y + half_w;
-      yr = cp.y - half_w;
+      yl = cp.y + half_w_lat;
+      yr = cp.y - half_w_lat;
     }
     ecp.y_raw_left = yl;
     ecp.y_raw_right = yr;
@@ -1878,6 +1884,41 @@ void EdgeLaneTracker::evaluate_and_truncate_dead_end_yellow(
   EdgeLaneResult & io_result) const
 {
   if (!yellow_cue.detected || yellow_cue.bbox.w <= 0 || yellow_cue.bbox.h <= 0) {
+    return;
+  }
+  const double d_yel_pre = yellow_cue.d_bumper_m;
+  if (d_yel_pre > 0.46) {
+    io_result.edge_dead_end_ahead = false;
+    return;
+  }
+  const bool road_continues_far =
+    (d_yel_pre > 0.02) && (io_result.road_max_d_m > d_yel_pre + 0.28);
+  int wing_road_cnt = 0;
+  if (d_yel_pre > 0.02) {
+    constexpr int kWingDSteps = 8;
+    constexpr int kWingYSteps = 6;
+    for (int id = 0; id < kWingDSteps; ++id) {
+      const double dd = (d_yel_pre + 0.10) +
+        (0.32 * static_cast<double>(id)) / static_cast<double>(kWingDSteps - 1);
+      for (double sign : {-1.0, +1.0}) {
+        for (int iy = 0; iy < kWingYSteps; ++iy) {
+          const double yy = sign * (0.22 +
+            (0.24 * static_cast<double>(iy)) / static_cast<double>(kWingYSteps - 1));
+          double u = 0.0, v = 0.0;
+          if (!projector.ground_to_pixel(dd, yy, u, v)) {
+            continue;
+          }
+          const int ui = static_cast<int>(std::round(u));
+          const int vi = static_cast<int>(std::round(v));
+          if (io_result.is_pixel_on_road(ui, vi, 0)) {
+            wing_road_cnt++;
+          }
+        }
+      }
+    }
+  }
+  if (road_continues_far || wing_road_cnt >= 6) {
+    io_result.edge_dead_end_ahead = false;
     return;
   }
   if (bgr_data != nullptr && img_w > 0 && img_h > 0 && stride_bytes >= img_w * 3) {
