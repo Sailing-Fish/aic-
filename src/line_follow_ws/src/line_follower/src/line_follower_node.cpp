@@ -730,6 +730,7 @@ void LineFollowerNode::sync_runtime_parameters()
   bev_cfg.max_digit_lateral_shift_m = this->get_parameter("max_digit_lateral_shift_m").as_double();
   bev_cfg.finish_min_cum_yaw_rad =
     (fg_cfg.min_cumulative_abs_yaw_rad > 0.1) ? fg_cfg.min_cumulative_abs_yaw_rad : 2.2;
+  bev_cfg.finish_min_dist_m = fg_cfg.finish_min_dist_m;
   bev_cfg.finish_force_dist_m = fg_cfg.finish_force_dist_m;
   bev_cfg.yellow_rearm_dist_m = fg_cfg.rearm_travel_dist_m;
   bev_cfg.enable_anti_stall_escape = this->get_parameter("enable_anti_stall_escape").as_bool();
@@ -1263,7 +1264,8 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
       edge_obstacles,
       e_branch,
       e_t_turn,
-      0.033);
+      0.033,
+      /*finalize_obstacles=*/false);
 
     if (edge_res.valid) {
       const int r_top = result_opt ? result_opt->roi_top :
@@ -1284,12 +1286,10 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
         if (enable_cv_red_fallback_) {
           bev_mapper_.extract_red_obstacles_with_mask(
             frame_bgr, edge_road_span, r_top, ground_projector_, edge_obstacles, bev_red_boxes);
-          if (!edge_obstacles.empty()) {
-            edge_lane_tracker_.apply_red_obstacles(
-              edge_obstacles, ground_projector_, 0.033, edge_res);
-          }
         }
       }
+      edge_lane_tracker_.apply_red_obstacles(
+        edge_obstacles, ground_projector_, 0.033, edge_res);
     }
 
     finals_overlay.edge_arc_mode = true;

@@ -713,47 +713,14 @@ void BevDwaPlanner::warp_and_fuse_bev(
   const float dt_f = static_cast<float>(clamp_d(dt, 0.0, 0.25));
   const float ttl_f = static_cast<float>(clamp_d(config_.bev_memory_ttl_sec, 0.20, 3.50));
 
-  // Task7: capture this frame's body-frame motion for digit-slot dead-reckoning. step() updates
-  // prev_pose_ later than the digit filter, so the tracker must consume these cached values.
-  frame_ds_ = 0.0;
-  frame_dlat_ = 0.0;
-  frame_dyaw_ = 0.0;
-
   if (has_prev_pose_ && pose.valid && dt > 0.0 && dt < 0.35) {
-    // Task1: switching between /odom_combined and /odom (or a single-frame yaw spike) injects a
-    // bogus +/-90deg step because the two topics have different yaw zero points. In that case do
-    // NOT difference the two poses; integrate the IMU/odom rates instead so the warp gate stays
-    // true and the blind-zone memory (mem_grid_) is NOT wiped by an all-UNKNOWN warped_grid.
-    const double raw_dth = wrap_angle_rad(pose.yaw - prev_pose_.yaw);
-    const bool cross_source = (pose.source_id != 0 && prev_pose_.source_id != 0 &&
-                               pose.source_id != prev_pose_.source_id);
-    const bool yaw_spike = (dt < 0.25 && std::abs(raw_dth) > 0.55);
-    const bool use_odom_fallback = (cross_source || yaw_spike);
-
-    // Transform from current bumper frame to previous bumper frame
-    const double dth = use_odom_fallback
-      ? clamp_d(pose.angular_w * dt, -0.30, 0.30)
-      : raw_dth;
-    const double dx_w = pose.x - prev_pose_.x;
-    const double dy_w = pose.y - prev_pose_.y;
-    const double cp = std::cos(prev_pose_.yaw);
-    const double sp = std::sin(prev_pose_.yaw);
-    // Motion of rear axle in previous vehicle frame
-    double dx_prev = dx_w * cp + dy_w * sp;
-    double dy_prev = -dx_w * sp + dy_w * cp;
-    if (use_odom_fallback) {
-      dx_prev = pose.linear_v * dt;
-      dy_prev = 0.0;
-    }
+    // Reuse body-frame increment captured by compute_pose_step_dt().
+    const double dx_prev = frame_ds_;
+    const double dy_prev = frame_dlat_;
+    const double dth = frame_dyaw_;
     const double cd = std::cos(dth);
     const double sd = std::sin(dth);
     const double r2b = config_.rear_axle_to_bumper_m;
-
-    // Cache body-frame increment (dx_prev points along +d forward, dy_prev along +y left).
-    // This is the same increment used by the warp gate below, so it stays valid in fallback mode.
-    frame_ds_ = dx_prev;
-    frame_dlat_ = dy_prev;
-    frame_dyaw_ = dth;
 
     // Seamless blind-zone rolling local map across side & rear wheels (d in [-0.32, +0.55]m)
     // for BOTH blue track borders and red obstacles; erased instantly when re-entered into live FOV.
@@ -2888,19 +2855,8 @@ void BevDwaPlanner::evaluate_two_stage_candidate(
   out_clr_near_end = clr_near_end;
 }
 
-BevDwaPlanResult BevDwaPlanner::step(
-  const std::array<uint8_t, kBevCells> & live_grid,
-  const VehiclePose2D & pose,
-  const std::vector<GroundDetection> & valid_digits,
-  bool yellow_ahead,
-  bool yellow_dist_valid,
-  double yellow_d_bumper_m,
-  double yellow_speed_cap_mps,
-  bool is_holding_yellow_stop,
-  double now_sec)
+double BevDwaPlanner::compute_pose_step_dt(const VehiclePose2D & pose, double now_sec)
 {
-  BevDwaPlanResult res{};
-
   double dt = 0.033;
   if (std::isfinite(now_sec) && last_step_sec_ > -1e8) {
     const double raw_dt = now_sec - last_step_sec_;
@@ -2909,55 +2865,80 @@ BevDwaPlanResult BevDwaPlanner::step(
     }
   }
 
-  // 1) Clean live frame BEFORE fusing blind-zone memory, then warp & overlay live FOV
-  const auto clean_live = clean_live_grid(live_grid);
-  warp_and_fuse_bev(clean_live, pose, dt);
-  compute_distance_fields();
+  frame_ds_ = 0.0;
+  frame_dlat_ = 0.0;
+  frame_dyaw_ = 0.0;
+  if (has_prev_pose_ && pose.valid && dt > 0.0 && dt < 0.35) {
+    // Switching between /odom_combined and /odom (or a single-frame yaw spike) injects a
+    // bogus +/-90deg step because the two topics have different yaw zero points.
+    const double raw_dth = wrap_angle_rad(pose.yaw - prev_pose_.yaw);
+    const bool cross_source = (pose.source_id != 0 && prev_pose_.source_id != 0 &&
+                               pose.source_id != prev_pose_.source_id);
+    const bool yaw_spike = (dt < 0.25 && std::abs(raw_dth) > 0.55);
+    const bool use_odom_fallback = (cross_source || yaw_spike);
+    const double dth = use_odom_fallback
+      ? clamp_d(pose.angular_w * dt, -0.30, 0.30)
+      : raw_dth;
+    const double dx_w = pose.x - prev_pose_.x;
+    const double dy_w = pose.y - prev_pose_.y;
+    const double cp = std::cos(prev_pose_.yaw);
+    const double sp = std::sin(prev_pose_.yaw);
+    double dx_prev = dx_w * cp + dy_w * sp;
+    double dy_prev = -dx_w * sp + dy_w * cp;
+    if (use_odom_fallback) {
+      dx_prev = pose.linear_v * dt;
+      dy_prev = 0.0;
+    }
+    frame_ds_ = dx_prev;
+    frame_dlat_ = dy_prev;
+    frame_dyaw_ = dth;
+  }
+  return dt;
+}
 
-  // 2) Measure BEV lane geometry & update self-zeroing heading compass + topology phase
-  double width_m = config_.nominal_lane_width_m;
-  double center_y_m = 0.0;
-  double visual_yaw_rad = 0.0;
-  bool clean_straight = false;
-  double straight_free_len_m = 0.0;
-  bool t_junction_right_open = false;
-  bool left_branch_open = false;
-  bool right_branch_open = false;
-  measure_bev_lane_geometry(
-    width_m, center_y_m, visual_yaw_rad, clean_straight,
-    straight_free_len_m, t_junction_right_open, left_branch_open, right_branch_open);
-
+void BevDwaPlanner::update_topology_and_finish_state(
+  const VehiclePose2D & pose,
+  double dt,
+  double width_m,
+  double visual_yaw_rad,
+  bool clean_straight,
+  double straight_free_len_m,
+  bool t_junction_right_open,
+  bool left_branch_open,
+  bool right_branch_open,
+  bool visual_dead_end_ahead,
+  const std::vector<GroundDetection> & valid_digits,
+  bool yellow_ahead,
+  bool yellow_dist_valid,
+  double yellow_d_bumper_m,
+  bool is_holding_yellow_stop,
+  double now_sec,
+  BevDwaPlanResult & io_res)
+{
   update_heading_and_topology(
     pose, dt, width_m, visual_yaw_rad, clean_straight,
     straight_free_len_m, t_junction_right_open, is_holding_yellow_stop);
 
-  // Update dual visual+distance yellow rearm state
   update_yellow_visual_state(yellow_ahead, yellow_dist_valid, yellow_d_bumper_m);
 
-  // Check finish line directly in BEV (zero yellow-count dependence!)
   if (yellow_ahead && yellow_dist_valid) {
-    res.visual_dead_end_ahead = check_bev_dead_end_ahead(yellow_d_bumper_m);
+    io_res.visual_dead_end_ahead = visual_dead_end_ahead;
     const bool yaw_armed = (cum_abs_yaw_rad_ >= config_.finish_min_cum_yaw_rad);
-    res.is_finish_line = (res.visual_dead_end_ahead && yaw_armed && total_arc_m_ >= 6.5) ||
+    io_res.is_finish_line =
+      (io_res.visual_dead_end_ahead && yaw_armed && total_arc_m_ >= config_.finish_min_dist_m) ||
       (total_arc_m_ >= config_.finish_force_dist_m);
   }
 
-  // Update fork votes during yellow stop or wide split approach
   if (is_holding_yellow_stop || width_m > 0.54 || left_branch_open || right_branch_open) {
     update_fork_votes(valid_digits, is_holding_yellow_stop);
   }
 
   // Autonomous Fork / Roundabout entry backup (decoupled from yellow_stop_end!)
-  // If yellow line was missed in shadow/dim lighting while YOLO already collected votes (or the car
-  // physically enters the wide fork/roundabout throat), commit cleanly so the car NEVER stays stuck
-  // in CRUISE_START / RB1_APPROACH!
   const bool waiting_decision_phase =
     (phase_ == TopologyPhase::CRUISE_START) ||
     (phase_ == TopologyPhase::RB1_APPROACH) ||
     (phase_ == TopologyPhase::RB2_APPROACH);
   if (waiting_decision_phase && !is_holding_yellow_stop && !yellow_ahead) {
-    // Task6: a single oversized white blob (e.g. glare) must NOT be read as a fork. Require a
-    // genuine left+right separated dual branch that persists for >= 3 consecutive frames.
     const bool dual_branch = left_branch_open && right_branch_open;
     if (dual_branch) {
       split_dual_branch_frames_ = std::min(split_dual_branch_frames_ + 1, 3);
@@ -2992,17 +2973,16 @@ BevDwaPlanResult BevDwaPlanner::step(
     }
   }
 
-  res.phase = phase_;
-  res.committed_branch = committed_branch_;
-  res.rel_yaw_rad = rel_yaw_rad_;
-  res.measured_lane_width_m = width_m;
-  res.straight_free_len_m = straight_free_len_m;
-  res.fork_left_digit = best_left_digit_;
-  res.fork_left_votes = best_left_votes_;
-  res.fork_right_digit = best_right_digit_;
-  res.fork_right_votes = best_right_votes_;
+  io_res.phase = phase_;
+  io_res.committed_branch = committed_branch_;
+  io_res.rel_yaw_rad = rel_yaw_rad_;
+  io_res.measured_lane_width_m = width_m;
+  io_res.straight_free_len_m = straight_free_len_m;
+  io_res.fork_left_digit = best_left_digit_;
+  io_res.fork_left_votes = best_left_votes_;
+  io_res.fork_right_digit = best_right_digit_;
+  io_res.fork_right_votes = best_right_votes_;
 
-  // Update pose bookmark
   if (pose.valid) {
     prev_pose_ = pose;
     has_prev_pose_ = true;
@@ -3010,22 +2990,20 @@ BevDwaPlanResult BevDwaPlanner::step(
   if (std::isfinite(now_sec)) {
     last_step_sec_ = now_sec;
   }
+}
 
-  // If currently holding at yellow stop line, zero velocity and skip planning
-  if (is_holding_yellow_stop) {
-    last_speed_cmd_ = 0.0;
-    stall_accum_sec_ = 0.0;
-    escape_active_ = false;
-    res.mode_tag = "bev_yellow_stop";
-    return res;
-  }
-
-  // 3) Determine Topology Compass target heading & reverse-forbidden heading
-  double goal_yaw = 0.0;
-  bool goal_yaw_active = false;
-  bool forbid_reverse_yaw = false;
-  double reverse_yaw = kPi;
-  int branch_bias = 0;
+void BevDwaPlanner::compute_topology_compass(
+  double & goal_yaw,
+  bool & goal_yaw_active,
+  bool & forbid_reverse_yaw,
+  double & reverse_yaw,
+  int & branch_bias) const
+{
+  goal_yaw = 0.0;
+  goal_yaw_active = false;
+  forbid_reverse_yaw = false;
+  reverse_yaw = kPi;
+  branch_bias = 0;
 
   switch (phase_) {
     case TopologyPhase::CRUISE_START:
@@ -3102,6 +3080,153 @@ BevDwaPlanResult BevDwaPlanner::step(
       reverse_yaw = 0.0;
       break;
   }
+}
+
+bool BevDwaPlanner::try_anti_stall_escape(
+  const VehiclePose2D & pose,
+  double dt,
+  bool yellow_ahead,
+  double kappa_star,
+  const char * mode_tag,
+  BevDwaPlanResult & io_res)
+{
+  if (!config_.enable_anti_stall_escape || yellow_ahead) {
+    return false;
+  }
+  if (escape_active_) {
+    escape_elapsed_sec_ += dt;
+    if (escape_elapsed_sec_ >= config_.escape_reverse_dur_sec) {
+      escape_active_ = false;
+      escape_elapsed_sec_ = 0.0;
+      stall_accum_sec_ = 0.0;
+      last_speed_cmd_ = 0.0;
+      return false;
+    }
+    io_res.escape_active = true;
+    io_res.linear_speed_mps = -config_.escape_reverse_speed_mps;
+    const double rk = std::abs(config_.escape_reverse_kappa);
+    const double rev_kappa = (kappa_star >= 0.0) ? -rk : +rk;
+    io_res.yaw_rate_rps = clamp_d(
+      io_res.linear_speed_mps * rev_kappa, -config_.max_yaw_rate, config_.max_yaw_rate);
+    io_res.mode_tag = mode_tag;
+    return true;
+  }
+  if (pose.valid && last_speed_cmd_ > 0.06 && std::abs(pose.linear_v) < 0.02) {
+    stall_accum_sec_ += dt;
+    if (stall_accum_sec_ >= config_.stall_detect_sec &&
+      escape_retries_used_ < config_.max_escape_retries)
+    {
+      escape_active_ = true;
+      escape_elapsed_sec_ = 0.0;
+      escape_retries_used_++;
+      io_res.escape_active = true;
+      io_res.linear_speed_mps = -config_.escape_reverse_speed_mps;
+      io_res.yaw_rate_rps = 0.0;
+      io_res.mode_tag = mode_tag;
+      return true;
+    }
+  } else {
+    stall_accum_sec_ = std::max(0.0, stall_accum_sec_ - 2.0 * dt);
+  }
+  return false;
+}
+
+void BevDwaPlanner::apply_speed_slew_and_ackermann_yaw(
+  const VehiclePose2D & pose,
+  double dt,
+  double v_target,
+  double kappa_star,
+  BevDwaPlanResult & io_res)
+{
+  const double v_clamped = clamp_d(v_target, config_.min_speed_mps, config_.max_speed_mps);
+  io_res.speed_cap_mps = v_clamped;
+
+  const double max_up = last_speed_cmd_ + config_.max_accel_mps2 * dt;
+  const double max_dn = last_speed_cmd_ - config_.max_decel_mps2 * dt;
+  double v_cmd = clamp_d(v_clamped, max_dn, max_up);
+  v_cmd = clamp_d(v_cmd, 0.0, config_.max_speed_mps);
+  last_speed_cmd_ = v_cmd;
+
+  const double k_left = std::max(0.5, config_.kappa_max_left);
+  const double k_right = std::max(0.5, config_.kappa_max_right);
+  const double v_for_steer = (v_cmd > 0.01) ? std::max(v_cmd, config_.steer_launch_v_floor) : 0.0;
+  const double abs_k = std::abs(kappa_star);
+  const double k_ref_max = (kappa_star >= 0.0) ? k_left : k_right;
+  const double k_frac = clamp_d(abs_k / std::max(0.5, k_ref_max), 0.0, 1.0);
+  const double nl_boost = 1.0 + config_.large_angle_boost_max * std::max(0.0, (k_frac - 0.35) / 0.65);
+
+  double omega_cmd = v_for_steer * kappa_star * nl_boost;
+  if (pose.valid && std::isfinite(pose.angular_w) && v_cmd > 0.05 && config_.imu_yaw_kp > 0.0) {
+    const double omega_target = v_cmd * kappa_star;
+    const double omega_imu = pose.angular_w -
+      (preflight_.gyro_calibrated ? preflight_.gyro_bias_rps : 0.0);
+    if (k_frac < 0.94) {
+      omega_cmd += config_.imu_yaw_kp * (omega_target - omega_imu);
+    }
+  }
+  omega_cmd = clamp_d(omega_cmd, -config_.max_yaw_rate, config_.max_yaw_rate);
+
+  io_res.linear_speed_mps = v_cmd;
+  io_res.yaw_rate_rps = omega_cmd;
+}
+
+BevDwaPlanResult BevDwaPlanner::step(
+  const std::array<uint8_t, kBevCells> & live_grid,
+  const VehiclePose2D & pose,
+  const std::vector<GroundDetection> & valid_digits,
+  bool yellow_ahead,
+  bool yellow_dist_valid,
+  double yellow_d_bumper_m,
+  double yellow_speed_cap_mps,
+  bool is_holding_yellow_stop,
+  double now_sec)
+{
+  BevDwaPlanResult res{};
+
+  const double dt = compute_pose_step_dt(pose, now_sec);
+
+  // 1) Clean live frame BEFORE fusing blind-zone memory, then warp & overlay live FOV
+  const auto clean_live = clean_live_grid(live_grid);
+  warp_and_fuse_bev(clean_live, pose, dt);
+  compute_distance_fields();
+
+  // 2) Measure BEV lane geometry & update self-zeroing heading compass + topology phase
+  double width_m = config_.nominal_lane_width_m;
+  double center_y_m = 0.0;
+  double visual_yaw_rad = 0.0;
+  bool clean_straight = false;
+  double straight_free_len_m = 0.0;
+  bool t_junction_right_open = false;
+  bool left_branch_open = false;
+  bool right_branch_open = false;
+  measure_bev_lane_geometry(
+    width_m, center_y_m, visual_yaw_rad, clean_straight,
+    straight_free_len_m, t_junction_right_open, left_branch_open, right_branch_open);
+
+  const bool visual_dead_end = (yellow_ahead && yellow_dist_valid) ?
+    check_bev_dead_end_ahead(yellow_d_bumper_m) : false;
+  update_topology_and_finish_state(
+    pose, dt, width_m, visual_yaw_rad, clean_straight, straight_free_len_m,
+    t_junction_right_open, left_branch_open, right_branch_open, visual_dead_end,
+    valid_digits, yellow_ahead, yellow_dist_valid, yellow_d_bumper_m,
+    is_holding_yellow_stop, now_sec, res);
+
+  // If currently holding at yellow stop line, zero velocity and skip planning
+  if (is_holding_yellow_stop) {
+    last_speed_cmd_ = 0.0;
+    stall_accum_sec_ = 0.0;
+    escape_active_ = false;
+    res.mode_tag = "bev_yellow_stop";
+    return res;
+  }
+
+  // 3) Determine Topology Compass target heading & reverse-forbidden heading
+  double goal_yaw = 0.0;
+  bool goal_yaw_active = false;
+  bool forbid_reverse_yaw = false;
+  double reverse_yaw = kPi;
+  int branch_bias = 0;
+  compute_topology_compass(goal_yaw, goal_yaw_active, forbid_reverse_yaw, reverse_yaw, branch_bias);
 
   res.goal_yaw_rad = goal_yaw;
   res.goal_yaw_active = goal_yaw_active;
@@ -3130,7 +3255,8 @@ BevDwaPlanResult BevDwaPlanner::step(
     (phase_ == TopologyPhase::FORK_T_RIGHT_TURN) ||
     (phase_ == TopologyPhase::RB1_ACTIVE) ||
     (phase_ == TopologyPhase::RB2_ACTIVE);
-  const bool yellow_near = yellow_ahead || (yellow_dist_valid && yellow_d_bumper_m < 0.95);
+  const bool yellow_near = yellow_ahead ||
+    (yellow_dist_valid && yellow_d_bumper_m < config_.yellow_digit_gate_dist_m);
   const bool allow_digit_bonus =
     (!yellow_near) && (!res.has_near_obstacle) && (!in_fork_or_t) &&
     (config_.max_digit_lateral_shift_m > 0.01) && (width_m < 0.58);
@@ -3251,7 +3377,7 @@ BevDwaPlanResult BevDwaPlanner::step(
     const double k_ff = config_.pp_curv_ff_gain * road_kappa;
     double kappa_cmd = (valid_slices >= 2) ? (k_pp + k_ff) : prev_kappa_;
     if (phase_ == TopologyPhase::FORK_T_RIGHT_TURN && straight_free_len_m < 0.40 && kappa_cmd > -1.2) {
-      kappa_cmd = std::min(kappa_cmd, -1.6);
+      kappa_cmd = std::min(kappa_cmd, config_.t_turn_min_right_kappa);
     }
     kappa_star = clamp_d(kappa_cmd, -k_right, k_left);
     prev_kappa_ = kappa_star;
@@ -3430,40 +3556,8 @@ BevDwaPlanResult BevDwaPlanner::step(
   res.chosen_candidate = chosen_snap;
 
   // 8) Level-3 Anti-Stall Escape (only if physically wedged for > stall_detect_sec away from yellow)
-  if (config_.enable_anti_stall_escape && !yellow_ahead) {
-    if (escape_active_) {
-      escape_elapsed_sec_ += dt;
-      if (escape_elapsed_sec_ >= config_.escape_reverse_dur_sec) {
-        escape_active_ = false;
-        escape_elapsed_sec_ = 0.0;
-        stall_accum_sec_ = 0.0;
-        last_speed_cmd_ = 0.0;
-      } else {
-        res.escape_active = true;
-        res.linear_speed_mps = -config_.escape_reverse_speed_mps;
-        const double rev_kappa = (kappa_star >= 0.0) ? -1.2 : +1.2;
-        res.yaw_rate_rps = clamp_d(
-          res.linear_speed_mps * rev_kappa, -config_.max_yaw_rate, config_.max_yaw_rate);
-        res.mode_tag = "bev_escape_rev";
-        return res;
-      }
-    } else if (pose.valid && last_speed_cmd_ > 0.06 && std::abs(pose.linear_v) < 0.02) {
-      stall_accum_sec_ += dt;
-      if (stall_accum_sec_ >= config_.stall_detect_sec &&
-        escape_retries_used_ < config_.max_escape_retries)
-      {
-        escape_active_ = true;
-        escape_elapsed_sec_ = 0.0;
-        escape_retries_used_++;
-        res.escape_active = true;
-        res.linear_speed_mps = -config_.escape_reverse_speed_mps;
-        res.yaw_rate_rps = 0.0;
-        res.mode_tag = "bev_escape_rev";
-        return res;
-      }
-    } else {
-      stall_accum_sec_ = std::max(0.0, stall_accum_sec_ - 2.0 * dt);
-    }
+  if (try_anti_stall_escape(pose, dt, yellow_ahead, kappa_star, "bev_escape_rev", res)) {
+    return res;
   }
 
   // 9) Single Clean Physics Speed Envelope (proactive 2-stage curve-arc slowdown!)
@@ -3551,39 +3645,7 @@ BevDwaPlanResult BevDwaPlanner::step(
     v_target = std::min(v_target, std::max(0.0, yellow_speed_cap_mps));
   }
 
-  v_target = clamp_d(v_target, config_.min_speed_mps, config_.max_speed_mps);
-  res.speed_cap_mps = v_target;
-
-  // Single monotonic asymmetric slew rate limiter
-  const double max_up = last_speed_cmd_ + config_.max_accel_mps2 * dt;
-  const double max_dn = last_speed_cmd_ - config_.max_decel_mps2 * dt;
-  double v_cmd = clamp_d(v_target, max_dn, max_up);
-  v_cmd = clamp_d(v_cmd, 0.0, config_.max_speed_mps);
-  last_speed_cmd_ = v_cmd;
-
-  // 10) Real-Car Ackermann Yaw-Rate Execution Layer (Feedforward + Launch Pre-Steer + IMU Inner Loop)
-  const double v_for_steer = (v_cmd > 0.01) ? std::max(v_cmd, config_.steer_launch_v_floor) : 0.0;
-
-  const double abs_k = std::abs(kappa_star);
-  const double k_ref_max = (kappa_star >= 0.0) ? k_left : k_right;
-  const double k_frac = clamp_d(abs_k / std::max(0.5, k_ref_max), 0.0, 1.0);
-  const double nl_boost = 1.0 + config_.large_angle_boost_max * std::max(0.0, (k_frac - 0.35) / 0.65);
-
-  double omega_cmd = v_for_steer * kappa_star * nl_boost;
-
-  if (pose.valid && std::isfinite(pose.angular_w) && v_cmd > 0.05 && config_.imu_yaw_kp > 0.0) {
-    const double omega_target = v_cmd * kappa_star;
-    const double omega_imu = pose.angular_w -
-      (preflight_.gyro_calibrated ? preflight_.gyro_bias_rps : 0.0);
-    if (k_frac < 0.94) {
-      omega_cmd += config_.imu_yaw_kp * (omega_target - omega_imu);
-    }
-  }
-
-  omega_cmd = clamp_d(omega_cmd, -config_.max_yaw_rate, config_.max_yaw_rate);
-
-  res.linear_speed_mps = v_cmd;
-  res.yaw_rate_rps = omega_cmd;
+  apply_speed_slew_and_ackermann_yaw(pose, dt, v_target, kappa_star, res);
 
   const char * mode_prefix = use_pp ? "pp_" : "bev_";
   const char * mode_suffix = "cruise";
@@ -3622,40 +3684,7 @@ BevDwaPlanResult BevDwaPlanner::step_edge_arc(
 {
   BevDwaPlanResult res{};
 
-  double dt = 0.033;
-  if (std::isfinite(now_sec) && last_step_sec_ > -1e8) {
-    const double raw_dt = now_sec - last_step_sec_;
-    if (raw_dt > 0.001 && raw_dt < 0.35) {
-      dt = raw_dt;
-    }
-  }
-
-  // Capture body-frame pose increment for digit-slot dead-reckoning
-  frame_ds_ = 0.0;
-  frame_dlat_ = 0.0;
-  frame_dyaw_ = 0.0;
-  if (has_prev_pose_ && pose.valid && dt > 0.0 && dt < 0.35) {
-    const double raw_dth = wrap_angle_rad(pose.yaw - prev_pose_.yaw);
-    const bool cross_source = (pose.source_id != 0 && prev_pose_.source_id != 0 &&
-                               pose.source_id != prev_pose_.source_id);
-    const bool yaw_spike = (dt < 0.25 && std::abs(raw_dth) > 0.55);
-    const bool use_odom_fallback = (cross_source || yaw_spike);
-    const double dth = use_odom_fallback ?
-      clamp_d(pose.angular_w * dt, -0.30, 0.30) : raw_dth;
-    const double dx_w = pose.x - prev_pose_.x;
-    const double dy_w = pose.y - prev_pose_.y;
-    const double cp = std::cos(prev_pose_.yaw);
-    const double sp = std::sin(prev_pose_.yaw);
-    double dx_prev = dx_w * cp + dy_w * sp;
-    double dy_prev = -dx_w * sp + dy_w * cp;
-    if (use_odom_fallback) {
-      dx_prev = pose.linear_v * dt;
-      dy_prev = 0.0;
-    }
-    frame_ds_ = dx_prev;
-    frame_dlat_ = dy_prev;
-    frame_dyaw_ = dth;
-  }
+  const double dt = compute_pose_step_dt(pose, now_sec);
 
   const double width_m = edge_res.valid ? edge_res.measured_lane_width_m : config_.nominal_lane_width_m;
   const double visual_yaw_rad = edge_res.valid ? edge_res.heading_err_rad : 0.0;
@@ -3665,79 +3694,12 @@ BevDwaPlanResult BevDwaPlanner::step_edge_arc(
   const bool left_branch_open = edge_res.valid && edge_res.left_branch_open;
   const bool right_branch_open = edge_res.valid && edge_res.right_branch_open;
 
-  update_heading_and_topology(
-    pose, dt, width_m, visual_yaw_rad, clean_straight,
-    straight_free_len_m, t_junction_right_open, is_holding_yellow_stop);
-
-  update_yellow_visual_state(yellow_ahead, yellow_dist_valid, yellow_d_bumper_m);
-
-  if (yellow_ahead && yellow_dist_valid) {
-    res.visual_dead_end_ahead = edge_res.edge_dead_end_ahead;
-    const bool yaw_armed = (cum_abs_yaw_rad_ >= config_.finish_min_cum_yaw_rad);
-    res.is_finish_line = (res.visual_dead_end_ahead && yaw_armed && total_arc_m_ >= 6.5) ||
-      (total_arc_m_ >= config_.finish_force_dist_m);
-  }
-
-  if (is_holding_yellow_stop || width_m > 0.54 || left_branch_open || right_branch_open) {
-    update_fork_votes(valid_digits, is_holding_yellow_stop);
-  }
-
-  const bool waiting_decision_phase =
-    (phase_ == TopologyPhase::CRUISE_START) ||
-    (phase_ == TopologyPhase::RB1_APPROACH) ||
-    (phase_ == TopologyPhase::RB2_APPROACH);
-  if (waiting_decision_phase && !is_holding_yellow_stop && !yellow_ahead) {
-    const bool dual_branch = left_branch_open && right_branch_open;
-    if (dual_branch) {
-      split_dual_branch_frames_ = std::min(split_dual_branch_frames_ + 1, 3);
-    } else {
-      split_dual_branch_frames_ = 0;
-    }
-    const bool split_open = (split_dual_branch_frames_ >= 3) && (width_m > 0.56);
-    const bool votes_ready =
-      (best_left_votes_ >= config_.fork_min_votes) ||
-      (best_right_votes_ >= config_.fork_min_votes);
-    if (split_open && votes_ready) {
-      finalize_fork_decision();
-    } else if (split_open) {
-      if (config_.track_mode == "roundabout") {
-        if (phase_ == TopologyPhase::RB1_APPROACH && total_arc_m_ > 0.35 && width_m > 0.60) {
-          committed_branch_ = +1;
-          phase_ = TopologyPhase::RB1_ACTIVE;
-          phase_arc_m_ = 0.0;
-          phase_abs_yaw_rad_ = 0.0;
-        } else if (phase_ == TopologyPhase::RB2_APPROACH && phase_arc_m_ > 0.35 && width_m > 0.60) {
-          committed_branch_ = +1;
-          phase_ = TopologyPhase::RB2_ACTIVE;
-          phase_arc_m_ = 0.0;
-          phase_abs_yaw_rad_ = 0.0;
-        }
-      } else if (phase_ == TopologyPhase::CRUISE_START && total_arc_m_ > 1.80 && width_m > 0.60) {
-        committed_branch_ = +1;
-        phase_ = TopologyPhase::FORK_RIGHT_ENTER;
-        phase_arc_m_ = 0.0;
-        phase_abs_yaw_rad_ = 0.0;
-      }
-    }
-  }
-
-  res.phase = phase_;
-  res.committed_branch = committed_branch_;
-  res.rel_yaw_rad = rel_yaw_rad_;
-  res.measured_lane_width_m = width_m;
-  res.straight_free_len_m = straight_free_len_m;
-  res.fork_left_digit = best_left_digit_;
-  res.fork_left_votes = best_left_votes_;
-  res.fork_right_digit = best_right_digit_;
-  res.fork_right_votes = best_right_votes_;
-
-  if (pose.valid) {
-    prev_pose_ = pose;
-    has_prev_pose_ = true;
-  }
-  if (std::isfinite(now_sec)) {
-    last_step_sec_ = now_sec;
-  }
+  update_topology_and_finish_state(
+    pose, dt, width_m, visual_yaw_rad, clean_straight, straight_free_len_m,
+    t_junction_right_open, left_branch_open, right_branch_open,
+    edge_res.edge_dead_end_ahead,
+    valid_digits, yellow_ahead, yellow_dist_valid, yellow_d_bumper_m,
+    is_holding_yellow_stop, now_sec, res);
 
   if (is_holding_yellow_stop) {
     last_speed_cmd_ = 0.0;
@@ -3749,45 +3711,12 @@ BevDwaPlanResult BevDwaPlanner::step_edge_arc(
 
   double goal_yaw = 0.0;
   bool goal_yaw_active = false;
-  int branch_bias = active_branch_bias();
-  switch (phase_) {
-    case TopologyPhase::FORK_RIGHT_ENTER:
-      goal_yaw = -0.5 * kPi;
-      goal_yaw_active = (phase_arc_m_ >= 0.20);
-      break;
-    case TopologyPhase::FORK_RIGHT_STEM:
-      goal_yaw = -0.5 * kPi;
-      goal_yaw_active = true;
-      break;
-    case TopologyPhase::FORK_T_RIGHT_TURN:
-      goal_yaw = kPi;
-      goal_yaw_active = true;
-      break;
-    case TopologyPhase::FORK_LEFT_UTURN:
-      if (std::abs(wrap_angle_rad(rel_yaw_rad_ - kPi)) < 0.85 && cum_abs_yaw_rad_ > 1.8) {
-        goal_yaw = kPi;
-        goal_yaw_active = true;
-      }
-      break;
-    case TopologyPhase::RB1_ACTIVE:
-      if (phase_abs_yaw_rad_ > 0.75) {
-        goal_yaw = 0.0;
-        goal_yaw_active = true;
-      }
-      break;
-    case TopologyPhase::RB2_ACTIVE:
-      if (phase_abs_yaw_rad_ > 0.75) {
-        goal_yaw = kPi;
-        goal_yaw_active = true;
-      }
-      break;
-    case TopologyPhase::RB2_EXIT:
-      goal_yaw = kPi;
-      goal_yaw_active = true;
-      break;
-    default:
-      break;
-  }
+  bool forbid_reverse_yaw = false;
+  double reverse_yaw = kPi;
+  int branch_bias = 0;
+  compute_topology_compass(goal_yaw, goal_yaw_active, forbid_reverse_yaw, reverse_yaw, branch_bias);
+  (void)forbid_reverse_yaw;
+  (void)reverse_yaw;
   res.goal_yaw_rad = goal_yaw;
   res.goal_yaw_active = goal_yaw_active;
 
@@ -3800,7 +3729,8 @@ BevDwaPlanResult BevDwaPlanner::step_edge_arc(
     (phase_ == TopologyPhase::FORK_T_RIGHT_TURN) ||
     (phase_ == TopologyPhase::RB1_ACTIVE) ||
     (phase_ == TopologyPhase::RB2_ACTIVE);
-  const bool yellow_near = yellow_ahead || (yellow_dist_valid && yellow_d_bumper_m < 0.95);
+  const bool yellow_near = yellow_ahead ||
+    (yellow_dist_valid && yellow_d_bumper_m < config_.yellow_digit_gate_dist_m);
   const bool allow_digit_bonus =
     (!yellow_near) && (!res.has_near_obstacle) && (!in_fork_or_t) &&
     (config_.max_digit_lateral_shift_m > 0.01) && (width_m < 0.58);
@@ -3848,7 +3778,7 @@ BevDwaPlanResult BevDwaPlanner::step_edge_arc(
 
   double Ld = clamp_d(
     config_.pp_lookahead_base_m + config_.pp_lookahead_speed_gain * std::max(0.0, v_meas),
-    0.16, 0.42);
+    config_.pp_lookahead_min_m, config_.pp_lookahead_max_m);
   if (res.has_near_obstacle) {
     Ld = std::min(Ld, 0.26);
   }
@@ -3858,7 +3788,6 @@ BevDwaPlanResult BevDwaPlanner::step_edge_arc(
   bool has_target = false;
   if (edge_res.valid && !edge_res.centerline.empty()) {
     const auto & cl = edge_res.centerline;
-    // Apply digit lateral shift if active
     auto y_with_digit = [&](size_t idx) -> double {
       double y_val = cl[idx].y_m;
       if (hud_hit_digit > 0) {
@@ -3895,8 +3824,7 @@ BevDwaPlanResult BevDwaPlanner::step_edge_arc(
   }
 
   // Bumper-frame geometric Pure Pursuit: since centerline (tx, ty) is measured from the
-  // front bumper origin, using (tx + L_r)^2 without shifting the road origin attenuates
-  // tight-curve gain by ~6x. Bumper-origin chord curvature matches 1/R directly!
+  // front bumper origin, bumper-origin chord curvature matches 1/R directly.
   const double dx = tx;
   const double dy = ty;
   const double k_pp = (2.0 * dy) / std::max(0.03, dx * dx + dy * dy);
@@ -3910,7 +3838,7 @@ BevDwaPlanResult BevDwaPlanner::step_edge_arc(
 
   double kappa_cmd = (edge_res.valid && has_target) ? (k_pp + k_ff) : prev_kappa_;
   if (phase_ == TopologyPhase::FORK_T_RIGHT_TURN && straight_free_len_m < 0.42 && kappa_cmd > -1.2) {
-    kappa_cmd = std::min(kappa_cmd, -1.6);
+    kappa_cmd = std::min(kappa_cmd, config_.t_turn_min_right_kappa);
   }
   const double kappa_star = clamp_d(kappa_cmd, -k_right, k_left);
   prev_kappa_ = kappa_star;
@@ -3947,40 +3875,8 @@ BevDwaPlanResult BevDwaPlanner::step_edge_arc(
   res.kappa_digit_shift = hud_digit_shift_m;
 
   // Anti-stall escape
-  if (config_.enable_anti_stall_escape && !yellow_ahead) {
-    if (escape_active_) {
-      escape_elapsed_sec_ += dt;
-      if (escape_elapsed_sec_ >= config_.escape_reverse_dur_sec) {
-        escape_active_ = false;
-        escape_elapsed_sec_ = 0.0;
-        stall_accum_sec_ = 0.0;
-        last_speed_cmd_ = 0.0;
-      } else {
-        res.escape_active = true;
-        res.linear_speed_mps = -config_.escape_reverse_speed_mps;
-        const double rev_kappa = (kappa_star >= 0.0) ? -1.2 : +1.2;
-        res.yaw_rate_rps = clamp_d(
-          res.linear_speed_mps * rev_kappa, -config_.max_yaw_rate, config_.max_yaw_rate);
-        res.mode_tag = "edge_escape_rev";
-        return res;
-      }
-    } else if (pose.valid && last_speed_cmd_ > 0.06 && std::abs(pose.linear_v) < 0.02) {
-      stall_accum_sec_ += dt;
-      if (stall_accum_sec_ >= config_.stall_detect_sec &&
-        escape_retries_used_ < config_.max_escape_retries)
-      {
-        escape_active_ = true;
-        escape_elapsed_sec_ = 0.0;
-        escape_retries_used_++;
-        res.escape_active = true;
-        res.linear_speed_mps = -config_.escape_reverse_speed_mps;
-        res.yaw_rate_rps = 0.0;
-        res.mode_tag = "edge_escape_rev";
-        return res;
-      }
-    } else {
-      stall_accum_sec_ = std::max(0.0, stall_accum_sec_ - 2.0 * dt);
-    }
+  if (try_anti_stall_escape(pose, dt, yellow_ahead, kappa_star, "edge_escape_rev", res)) {
+    return res;
   }
 
   // Speed Envelope: proactive centripetal curve slowdown using road_kappa + k_cmd
@@ -4040,35 +3936,7 @@ BevDwaPlanResult BevDwaPlanner::step_edge_arc(
     v_target = std::min(v_target, std::max(0.0, yellow_speed_cap_mps));
   }
 
-  v_target = clamp_d(v_target, config_.min_speed_mps, config_.max_speed_mps);
-  res.speed_cap_mps = v_target;
-
-  const double max_up = last_speed_cmd_ + config_.max_accel_mps2 * dt;
-  const double max_dn = last_speed_cmd_ - config_.max_decel_mps2 * dt;
-  double v_cmd = clamp_d(v_target, max_dn, max_up);
-  v_cmd = clamp_d(v_cmd, 0.0, config_.max_speed_mps);
-  last_speed_cmd_ = v_cmd;
-
-  // Ackermann Yaw-Rate Execution Layer + IMU Inner Loop
-  const double v_for_steer = (v_cmd > 0.01) ? std::max(v_cmd, config_.steer_launch_v_floor) : 0.0;
-  const double abs_k = std::abs(kappa_star);
-  const double k_ref_max = (kappa_star >= 0.0) ? k_left : k_right;
-  const double k_frac = clamp_d(abs_k / std::max(0.5, k_ref_max), 0.0, 1.0);
-  const double nl_boost = 1.0 + config_.large_angle_boost_max * std::max(0.0, (k_frac - 0.35) / 0.65);
-
-  double omega_cmd = v_for_steer * kappa_star * nl_boost;
-  if (pose.valid && std::isfinite(pose.angular_w) && v_cmd > 0.05 && config_.imu_yaw_kp > 0.0) {
-    const double omega_target = v_cmd * kappa_star;
-    const double omega_imu = pose.angular_w -
-      (preflight_.gyro_calibrated ? preflight_.gyro_bias_rps : 0.0);
-    if (k_frac < 0.94) {
-      omega_cmd += config_.imu_yaw_kp * (omega_target - omega_imu);
-    }
-  }
-  omega_cmd = clamp_d(omega_cmd, -config_.max_yaw_rate, config_.max_yaw_rate);
-
-  res.linear_speed_mps = v_cmd;
-  res.yaw_rate_rps = omega_cmd;
+  apply_speed_slew_and_ackermann_yaw(pose, dt, v_target, kappa_star, res);
 
   const char * mode_suffix = "cruise";
   if (!has_hard) {

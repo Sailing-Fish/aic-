@@ -577,6 +577,7 @@ struct BrainInstance
     bev_cfg.digit_approach_speed_mps = digit_approach_speed_mps;
     bev_cfg.finish_min_cum_yaw_rad =
       (finish_min_cum_yaw_rad > 0.1) ? finish_min_cum_yaw_rad : 2.2;
+    bev_cfg.finish_min_dist_m = fg_cfg.finish_min_dist_m;
     bev_cfg.finish_force_dist_m = finish_force_dist_m;
     bev_cfg.yellow_rearm_dist_m = yellow_rearm_dist_m;
     bev_cfg.enable_anti_stall_escape = enable_anti_stall_escape;

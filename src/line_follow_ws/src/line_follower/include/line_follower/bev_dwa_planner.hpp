@@ -169,8 +169,16 @@ struct BevDwaConfig
 
   // Finish gate (zero yellow-count dependence; immune to random yellow lines & +/-25% odom drift)
   double finish_min_cum_yaw_rad{2.2};
+  double finish_min_dist_m{6.5};
   double finish_force_dist_m{11.5};
   double yellow_rearm_dist_m{0.25};
+
+  // Edge-Arc / corridor strategy thresholds (configurable instead of hardcoded literals)
+  double yellow_digit_gate_dist_m{0.95};
+  double t_turn_min_right_kappa{-1.6};
+  double escape_reverse_kappa{1.2};
+  double pp_lookahead_min_m{0.16};
+  double pp_lookahead_max_m{0.42};
 
   // Anti-stall Level-3 escape
   bool enable_anti_stall_escape{true};
@@ -499,6 +507,49 @@ private:
     double & out_min_obs_clr_m) const;
 
   double sample_dist_field(const std::array<float, kBevCells> & field, double d_m, double y_m) const;
+
+  double compute_pose_step_dt(const VehiclePose2D & pose, double now_sec);
+
+  void update_topology_and_finish_state(
+    const VehiclePose2D & pose,
+    double dt,
+    double width_m,
+    double visual_yaw_rad,
+    bool clean_straight,
+    double straight_free_len_m,
+    bool t_junction_right_open,
+    bool left_branch_open,
+    bool right_branch_open,
+    bool visual_dead_end_ahead,
+    const std::vector<GroundDetection> & valid_digits,
+    bool yellow_ahead,
+    bool yellow_dist_valid,
+    double yellow_d_bumper_m,
+    bool is_holding_yellow_stop,
+    double now_sec,
+    BevDwaPlanResult & io_res);
+
+  void compute_topology_compass(
+    double & goal_yaw,
+    bool & goal_yaw_active,
+    bool & forbid_reverse_yaw,
+    double & reverse_yaw,
+    int & branch_bias) const;
+
+  bool try_anti_stall_escape(
+    const VehiclePose2D & pose,
+    double dt,
+    bool yellow_ahead,
+    double kappa_star,
+    const char * mode_tag,
+    BevDwaPlanResult & io_res);
+
+  void apply_speed_slew_and_ackermann_yaw(
+    const VehiclePose2D & pose,
+    double dt,
+    double v_target,
+    double kappa_star,
+    BevDwaPlanResult & io_res);
 
   BevDwaConfig config_{};
   PreFlightStatus preflight_{};

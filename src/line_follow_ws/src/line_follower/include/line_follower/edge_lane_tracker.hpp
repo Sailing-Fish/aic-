@@ -157,6 +157,8 @@ public:
   void reset();
 
   // Crawl road borders on raw BGR8 image and solve 2D curve arc + obstacle bypass.
+  // Set finalize_obstacles = false when obstacles will be extracted from the crawled span
+  // and applied afterward via a single apply_red_obstacles() call.
   EdgeLaneResult track(
     const uint8_t * bgr_data,
     int img_w,
@@ -168,7 +170,8 @@ public:
     const std::vector<EdgeObstacleBox> & red_obstacles,
     int branch_bias,
     bool force_right_t_turn,
-    double dt_sec = 0.033);
+    double dt_sec = 0.033,
+    bool finalize_obstacles = true);
 
   // Re-apply zero-memory red obstacle bypass & corridor slice update onto an existing
   // EdgeLaneResult (used when red obstacles are extracted using the crawled road span).

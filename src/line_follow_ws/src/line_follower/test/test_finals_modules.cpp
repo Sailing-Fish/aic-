@@ -1911,6 +1911,109 @@ void test_edge_lane_tracker_and_arc_solver()
   const auto rmid = tracker.track(
     straight_img.data(), W, H, W * 3, proj, {}, finish_cue, {}, 0, false, 0.033);
   CHECK(!rmid.edge_dead_end_ahead);
+
+  // 5) Bottom nose-shadow + mid-road yellow tape regression (real-car failure case)
+  {
+    std::vector<uint8_t> shadow_img(static_cast<size_t>(W * H * 3), 0);
+    for (int v = 0; v < H; ++v) {
+      for (int u = 0; u < W; ++u) {
+        double d = 0.0, y = 0.0;
+        uint8_t b = 145, g = 145, r = 145;
+        if (proj.pixel_to_ground(static_cast<double>(u), static_cast<double>(v), d, y)) {
+          if (v >= 385 && v <= 405 && std::abs(y) <= 0.21) {
+            b = 40; g = 130; r = 155;  // real-car yellow tape
+          } else if (std::abs(y) <= 0.215) {
+            const uint8_t lum = (v >= 435) ? 105 : 155;  // nose shadow dims bottom 45 rows!
+            b = lum; g = lum; r = lum;
+          } else if (std::abs(y) <= 0.245) {
+            b = 20; g = 20; r = 20;
+          } else if (std::abs(y) <= 0.42) {
+            b = 120; g = 60; r = 45;
+          }
+        }
+        const size_t idx = static_cast<size_t>((v * W + u) * 3);
+        shadow_img[idx + 0] = b;
+        shadow_img[idx + 1] = g;
+        shadow_img[idx + 2] = r;
+      }
+    }
+    EdgeYellowCue mid_cue{};
+    mid_cue.detected = true;
+    mid_cue.d_bumper_m = 0.16;
+    mid_cue.bbox = {10, 385, W - 20, 20};
+    tracker.reset();
+    const auto r_sh = tracker.track(
+      shadow_img.data(), W, H, W * 3, proj, {}, mid_cue, {}, 0, false, 0.033);
+    CHECK(r_sh.valid);
+    CHECK(r_sh.centerline.size() >= 10U);
+    CHECK(!r_sh.edge_dead_end_ahead);
+    CHECK(r_sh.black_yellow_ratio < 0.15);
+    CHECK(r_sh.row_u_min[479] >= 0);
+  }
+
+  // 6) Exposure sweep (0.55x dark & 1.45x bright)
+  for (double gain : {0.55, 1.45}) {
+    std::vector<uint8_t> exp_img(straight_img.size(), 0);
+    for (size_t i = 0; i < straight_img.size(); ++i) {
+      const double scaled = std::round(static_cast<double>(straight_img[i]) * gain);
+      exp_img[i] = static_cast<uint8_t>(std::max(0.0, std::min(255.0, scaled)));
+    }
+    tracker.reset();
+    const auto r_exp = tracker.track(
+      exp_img.data(), W, H, W * 3, proj, {}, EdgeYellowCue{}, {}, 0, false, 0.033);
+    CHECK(r_exp.valid);
+    CHECK(r_exp.measured_lane_width_m >= 0.36 && r_exp.measured_lane_width_m <= 0.50);
+  }
+
+  // 7) Close-range Black+Yellow finish-line detection (independent of crawl early exit)
+  {
+    std::vector<uint8_t> close_fin(static_cast<size_t>(W * H * 3), 0);
+    for (int v = 0; v < H; ++v) {
+      for (int u = 0; u < W; ++u) {
+        double d = 0.0, y = 0.0;
+        uint8_t b = 120, g = 60, r = 45;
+        if (proj.pixel_to_ground(static_cast<double>(u), static_cast<double>(v), d, y)) {
+          if (v >= 390 && v <= 410 && std::abs(y) <= 0.21) {
+            b = 40; g = 130; r = 155;  // yellow bar
+          } else if (v > 410 && std::abs(y) <= 0.215) {
+            b = 150; g = 150; r = 150;  // white approach
+          } else if (v >= 372 && v < 390 && std::abs(y) <= 0.24) {
+            b = 22; g = 22; r = 22;     // black end line right above yellow
+          } else if (v < 372) {
+            b = 130; g = 60; r = 40;    // blue mat beyond finish
+          }
+        }
+        const size_t idx = static_cast<size_t>((v * W + u) * 3);
+        close_fin[idx + 0] = b;
+        close_fin[idx + 1] = g;
+        close_fin[idx + 2] = r;
+      }
+    }
+    EdgeYellowCue close_cue{};
+    close_cue.detected = true;
+    close_cue.d_bumper_m = 0.16;
+    close_cue.bbox = {40, 390, W - 80, 20};
+    tracker.reset();
+    const auto r_cf = tracker.track(
+      close_fin.data(), W, H, W * 3, proj, {}, close_cue, {}, 0, false, 0.033);
+    CHECK(r_cf.edge_dead_end_ahead);
+    CHECK(r_cf.black_yellow_ratio >= 0.60);
+  }
+
+  // 8) Deferred finalize_obstacles = false parity test
+  {
+    EdgeLaneTracker t1;
+    EdgeLaneTracker t2;
+    const EdgeObstacleBox obs{0.35, 0.48, 0.02, 0.14, false};
+    const auto r1 = t1.track(
+      straight_img.data(), W, H, W * 3, proj, {}, EdgeYellowCue{}, {obs}, 0, false, 0.033, true);
+    auto r2 = t2.track(
+      straight_img.data(), W, H, W * 3, proj, {}, EdgeYellowCue{}, {}, 0, false, 0.033, false);
+    t2.apply_red_obstacles({obs}, proj, 0.033, r2);
+    CHECK(r1.valid && r2.valid);
+    CHECK(r1.centerline.size() == r2.centerline.size());
+    CHECK(std::abs(r1.kappa_road - r2.kappa_road) < 1e-9);
+  }
 }
 
 }  // namespace

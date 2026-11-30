@@ -1115,6 +1115,18 @@ cv::Mat BevMapper::render_edge_arc_inset(
   }
   cv::putText(vis, txt2, cv::Point(6, 28), cv::FONT_HERSHEY_SIMPLEX, 0.33, cv::Scalar(160, 255, 190), 1);
 
+  if (yellow_visible) {
+    char txt3[48];
+    const int by_pct = static_cast<int>(std::round(edge_res.black_yellow_ratio * 100.0));
+    if (edge_res.edge_dead_end_ahead) {
+      std::snprintf(txt3, sizeof(txt3), "BY=%d%% FINISH", by_pct);
+      cv::putText(vis, txt3, cv::Point(6, 42), cv::FONT_HERSHEY_SIMPLEX, 0.33, cv::Scalar(80, 90, 255), 1);
+    } else {
+      std::snprintf(txt3, sizeof(txt3), "BY=%d%%", by_pct);
+      cv::putText(vis, txt3, cv::Point(6, 42), cv::FONT_HERSHEY_SIMPLEX, 0.33, cv::Scalar(0, 235, 255), 1);
+    }
+  }
+
   if (preflight.checked && !preflight.homography_ok) {
     cv::rectangle(vis, cv::Point(0, inset_size - 18), cv::Point(inset_size, inset_size), cv::Scalar(0, 0, 200), -1);
     cv::putText(
