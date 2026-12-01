@@ -54,7 +54,7 @@ line_follower_node:
     edge_glare_row_jump_px: 45
     cone_bypass_wall_margin_m: 0.036
     cone_curve_inside_bias_m: 0.08
-    cone_bypass_lead_in_m: 0.32
+    cone_bypass_lead_in_m: 0.42
     cone_bypass_hold_after_m: 0.18
     cone_bypass_decay_rate_mps: 0.45
     cone_min_intrusion_m: 0.03

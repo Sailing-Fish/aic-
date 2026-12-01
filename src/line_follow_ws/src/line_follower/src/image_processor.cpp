@@ -490,7 +490,8 @@ std::optional<SegmentedFrame> ImageProcessor::segment(
           const double d0 = std::hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
           const double d1 = std::hypot(pts[2].x - pts[1].x, pts[2].y - pts[1].y);
           const cv::Point2f e = (d0 >= d1) ? (pts[1] - pts[0]) : (pts[2] - pts[1]);
-          const double cos_horiz = std::abs(e.x) / std::max(1e-3, std::hypot(e.x, e.y));
+          const double cos_horiz =
+            std::abs(e.x) / std::max(1e-3, static_cast<double>(std::hypot(e.x, e.y)));
           if (rot_aspect >= config_.yellow_min_aspect_ratio && long_side >= min_w &&
             cos_horiz >= 0.57)
           {

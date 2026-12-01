@@ -206,9 +206,10 @@ struct BevDwaConfig
   // Pre-collision short reverse-and-realign for imminent front-bumper obstacles
   bool enable_obs_realign_reverse{true};
   double obs_realign_trigger_dist_m{0.17};
-  double obs_realign_lat_margin_m{0.025};
+  double obs_realign_lat_margin_m{0.020};
   double obs_realign_min_dur_sec{0.50};
   double obs_realign_max_dur_sec{0.85};
+  double obs_realign_max_rev_dist_m{0.14};
   double obs_realign_cooldown_sec{0.80};
   int obs_realign_max_retries{2};
 
@@ -470,6 +471,7 @@ private:
     int & branch_bias) const;
 
   bool try_pre_collision_obs_realign(
+    const VehiclePose2D & pose,
     const EdgeLaneResult & edge_res,
     double dt,
     bool yellow_ahead,
@@ -522,6 +524,7 @@ private:
     double half_len_m{0.07};
     double half_w_m{0.07};
     bool is_no_entry{false};
+    int no_entry_votes{0};
     int pass_side{0};
     int obs_count{1};
     int miss_frames{0};
@@ -613,11 +616,17 @@ private:
   // Pre-collision short reverse-and-realign state
   bool obs_realign_active_{false};
   double obs_realign_elapsed_sec_{0.0};
+  double obs_realign_rev_dist_m_{0.0};
   double obs_realign_cooldown_rem_{0.0};
   double obs_realign_clear_arc_m_{0.0};
   int obs_realign_retries_used_{0};
   int obs_realign_pass_side_{0};
   double obs_realign_rev_kappa_{0.0};
+
+  // Short-term curve curvature memory (survives close cone occlusion inside single-lane bends)
+  double curve_mem_k_{0.0};
+  double curve_mem_age_sec_{99.0};
+  double curve_straight_sec_{0.0};
 
   // Hysteresis memory for primary obstacle bypass side (+1 = pass left, -1 = pass right, 0 = none)
   int prev_obs_pass_side_{0};

@@ -359,7 +359,7 @@ void LineFollowerNode::declare_parameters()
   this->declare_parameter("edge_glare_row_jump_px", 45);
   this->declare_parameter("cone_bypass_wall_margin_m", 0.032);
   this->declare_parameter("cone_curve_inside_bias_m", 0.08);
-  this->declare_parameter("cone_bypass_lead_in_m", 0.28);
+  this->declare_parameter("cone_bypass_lead_in_m", 0.42);
   this->declare_parameter("cone_bypass_hold_after_m", 0.18);
   this->declare_parameter("cone_bypass_decay_rate_mps", 0.45);
   this->declare_parameter("cone_min_intrusion_m", 0.03);
@@ -1637,9 +1637,7 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
     const double cur_v = track_state_machine_.state().odom_seen ?
       track_state_machine_.state().odom_speed : motion_state_.last_linear;
     const bool img_dead_end = result_opt && result_opt->yellow_has_dead_end_ahead;
-    const bool bev_dead_end = use_edge_arc ?
-      edge_res.edge_dead_end_ahead :
-      (yellow_dist_valid && bev_dwa_planner_.check_bev_dead_end_ahead(yellow_d_bumper_m));
+    const bool bev_dead_end = use_edge_arc && edge_res.edge_dead_end_ahead;
     const bool dead_end = img_dead_end || bev_dead_end;
 
     const YellowStopAdvice yellow_advice = finish_guard_.evaluate_yellow_stop(

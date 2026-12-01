@@ -201,11 +201,16 @@ void BevDwaPlanner::reset(double now_sec, const VehiclePose2D & start_pose)
 
   obs_realign_active_ = false;
   obs_realign_elapsed_sec_ = 0.0;
+  obs_realign_rev_dist_m_ = 0.0;
   obs_realign_cooldown_rem_ = 0.0;
   obs_realign_clear_arc_m_ = 0.0;
   obs_realign_retries_used_ = 0;
   obs_realign_pass_side_ = 0;
   obs_realign_rev_kappa_ = 0.0;
+
+  curve_mem_k_ = 0.0;
+  curve_mem_age_sec_ = 99.0;
+  curve_straight_sec_ = 0.0;
 
   prev_obs_pass_side_ = 0;
   prev_obs_d_ = 0.0;
@@ -600,6 +605,7 @@ void BevDwaPlanner::notify_yellow_stop_triggered(double now_sec)
   escape_locked_rev_kappa_ = 0.0;
   obs_realign_active_ = false;
   obs_realign_elapsed_sec_ = 0.0;
+  obs_realign_rev_dist_m_ = 0.0;
 }
 
 void BevDwaPlanner::update_yellow_visual_state(
@@ -1320,6 +1326,43 @@ void BevDwaPlanner::update_ego_obstacle_queue(
   const EdgeLaneResult & edge_res)
 {
   const double L_r = std::max(0.05, config_.rear_axle_to_bumper_m);
+  const double dt_u = clamp_d(edge_frame_dt_, 0.01, 0.20);
+
+  // Short-term curve curvature memory (survives close cone occlusion inside single-lane bends)
+  if (edge_res.valid) {
+    double live_k = (std::abs(edge_res.kappa_near) > 0.35) ?
+      edge_res.kappa_near : edge_res.kappa_far;
+    if (std::abs(live_k) <= 0.35 && edge_res.centerline.size() >= 6U) {
+      live_k = edge_res.kappa_road;
+    }
+    if (std::abs(live_k) >= 0.65 && edge_res.measured_lane_width_m < 0.54) {
+      curve_mem_k_ = (curve_mem_age_sec_ < 0.80 && curve_mem_k_ * live_k > 0.0) ?
+        (0.5 * curve_mem_k_ + 0.5 * live_k) : live_k;
+      curve_mem_age_sec_ = 0.0;
+      curve_straight_sec_ = 0.0;
+    } else {
+      curve_mem_age_sec_ = std::min(99.0, curve_mem_age_sec_ + dt_u);
+      if (std::abs(live_k) < 0.35 && edge_res.centerline.size() >= 8U &&
+        !edge_res.left_metric.empty() && !edge_res.right_metric.empty())
+      {
+        curve_straight_sec_ += dt_u;
+        if (curve_straight_sec_ >= 0.25) {
+          curve_mem_k_ = 0.0;
+          curve_mem_age_sec_ = 99.0;
+        }
+      } else {
+        curve_straight_sec_ = 0.0;
+      }
+      if (curve_mem_age_sec_ > 0.80) {
+        curve_mem_k_ = 0.0;
+      }
+    }
+  } else {
+    curve_mem_age_sec_ = std::min(99.0, curve_mem_age_sec_ + dt_u);
+    if (curve_mem_age_sec_ > 0.80) {
+      curve_mem_k_ = 0.0;
+    }
+  }
 
   // Step A: Propagate every tracked obstacle around the rear axle using (frame_ds_, frame_dlat_, frame_dyaw_)
   for (auto & s : ego_obstacles_) {
@@ -1366,10 +1409,10 @@ void BevDwaPlanner::update_ego_obstacle_queue(
       if (s.obs_count >= 2) {
         s.confirmed = true;
       }
-      if (s.is_no_entry != obs.is_no_entry) {
-        // Striped 3D cones occasionally flicker flat/tall across frames: never keep a split duplicate;
-        // prefer cone identity unless consistently confirmed flat.
-        s.is_no_entry = (s.is_no_entry && obs.is_no_entry);
+      if (!obs.touches_frame_border) {
+        s.no_entry_votes = obs.is_no_entry ?
+          std::min(s.no_entry_votes + 1, 5) : std::max(s.no_entry_votes - 2, 0);
+        s.is_no_entry = (s.no_entry_votes >= 2);
       }
       // Reject clipped/too-close cone ground projections so cropped blobs never warp true pose!
       const bool trust_obs = !obs.touches_frame_border && (obs.is_no_entry || d_mid >= 0.22);
@@ -1400,6 +1443,7 @@ void BevDwaPlanner::update_ego_obstacle_queue(
         ns.half_len_m = hl;
         ns.half_w_m = hw;
         ns.is_no_entry = obs.is_no_entry;
+        ns.no_entry_votes = obs.is_no_entry ? 1 : 0;
         ns.obs_count = 1;
         ns.miss_frames = 0;
         ns.confirmed = false;
@@ -1410,12 +1454,30 @@ void BevDwaPlanner::update_ego_obstacle_queue(
   }
 
   // Step C: Mid-range adaptive pass_side (with hysteresis), locking cleanly before commit
+  const bool in_split_phase =
+    (phase_ == TopologyPhase::FORK_RIGHT_ENTER) ||
+    (phase_ == TopologyPhase::FORK_LEFT_UTURN) ||
+    (phase_ == TopologyPhase::RB1_ACTIVE) ||
+    (phase_ == TopologyPhase::RB2_ACTIVE);
+  const bool narrow_single_lane =
+    edge_res.valid && !in_split_phase &&
+    (edge_res.measured_lane_width_m < 0.54) && (edge_res.far_lane_width_m < 0.56);
+  const double cl_len = edge_res.centerline.empty() ? 0.0 : edge_res.centerline.back().s_m;
+  const bool view_occluded_short = (cl_len < 0.38);
+
   for (auto & s : ego_obstacles_) {
+    const double mem_k =
+      (narrow_single_lane && !s.is_no_entry && view_occluded_short && curve_mem_age_sec_ <= 0.80) ?
+      curve_mem_k_ : 0.0;
     double est_k = (s.d_center_m < 0.42) ? edge_res.kappa_near : edge_res.kappa_far;
     if (std::abs(est_k) <= 0.35 && std::abs(edge_res.kappa_far) > 0.55) {
       est_k = edge_res.kappa_far;
     }
-    const double est_bend_k = (std::abs(est_k) > 0.35) ? est_k : road_kappa_clean;
+    double est_bend_k = (std::abs(est_k) > 0.35) ? est_k : road_kappa_clean;
+    if (std::abs(est_bend_k) <= 0.35 && std::abs(mem_k) >= 0.65) {
+      est_bend_k = mem_k;
+    }
+
     const bool counter_curve_lock =
       (est_bend_k > 0.65 && s.pass_side < 0) || (est_bend_k < -0.65 && s.pass_side > 0);
     const double lock_dist = (std::abs(est_bend_k) > 0.60) ? 0.24 : 0.38;
@@ -1444,7 +1506,10 @@ void BevDwaPlanner::update_ego_obstacle_queue(
     if (std::abs(local_k) <= 0.35 && std::abs(edge_res.kappa_far) > 0.55) {
       local_k = edge_res.kappa_far;
     }
-    const double bend_k = (std::abs(local_k) > 0.35) ? local_k : road_kappa_clean;
+    double bend_k = (std::abs(local_k) > 0.35) ? local_k : road_kappa_clean;
+    if (std::abs(bend_k) <= 0.35 && std::abs(mem_k) >= 0.65) {
+      bend_k = mem_k;
+    }
     const double nom_w = std::max(0.38, config_.nominal_lane_width_m);
     double eff_y_l = best_cp->y_raw_left;
     double eff_y_r = best_cp->y_raw_right;
@@ -1732,6 +1797,7 @@ void BevDwaPlanner::compute_topology_compass(
 }
 
 bool BevDwaPlanner::try_pre_collision_obs_realign(
+  const VehiclePose2D & pose,
   const EdgeLaneResult & edge_res,
   double dt,
   bool yellow_ahead,
@@ -1744,26 +1810,57 @@ bool BevDwaPlanner::try_pre_collision_obs_realign(
 {
   obs_realign_cooldown_rem_ = std::max(0.0, obs_realign_cooldown_rem_ - dt);
 
+  const double L_r = std::max(0.05, config_.rear_axle_to_bumper_m);
+  const double r_car = 0.5 * config_.car_width_m;
+  double k_eff = kappa_star;
+  if (pose.valid && pose.linear_v > 0.10) {
+    const double k_act = clamp_d(pose.angular_w / pose.linear_v, -4.0, 4.0);
+    if (k_act * kappa_star <= 0.0) {
+      k_eff = 0.0;
+    } else if (kappa_star > 0.0) {
+      k_eff = std::min(kappa_star, k_act);
+    } else {
+      k_eff = std::max(kappa_star, k_act);
+    }
+  }
+  auto arc_hits_obs = [&](
+    double d_min_o, double d_max_o, double y_min_o, double y_max_o, double k_arc, double extra_m)
+  {
+    const double pad = config_.obs_realign_lat_margin_m + extra_m;
+    if (std::abs(k_arc) < 0.05) {
+      return (y_max_o > -(r_car + pad)) && (y_min_o < (r_car + pad));
+    }
+    const double R_c = 1.0 / k_arc;
+    const double abs_R = std::abs(R_c);
+    const double r_outer = std::hypot(L_r, abs_R + r_car) + pad;
+    const double r_inner = std::max(0.0, abs_R - r_car - pad);
+    const double x_near = L_r + std::max(0.0, d_min_o);
+    const double x_far = L_r + std::max(0.0, std::min(d_max_o, d_min_o + 0.14));
+    const double y_near = clamp_d(R_c, y_min_o, y_max_o);
+    const double r_obs_min = std::hypot(x_near, y_near - R_c);
+    const double dy_far = std::max(std::abs(y_min_o - R_c), std::abs(y_max_o - R_c));
+    const double r_obs_max = std::hypot(x_far, dy_far);
+    return (r_obs_max >= r_inner) && (r_obs_min <= r_outer);
+  };
+
   double nearest_in_path_d_min = 1e9;
   EgoObstacleSlot * imminent_slot = nullptr;
   double best_imminent_d_min = 1e9;
-  const double lat_half = 0.5 * config_.car_width_m + config_.obs_realign_lat_margin_m;
+  const double path_lat_half = r_car + config_.obs_realign_lat_margin_m + 0.015;
 
   for (auto & s : ego_obstacles_) {
     if (!s.confirmed || s.miss_frames > 3) {
       continue;
     }
     const double d_min = s.d_center_m - s.half_len_m;
+    const double d_max = s.d_center_m + s.half_len_m;
     const double y_min = s.y_lat_m - s.half_w_m;
     const double y_max = s.y_lat_m + s.half_w_m;
-    const double path_lat_half = lat_half + 0.015;
     if (d_min > -0.02 && y_max > -path_lat_half && y_min < path_lat_half) {
       nearest_in_path_d_min = std::min(nearest_in_path_d_min, d_min);
     }
-    const double d_fwd = std::max(0.0, d_min);
-    const double dy_steer = clamp_d(0.5 * kappa_star * d_fwd * d_fwd, -0.05, 0.05);
     if (d_min >= 0.01 && d_min <= config_.obs_realign_trigger_dist_m &&
-      y_max > (dy_steer - lat_half) && y_min < (dy_steer + lat_half))
+      arc_hits_obs(d_min, d_max, y_min, y_max, k_eff, 0.0))
     {
       if (d_min < best_imminent_d_min) {
         best_imminent_d_min = d_min;
@@ -1777,15 +1874,20 @@ bool BevDwaPlanner::try_pre_collision_obs_realign(
 
   if (obs_realign_active_) {
     obs_realign_elapsed_sec_ += dt;
+    const double step_rev_m = has_prev_pose_ ?
+      std::max(0.0, -frame_ds_) : (config_.escape_reverse_speed_mps * dt);
+    obs_realign_rev_dist_m_ += step_rev_m;
     const bool cleared =
       (obs_realign_elapsed_sec_ >= config_.obs_realign_min_dur_sec) &&
       (nearest_in_path_d_min >= 0.25);
     if (cleared ||
+      obs_realign_rev_dist_m_ >= config_.obs_realign_max_rev_dist_m ||
       obs_realign_elapsed_sec_ >= config_.obs_realign_max_dur_sec ||
       yellow_close_obs)
     {
       obs_realign_active_ = false;
       obs_realign_elapsed_sec_ = 0.0;
+      obs_realign_rev_dist_m_ = 0.0;
       obs_realign_cooldown_rem_ = config_.obs_realign_cooldown_sec;
       last_speed_cmd_ = 0.0;
       prev_kappa_ = (obs_realign_pass_side_ > 0) ?
@@ -1816,8 +1918,15 @@ bool BevDwaPlanner::try_pre_collision_obs_realign(
   {
     int desired_pass = (imminent_slot->pass_side != 0) ?
       imminent_slot->pass_side : ((imminent_slot->y_lat_m <= 0.0) ? +1 : -1);
-    const double bend_k = (std::abs(edge_res.kappa_near) > 0.35) ?
+    const bool view_occluded_short =
+      edge_res.centerline.empty() || (edge_res.centerline.back().s_m < 0.38);
+    double bend_k = (std::abs(edge_res.kappa_near) > 0.35) ?
       edge_res.kappa_near : edge_res.kappa_far;
+    if (!imminent_slot->is_no_entry && view_occluded_short &&
+      std::abs(bend_k) <= 0.35 && curve_mem_age_sec_ <= 0.80 && std::abs(curve_mem_k_) >= 0.65)
+    {
+      bend_k = curve_mem_k_;
+    }
     const bool on_straight = (std::abs(bend_k) < 0.55) &&
       (phase_ != TopologyPhase::RB1_ACTIVE) && (phase_ != TopologyPhase::RB2_ACTIVE);
     if (on_straight) {
@@ -1851,6 +1960,7 @@ bool BevDwaPlanner::try_pre_collision_obs_realign(
       -std::min(k_right, 2.20) : +std::min(k_left, 2.10);
     obs_realign_active_ = true;
     obs_realign_elapsed_sec_ = 0.0;
+    obs_realign_rev_dist_m_ = 0.0;
     obs_realign_clear_arc_m_ = 0.0;
     obs_realign_retries_used_++;
     io_res.escape_active = true;
@@ -2090,6 +2200,7 @@ BevDwaPlanResult BevDwaPlanner::step_edge_arc(
     escape_clear_frames_ = 0;
     obs_realign_active_ = false;
     obs_realign_elapsed_sec_ = 0.0;
+    obs_realign_rev_dist_m_ = 0.0;
     has_edge_kappa_ = false;
     res.mode_tag = "edge_yellow_stop";
     return res;
@@ -2462,7 +2573,7 @@ BevDwaPlanResult BevDwaPlanner::step_edge_arc(
 
   // Pre-collision short reverse-and-realign before bumper strikes an imminent obstacle
   if (try_pre_collision_obs_realign(
-      edge_res, dt, yellow_ahead, yellow_dist_valid, yellow_d_bumper_m,
+      pose, edge_res, dt, yellow_ahead, yellow_dist_valid, yellow_d_bumper_m,
       kappa_star, k_left, k_right, res))
   {
     return res;
@@ -2473,8 +2584,10 @@ BevDwaPlanResult BevDwaPlanner::step_edge_arc(
     (goal_yaw_active || (phase_ != TopologyPhase::CRUISE_START));
   const bool near_blocking_obs =
     res.has_near_obstacle && (edge_res.nearest_obs_d_min_m < 0.30);
+  const bool yellow_close_escape =
+    yellow_ahead && (!yellow_dist_valid || yellow_d_bumper_m < 0.32);
   if (try_anti_stall_escape(
-      pose, dt, yellow_ahead, !has_hard, corridor_len_m, kappa_star, "edge_escape_rev", res,
+      pose, dt, yellow_close_escape, !has_hard, corridor_len_m, kappa_star, "edge_escape_rev", res,
       escape_compass_valid, compass_goal_err, near_blocking_obs))
   {
     return res;

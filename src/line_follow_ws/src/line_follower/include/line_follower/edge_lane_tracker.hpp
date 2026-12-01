@@ -68,7 +68,7 @@ struct EdgeLaneConfig
   double no_entry_margin_m{0.035};
   double cone_bypass_wall_margin_m{0.032};
   double cone_curve_inside_bias_m{0.08};
-  double cone_bypass_lead_in_m{0.28};
+  double cone_bypass_lead_in_m{0.42};
   double cone_bypass_hold_after_m{0.18};
   double cone_bypass_decay_rate_mps{0.45};
   double cone_min_intrusion_m{0.03};

@@ -2102,6 +2102,7 @@ void EdgeLaneTracker::apply_red_obstacles(
 
   bool updated_primary = false;
   double max_abs_shift_applied = 0.0;
+  double prev_obs_d_max = -1e9;
   std::vector<double> lateral_shift(n, 0.0);
 
   for (const auto & obs : sorted) {
@@ -2229,7 +2230,7 @@ void EdgeLaneTracker::apply_red_obstacles(
       ((base_kappa < -0.55 && pass_side > 0) || (base_kappa > 0.55 && pass_side < 0));
     const double eff_lead_in = outer_bend_far ?
       std::min(cfg_.cone_bypass_lead_in_m, 0.22) : cfg_.cone_bypass_lead_in_m;
-    const double d_in_start = obs.d_min - eff_lead_in;
+    const double d_in_start = std::max(obs.d_min - eff_lead_in, prev_obs_d_max + 0.08);
     const double d_hold_start = obs.d_min - 0.04;
     const double d_hold_end = obs.d_max + cfg_.cone_bypass_hold_after_m;
     const double d_out_end = d_hold_end + 0.14;
@@ -2294,6 +2295,7 @@ void EdgeLaneTracker::apply_red_obstacles(
         max_abs_shift_applied = shift;
       }
     }
+    prev_obs_d_max = std::max(prev_obs_d_max, obs.d_max);
   }
 
   // Gentle return-rate decay when obstacle just slid below bumper FOV (protects rear wheels

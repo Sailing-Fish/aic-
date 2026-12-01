@@ -2250,6 +2250,118 @@ void test_edge_lane_tracker_and_arc_solver()
     CHECK(p36b->phase() == line_follower::TopologyPhase::FORK_LEFT_UTURN);
     CHECK(p36b->committed_branch() == 0);
   }
+
+  // 37) Exact Ackermann annulus anti-false-reverse + occluded curve inward lock + 0.14m cap
+  {
+    // 37a) Cone at d=0.17, y=+0.14 while steering right k=-1.92 clears outer swept arc -> NO reverse!
+    BevDwaConfig c37{};
+    c37.steering_controller_mode = "edge_arc";
+    c37.enable_obs_realign_reverse = true;
+    c37.edge_max_dk_rate = 40.0;
+    auto p37a = std::make_unique<BevDwaPlanner>(c37);
+    p37a->reset(0.0, VehiclePose2D{true, 0.0, 0.0, 0.0, 0.22, 0.0, 0.0});
+    line_follower::EdgeLaneResult rcurve_37{};
+    rcurve_37.valid = true;
+    rcurve_37.measured_lane_width_m = 0.43;
+    rcurve_37.far_lane_width_m = 0.43;
+    rcurve_37.straight_free_len_m = 0.35;
+    const double R_37 = 0.65;
+    rcurve_37.kappa_near = -1.0 / R_37;
+    rcurve_37.kappa_far = -1.0 / R_37;
+    rcurve_37.kappa_road = -1.0 / R_37;
+    rcurve_37.has_active_cone = true;
+    rcurve_37.nearest_obs_d_min_m = 0.13;
+    rcurve_37.nearest_obs_d_max_m = 0.21;
+    for (double d = 0.04; d <= 0.44 + 1e-6; d += 0.025) {
+      const double x_ra = 0.18 + d;
+      const double y_base = -(R_37 - std::sqrt(std::max(0.0, R_37 * R_37 - x_ra * x_ra)));
+      line_follower::EdgeCenterPoint pt{};
+      pt.s_m = d - 0.04;
+      pt.d_m = d;
+      pt.y_m = y_base;
+      pt.y_raw_left = y_base + 0.215;
+      pt.y_raw_right = y_base - 0.215;
+      pt.y_safe_left = y_base + 0.10;
+      pt.y_safe_right = y_base - 0.10;
+      rcurve_37.centerline.push_back(pt);
+      rcurve_37.corridor_slices.push_back({d, pt.y_raw_right, pt.y_raw_left, pt.y_safe_right, pt.y_safe_left, y_base, true});
+    }
+    line_follower::EdgeObstacleBox cone_clear{};
+    cone_clear.d_min = 0.13;
+    cone_clear.d_max = 0.21;
+    cone_clear.y_min = +0.08;
+    cone_clear.y_max = +0.20;
+    for (int f = 1; f <= 3; ++f) {
+      const double th = -0.01 * f / R_37;
+      VehiclePose2D pf{
+        true, R_37 * std::sin(-th), -R_37 * (1.0 - std::cos(-th)), th, 0.22, -0.22 / R_37, 0.03 * f};
+      p37a->begin_edge_frame(pf, 0.03 * f);
+      p37a->update_ego_obstacle_queue({cone_clear}, rcurve_37.kappa_road, rcurve_37);
+      const auto r_clr = p37a->step_edge_arc(
+        rcurve_37, true, false, pf, {}, false, false, 0.0, 1e9, false, 0.03 * f, 0.0, true);
+      CHECK(r_clr.mode_tag != "edge_obs_rev");
+      CHECK(r_clr.linear_speed_mps > 0.0);
+    }
+
+    // 37b) Single-lane left bend occluded by close cone (R=INF, right wall only) -> pass_side stays +1!
+    auto p37b = std::make_unique<BevDwaPlanner>(c37);
+    p37b->reset(0.0, VehiclePose2D{true, 0.0, 0.0, 0.0, 0.22, 0.0, 0.0});
+    line_follower::EdgeLaneResult lcurve_37 = rc;
+    lcurve_37.measured_lane_width_m = 0.43;
+    lcurve_37.far_lane_width_m = 0.43;
+    lcurve_37.kappa_near = +1.30;
+    lcurve_37.kappa_far = +1.30;
+    lcurve_37.kappa_road = +1.30;
+    for (int f = 1; f <= 2; ++f) {
+      VehiclePose2D pf{true, 0.02 * f, 0.0, 0.0, 0.22, 0.0, 0.05 * f};
+      p37b->begin_edge_frame(pf, 0.05 * f);
+      p37b->update_ego_obstacle_queue({}, lcurve_37.kappa_road, lcurve_37);
+      p37b->step_edge_arc(lcurve_37, false, false, pf, {}, false, false, 0.0, 1e9, false, 0.05 * f);
+    }
+    line_follower::EdgeLaneResult occluded_37{};
+    occluded_37.valid = true;
+    occluded_37.measured_lane_width_m = 0.43;
+    occluded_37.far_lane_width_m = 0.43;
+    occluded_37.kappa_near = 0.0;
+    occluded_37.kappa_far = 0.0;
+    occluded_37.kappa_road = 0.0;
+    occluded_37.right_metric = {{0.10, -0.20}, {0.22, -0.18}};
+    occluded_37.left_metric.clear();
+    occluded_37.centerline = {{0.0, 0.10, +0.02, 0.22, -0.20, 0.10, -0.10}, {0.12, 0.22, +0.04, 0.25, -0.18, 0.12, -0.08}};
+    line_follower::EdgeObstacleBox apex_cone{0.14, 0.22, +0.01, +0.13, false, true};
+    for (int f = 3; f <= 5; ++f) {
+      VehiclePose2D pf{true, 0.02 * f, 0.0, 0.0, 0.22, 0.0, 0.05 * f};
+      p37b->begin_edge_frame(pf, 0.05 * f);
+      p37b->update_ego_obstacle_queue({apex_cone}, 0.0, occluded_37);
+      p37b->step_edge_arc(occluded_37, true, false, pf, {}, false, false, 0.0, 1e9, false, 0.05 * f);
+    }
+    const auto obs_b = p37b->active_ego_obstacles();
+    CHECK(!obs_b.empty());
+    CHECK(obs_b[0].forced_pass_side == +1);  // Inward LEFT, never outward RIGHT!
+
+    // 37c) Hard <= 0.14m reverse distance cap cuts off edge_obs_rev even before 0.85s
+    auto p37c = std::make_unique<BevDwaPlanner>(c37);
+    p37c->reset(0.0, VehiclePose2D{true, 0.0, 0.0, 0.0, 0.20, 0.0, 0.0});
+    line_follower::EdgeObstacleBox front_cone{0.12, 0.20, -0.04, +0.04, false, false};
+    for (int f = 1; f <= 2; ++f) {
+      VehiclePose2D pf{true, 0.01 * f, 0.0, 0.0, 0.20, 0.0, 0.04 * f};
+      p37c->begin_edge_frame(pf, 0.04 * f);
+      p37c->update_ego_obstacle_queue({front_cone}, 0.0, rs);
+      p37c->step_edge_arc(rs, true, false, pf, {}, false, false, 0.0, 1e9, false, 0.04 * f);
+    }
+    bool exited_by_dist = false;
+    for (int f = 3; f <= 8; ++f) {
+      VehiclePose2D pf{true, 0.02 - 0.04 * (f - 2), 0.0, 0.0, -0.22, 0.0, 0.04 * f};
+      p37c->begin_edge_frame(pf, 0.04 * f);
+      p37c->update_ego_obstacle_queue({front_cone}, 0.0, rs);
+      const auto rr = p37c->step_edge_arc(rs, true, false, pf, {}, false, false, 0.0, 1e9, false, 0.04 * f);
+      if (rr.mode_tag != "edge_obs_rev") {
+        exited_by_dist = true;
+        break;
+      }
+    }
+    CHECK(exited_by_dist);
+  }
 }
 
 }  // namespace
