@@ -42,6 +42,7 @@ import numpy as np
 import yaml
 
 from tools.sim.brain_bridge import BrainBridge
+from tools.sim.render import CameraModel
 from tools.sim.sim_world_pc import PCSimWorld, StepInfo, resolve_track_json
 from tools.sim.vision_mirror import (
     DEFAULT_YOLO_WEIGHTS,
@@ -209,6 +210,11 @@ class SimConfig:
     mock_conf_noise_std: float = 0.05
     mock_base_recall: float = 0.96
     mock_flicker_prob: float = 0.03
+    mock_max_dist_mm: float = 2100.0
+    mock_misread_prob_far: float = 0.0
+    mock_det_rate_hz: float = 30.0
+    rule_compliant_props: bool = True
+    strict_digit_cover: bool = False
     # Episode termination guard for permanent brain stop
     permanent_stop_grace_s: float = 1.5
 
@@ -248,6 +254,7 @@ class SimRunResult:
     yellow_phases_seen: List[str]
     max_heading_diff_deg: float
     max_s_backtrack_m: float
+    boundary_press_violations: int = 0
     referee_status: Dict[str, Any] = field(default_factory=dict)
     events: List[Dict[str, Any]] = field(default_factory=list)
     snapshot_path: Optional[str] = None
@@ -283,8 +290,22 @@ def draw_camera_hud(
     cv2.rectangle(overlay, (0, h - bot_bar_h), (w, h), (20, 22, 26), -1)
     cv2.line(overlay, (0, h - bot_bar_h), (w - 1, h - bot_bar_h), (65, 70, 80), 1)
 
-    # Draw corridor bounds from BrainBridge (green bracket + magenta target marker)
+    # Draw Edge-Arc crawled lane borders (cyan/orange) & smoothed reference curve (bright green)
+    # and corridor bounds from BrainBridge (green bracket + magenta target marker)
     if brain_out:
+        def _draw_edge_pts(pts: Any, color: Tuple[int, int, int], thickness: int, radius: int = 0) -> None:
+            if not pts:
+                return
+            arr = np.asarray(pts, dtype=np.int32).reshape(-1, 1, 2)
+            if len(arr) >= 2:
+                cv2.polylines(overlay, [arr], False, color, thickness, cv2.LINE_AA)
+            elif len(arr) == 1 and radius > 0:
+                cv2.circle(overlay, tuple(arr[0, 0]), radius, color, -1, cv2.LINE_AA)
+
+        _draw_edge_pts(brain_out.get("edge_left_uv"), (255, 220, 40), 2)
+        _draw_edge_pts(brain_out.get("edge_right_uv"), (30, 145, 255), 2)
+        _draw_edge_pts(brain_out.get("edge_center_uv"), (40, 255, 80), 2)
+
         c_row = int(brain_out.get("corridor_row_y", -1))
         c_l = int(brain_out.get("corridor_left_px", -1))
         c_r = int(brain_out.get("corridor_right_px", -1))
@@ -359,8 +380,10 @@ def draw_camera_hud(
     c_ym = float(brain_out.get("corridor_target_y_m", 0.0)) if brain_out else 0.0
 
     b_row1 = (
-        f"CMD v={v_cmd:+.2f} w={w_cmd:+.2f} | ACT v={v_act:+.2f} w={w_act:+.2f} | "
-        f"OBS:{obs_n} DIG:{act_dig} BR:{pref_br:+d} CORR:[{c_rm:+.2f},{c_lm:+.2f}]->{c_ym:+.2f}m"
+        f"CMD v={v_cmd:+.2f} w={w_cmd:+.2f} k={float(brain_out.get('kappa_cmd', 0.0)) if brain_out else 0.0:+.2f} "
+        f"| ACT v={v_act:+.2f} w={w_act:+.2f} | "
+        f"OBS:{obs_n} DIG:{act_dig} PH:{int(brain_out.get('phase', 0)) if brain_out else 0} BR:{pref_br:+d} "
+        f"[{c_rm:+.2f},{c_lm:+.2f}]->{c_ym:+.2f}"
     )
     cv2.putText(
         overlay, b_row1, (8, h - 27), cv2.FONT_HERSHEY_SIMPLEX, 0.39, (240, 245, 250), 1, cv2.LINE_AA
@@ -398,8 +421,21 @@ class ClosedLoopRunner:
         self.yaml_path = Path(config.yaml_path) if config.yaml_path else resolve_default_yaml(config.track)
         self.params = load_yaml_params(self.yaml_path, config.param_overrides)
 
+        cam_override: Optional[CameraModel] = None
+        h_mat = self.params.get("homography_matrix")
+        if bool(self.params.get("use_homography", False)) and isinstance(h_mat, (list, tuple)) and len(h_mat) == 9:
+            cam_override = CameraModel.from_homography_matrix(
+                h_mat,
+                direction="img_to_ground",
+                front_overhang_m=float(self.params.get("front_overhang_m", 0.06)),
+                h_mm=float(self.params.get("cam_height_m", 0.11)) * 1000.0,
+                alpha_deg=float(self.params.get("cam_pitch_deg", 12.5)),
+                f_px=float(self.params.get("focal_px", 325.0)),
+            )
+
         self.world = PCSimWorld(
             track=config.track,
+            cam=cam_override,
             rate_hz=config.rate_hz,
             wheelbase_m=config.wheelbase_m,
             max_steer_deg=config.max_steer_deg,
@@ -426,11 +462,33 @@ class ClosedLoopRunner:
             prop_seed=config.prop_seed,
             include_base_yellow=config.include_base_yellow,
             clear_base_yellow=config.clear_base_yellow,
+            rule_compliant_props=config.rule_compliant_props,
+            strict_digit_cover=config.strict_digit_cover,
             max_time_s=config.max_time_s,
             seed=config.seed,
         )
 
-        self.brain = BrainBridge(str(self.yaml_path), param_overrides=config.param_overrides)
+        self.brain_overrides: Dict[str, Any] = dict(config.param_overrides)
+        cam_obj = getattr(self.world, "cam", None)
+        if ("use_homography" not in self.brain_overrides) and (
+            cam_obj is not None and not getattr(cam_obj, "use_homography", False)
+        ):
+            pinhole_sync = {
+                "use_homography": False,
+                "cam_height_m": float(cam_obj.h) / 1000.0,
+                "cam_pitch_deg": float(cam_obj.effective_alpha_deg),
+                "focal_px": float(cam_obj.f),
+                "cam_cx": float(cam_obj.cx),
+                "cam_cy": float(cam_obj.cy),
+                "front_overhang_m": float(getattr(cam_obj, "front_overhang_mm", 60.0)) / 1000.0,
+            }
+            self.params.update(pinhole_sync)
+            if config.param_overrides:
+                self.params.update(config.param_overrides)
+            pinhole_sync.update(self.brain_overrides)
+            self.brain_overrides = pinhole_sync
+
+        self.brain = BrainBridge(str(self.yaml_path), param_overrides=self.brain_overrides)
 
         self.detector_mode = config.detector.strip().lower()
         if self.detector_mode not in ("mock", "yolo"):
@@ -463,6 +521,8 @@ class ClosedLoopRunner:
         self.yellow_phases_seen: List[str] = []
         self._perm_stop_hold_s = 0.0
         self._done_override_reason = ""
+        self._det_accum_s = 0.0
+        self._cached_dets: List[Dict[str, Any]] = []
 
         self.reset()
 
@@ -476,7 +536,9 @@ class ClosedLoopRunner:
             detect_digits=True,
             detect_obstacles=False,
             detect_yellow=False,
+            max_dist_mm=self.config.mock_max_dist_mm,
             cam=self.world.cam,
+            misread_prob_far=self.config.mock_misread_prob_far,
         )
 
     def _make_yolo_detector(self) -> RealYoloDetector:
@@ -533,6 +595,8 @@ class ClosedLoopRunner:
         self._perm_stop_hold_s = 0.0
         self._done_override_reason = ""
         self._obs_fresh = False
+        self._det_accum_s = 1.0
+        self._cached_dets = []
 
         # Compute initial vision observation (no world step yet) so frame 0 HUD is populated
         self._observe_current_frame()
@@ -546,12 +610,23 @@ class ClosedLoopRunner:
             "world_props": self.step_info.world_props,
             "cam": self.world.cam,
         }
+        det_rate = float(max(1.0, self.config.mock_det_rate_hz))
+        det_period = 1.0 / det_rate
+        self._det_accum_s += 1.0 / max(1.0, self.world.rate_hz)
+        det_fired = (det_rate >= self.world.rate_hz - 1e-6) or (self._det_accum_s >= det_period - 1e-6)
+        if det_fired:
+            self._det_accum_s = 0.0
         obs, dbg = self.vision.process(
             self.step_info.bgr_img,
-            world_context=world_ctx,
+            world_context=world_ctx if det_fired else None,
             preferred_branch=self.brain.preferred_branch,
             timestamp_sec=float(self.step_info.odom["timestamp_sec"]),
         )
+        if det_fired:
+            self._cached_dets = list(obs.get("detections", []))
+        else:
+            obs["detections"] = list(self._cached_dets)
+        obs["has_new_det_packet"] = bool(det_fired)
         self.last_obs = obs
         self.last_debug = dbg
         self._obs_fresh = True
@@ -568,6 +643,7 @@ class ClosedLoopRunner:
         brain_in = dict(obs)
         brain_in.update(
             {
+                "bgr_img": self.step_info.bgr_img,
                 "odom_x": float(odom["x"]),
                 "odom_y": float(odom["y"]),
                 "odom_yaw": float(odom["yaw"]),
@@ -690,6 +766,7 @@ class ClosedLoopRunner:
             total_bonus_s=float(ref.get("total_bonus_s", 0.0)),
             net_score_s=float(ref.get("net_score_s", 0.0)),
             boundary_press_time_s=float(ref.get("boundary_press_time_s", 0.0)),
+            boundary_press_violations=int(ref.get("boundary_press_violations", 0)),
             boundary_penalty_s=float(ref.get("boundary_penalty_s", 0.0)),
             cone_hits=int(ref.get("cone_hits", 0)),
             no_entry_hits=int(ref.get("no_entry_hits", 0)),
@@ -952,7 +1029,7 @@ def _format_summary(res: SimRunResult) -> str:
         f"  Distance     : s={res.final_s_m:.2f}m (max={res.max_s_m:.2f}m, backtrack={res.max_s_backtrack_m:.3f}m)",
         f"  Velocity     : min={res.min_v_mps:+.3f} m/s, max={res.max_v_mps:+.3f} m/s | max|w|={res.max_abs_w_cmd:.2f} rad/s",
         f"  Net Score    : {res.net_score_s:6.2f}s  = Lap {res.lap_time_s:.2f}s + Pen {res.total_penalty_s:.2f}s - Bonus {res.total_bonus_s:.1f}s",
-        f"  Penalties    : line={res.boundary_penalty_s:.2f}s ({res.boundary_press_time_s:.2f}s), "
+        f"  Penalties    : line={res.boundary_press_violations}x (+{res.boundary_penalty_s:.0f}s, {res.boundary_press_time_s:.2f}s), "
         f"cones={res.cone_hits}, no_entry={res.no_entry_hits}, yellow_viol={res.yellow_violations}",
         f"  Bonuses/Stop : digits={res.bonus_digits_collected} (-{res.total_bonus_s:.0f}s), "
         f"yellow_stops_ok={res.yellow_stops_ok}, cbf_steps={res.cbf_active_steps}",
@@ -1002,6 +1079,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
     ap.add_argument("--voltage", type=float, default=12.0, help="Battery voltage (V)")
     ap.add_argument("--color-cast", default=None, help="Lighting color cast ('none','warm','cool','yellowed')")
     ap.add_argument("--glare", type=float, default=0.0, help="Directional glare strength (0..1)")
+    ap.add_argument("--mock-max-dist-m", type=float, default=2.1, help="Mock detector max range (m), e.g. 0.50 for real-car YOLO range")
+    ap.add_argument("--mock-misread-prob", type=float, default=0.0, help="Far-range digit misread probability (0..0.6)")
+    ap.add_argument("--strict-digit-cover", action="store_true", help="Require full chassis coverage over circular digit discs")
     ap.add_argument("--json-out", default=None, help="Optional path to save run summary JSON")
     return ap
 
@@ -1044,6 +1124,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         voltage=args.voltage,
         color_cast=args.color_cast,
         glare=args.glare,
+        mock_max_dist_mm=float(args.mock_max_dist_m) * 1000.0,
+        mock_misread_prob_far=float(args.mock_misread_prob),
+        strict_digit_cover=bool(args.strict_digit_cover),
     )
 
     with ClosedLoopRunner(cfg) as runner:

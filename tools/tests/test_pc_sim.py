@@ -502,17 +502,38 @@ class TestWorldPhysicsAndAICReferee(unittest.TestCase):
         self.assertAlmostEqual(dyn_slip.effective_brake_decel, 0.75 * dyn_nom.effective_brake_decel, places=4)
 
     def test_referee_boundary_press_and_3wheel_dnf(self):
-        # 1) 1-2 wheels outside -> +15s/s accumulated, NO DNF
+        # 1) PDF Page 6 ceiling scoring: <1s -> 1x (+15s); 1.5s continuous -> 2x (+30s);
+        #    returning inside then pressing again -> 3x (+45s), NO DNF when <=2 wheels out
         world = PCSimWorld(track="fork_s", rate_hz=30.0, include_base_yellow=False)
-        # Lane half-width ~ 215mm, car half-width ~ 95.5mm -> lat_mm=160mm puts 2 left wheels outside, 2 inside
+        # Lane half-width ~ 215mm, car half-width ~ 95.5mm -> lat_mm=165mm puts 2 left wheels outside, 2 inside
         info = world.reset(pose={"s_m": 1.20, "lat_mm": 165.0}, props=[])
-        for _ in range(15):  # 0.5s
+        for _ in range(15):  # 0.5s continuous press -> 1 violation (+15s)
             info = world.step(0.0, 0.0)
         ref = info.referee_status
         self.assertIn(ref["wheels_out"], (1, 2))
         self.assertFalse(ref["dnf"])
         self.assertAlmostEqual(ref["boundary_press_time_s"], 0.5, places=2)
-        self.assertAlmostEqual(ref["boundary_penalty_s"], 15.0 * ref["boundary_press_time_s"], places=2)
+        self.assertEqual(ref["boundary_press_violations"], 1)
+        self.assertAlmostEqual(ref["boundary_penalty_s"], 15.0, places=2)
+
+        for _ in range(30):  # 1.5s total continuous press -> 2 violations (+30s)
+            info = world.step(0.0, 0.0)
+        ref = info.referee_status
+        self.assertAlmostEqual(ref["boundary_press_time_s"], 1.5, places=2)
+        self.assertEqual(ref["boundary_press_violations"], 2)
+        self.assertAlmostEqual(ref["boundary_penalty_s"], 30.0, places=2)
+
+        # Return cleanly inside lane, then trigger a separate second press episode -> 3x (+45s)
+        x_in, y_in, yaw_in, _ = world._resolve_start_pose({"s_m": 1.20, "lat_mm": 0.0})
+        world.dynamics.reset(x_in, y_in, yaw_in, v=0.0, seed=world.seed)
+        info_in = world.step(0.0, 0.0)
+        self.assertEqual(info_in.referee_status["wheels_out"], 0)
+
+        x_re, y_re, yaw_re, _ = world._resolve_start_pose({"s_m": 1.20, "lat_mm": 165.0})
+        world.dynamics.reset(x_re, y_re, yaw_re, v=0.0, seed=world.seed)
+        info_re = world.step(0.0, 0.0)
+        self.assertEqual(info_re.referee_status["boundary_press_violations"], 3)
+        self.assertAlmostEqual(info_re.referee_status["boundary_penalty_s"], 45.0, places=2)
 
         # 2) >= 3 wheels outside -> immediate DNF
         world_dnf = PCSimWorld(track="fork_s", rate_hz=30.0, include_base_yellow=False)

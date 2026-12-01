@@ -477,9 +477,27 @@ std::optional<SegmentedFrame> ImageProcessor::segment(
         }
         const double aspect =
           static_cast<double>(box.width) / static_cast<double>(box.height);
-        if (aspect < config_.yellow_min_aspect_ratio ||
-            static_cast<double>(box.width) < min_w)
-        {
+        bool bar_ok = (aspect >= config_.yellow_min_aspect_ratio &&
+          static_cast<double>(box.width) >= min_w);
+        if (!bar_ok) {
+          const cv::RotatedRect rr = cv::minAreaRect(y_contours[i]);
+          const double long_side = static_cast<double>(std::max(rr.size.width, rr.size.height));
+          const double short_side = std::max(
+            1.0, static_cast<double>(std::min(rr.size.width, rr.size.height)));
+          const double rot_aspect = long_side / short_side;
+          cv::Point2f pts[4];
+          rr.points(pts);
+          const double d0 = std::hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+          const double d1 = std::hypot(pts[2].x - pts[1].x, pts[2].y - pts[1].y);
+          const cv::Point2f e = (d0 >= d1) ? (pts[1] - pts[0]) : (pts[2] - pts[1]);
+          const double cos_horiz = std::abs(e.x) / std::max(1e-3, std::hypot(e.x, e.y));
+          if (rot_aspect >= config_.yellow_min_aspect_ratio && long_side >= min_w &&
+            cos_horiz >= 0.57)
+          {
+            bar_ok = true;
+          }
+        }
+        if (!bar_ok) {
           continue;
         }
         const int bot = box.y + box.height;

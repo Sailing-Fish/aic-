@@ -349,7 +349,7 @@ void LineFollowerNode::declare_parameters()
   this->declare_parameter("pp_lookahead_speed_gain", 0.22);
   this->declare_parameter("pp_lookahead_min_m", 0.20);
   this->declare_parameter("pp_lookahead_max_m", 0.42);
-  this->declare_parameter("pp_curv_ff_gain", 0.30);
+  this->declare_parameter("pp_curv_ff_gain", 0.22);
   this->declare_parameter("edge_max_dk_rate", 16.0);
   this->declare_parameter("edge_grad_thresh", 28);
   this->declare_parameter("edge_dark_ratio", 0.58);
@@ -365,12 +365,12 @@ void LineFollowerNode::declare_parameters()
   this->declare_parameter("cone_min_intrusion_m", 0.03);
   this->declare_parameter("cone_road_gate_pad_px", 16);
   this->declare_parameter("no_entry_max_length_m", 0.42);
-  this->declare_parameter("digit_commit_dist_m", 0.48);
-  this->declare_parameter("digit_min_confirm_obs", 2);
+  this->declare_parameter("digit_commit_dist_m", 0.44);
+  this->declare_parameter("digit_min_confirm_obs", 3);
   this->declare_parameter("digit_pass_hold_m", 0.18);
   this->declare_parameter("digit_plateau_half_len_m", 0.06);
   this->declare_parameter("digit_border_margin_m", 0.015);
-  this->declare_parameter("digit_max_kappa", 2.00);
+  this->declare_parameter("digit_max_kappa", 1.75);
   this->declare_parameter("obs_digit_sep_m", 0.15);
   this->declare_parameter("enable_fork_digit_capture", true);
   this->declare_parameter("fork_digit_overshoot_m", 0.06);
@@ -1346,7 +1346,6 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
       result_opt->yellow_center_x_full, v_yellow_bot, yellow_d_bumper_m, yellow_y_lat_m);
   }
 
-  std::array<uint8_t, kBevCells> live_bev_grid{};
   std::vector<BevRedOverlayBox> bev_red_boxes;
   EdgeLaneResult edge_res{};
   std::vector<EdgeObstacleBox> edge_obstacles;
@@ -1386,27 +1385,51 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
       c_forb_rev,
       c_rev_loc);
 
-    // Strict yellow stop-line gate: must sit inside crawled white lane AND match 33x2cm ground geometry
+    // Strict yellow stop-line gate: evaluate in_road_ratio on actual yellow pixels (diagonal-safe!)
+    // AND match 33x2cm ground geometry with close-range / diagonal tolerance
     if (raw_yellow_detected && result_opt && result_opt->yellow_is_geometric && edge_res.valid) {
-      const cv::Rect yb = result_opt->yellow_bbox_full;
-      int in_road_px = 0;
-      int sample_px = 0;
-      for (int py = yb.y; py < yb.y + yb.height; py += 2) {
-        for (int px = yb.x; px < yb.x + yb.width; px += 4) {
-          sample_px++;
-          if (edge_res.is_pixel_on_road(px, py, 8)) {
-            in_road_px++;
+      const cv::Rect yb = result_opt->yellow_bbox_full &
+        cv::Rect(0, 0, frame_bgr.cols, frame_bgr.rows);
+      int yellow_px = 0;
+      int yellow_in_road_px = 0;
+      int rect_in_road_px = 0;
+      int rect_sample_px = 0;
+      if (yb.width > 0 && yb.height > 0) {
+        cv::Mat yb_hsv;
+        cv::cvtColor(frame_bgr(yb), yb_hsv, cv::COLOR_BGR2HSV);
+        for (int py = 0; py < yb.height; py += 2) {
+          const cv::Vec3b * hsv_row = yb_hsv.ptr<cv::Vec3b>(py);
+          for (int px = 0; px < yb.width; px += 2) {
+            const int gx = yb.x + px;
+            const int gy = yb.y + py;
+            const bool on_road = edge_res.is_pixel_on_road(gx, gy, 10);
+            rect_sample_px++;
+            if (on_road) {
+              rect_in_road_px++;
+            }
+            const cv::Vec3b & hsv = hsv_row[px];
+            if (hsv[0] >= yellow_h_low_ && hsv[0] <= yellow_h_high_ &&
+              hsv[1] >= yellow_s_min_ && hsv[2] >= yellow_v_min_)
+            {
+              yellow_px++;
+              if (on_road) {
+                yellow_in_road_px++;
+              }
+            }
           }
         }
       }
-      const double in_road_ratio = (sample_px > 0) ?
-        (static_cast<double>(in_road_px) / static_cast<double>(sample_px)) : 0.0;
+      const double in_road_ratio = (yellow_px >= 10) ?
+        (static_cast<double>(yellow_in_road_px) / static_cast<double>(yellow_px)) :
+        ((rect_sample_px > 0) ?
+          (static_cast<double>(rect_in_road_px) / static_cast<double>(rect_sample_px)) : 0.0);
       double ground_w = 0.0;
       double ground_depth = 0.0;
       double dl = 0.0, yl = 0.0, dr = 0.0, yr = 0.0, dt_m = 0.0, yt_m = 0.0;
       const double max_v_px = static_cast<double>(std::max(0, frame_bgr.rows - 1));
       const double v_bot = std::clamp(result_opt->yellow_bottom_y_full + crc_yellow_pad_y_px_, 0.0, max_v_px);
-      if (ground_projector_.pixel_to_ground(static_cast<double>(yb.x), v_bot, dl, yl) &&
+      if (yb.width > 1 &&
+        ground_projector_.pixel_to_ground(static_cast<double>(yb.x), v_bot, dl, yl) &&
         ground_projector_.pixel_to_ground(static_cast<double>(yb.x + yb.width - 1), v_bot, dr, yr))
       {
         ground_w = std::abs(yl - yr);
@@ -1417,11 +1440,15 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
       {
         ground_depth = dt_m - yellow_d_bumper_m;
       }
+      const double min_gw = (yellow_d_bumper_m < 0.28) ? 0.10 : 0.16;
+      const double bbox_fill = (rect_sample_px > 0 && yellow_px > 0) ?
+        (static_cast<double>(yellow_px) / static_cast<double>(rect_sample_px)) : 1.0;
+      const double max_gd = (bbox_fill < 0.55) ? 0.50 : 0.34;
       const bool valid_yellow_rect =
-        (in_road_ratio >= 0.55) && yellow_dist_valid &&
-        (yellow_d_bumper_m >= -0.02) && (yellow_d_bumper_m <= 1.05) &&
-        (ground_w >= 0.18 && ground_w <= 0.56) &&
-        (ground_depth >= -0.02 && ground_depth <= 0.18);
+        (in_road_ratio >= 0.50) && yellow_dist_valid &&
+        (yellow_d_bumper_m >= -0.04) && (yellow_d_bumper_m <= 1.05) &&
+        (ground_w >= min_gw && ground_w <= 0.68) &&
+        (ground_depth >= -0.02 && ground_depth <= max_gd);
       if (!valid_yellow_rect) {
         raw_yellow_detected = false;
         yellow_dist_valid = false;
@@ -1498,16 +1525,6 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
     for (const auto & p : edge_res.center_px) {
       finals_overlay.edge_center_px.emplace_back(p.u, p.v);
     }
-  } else if (result_opt) {
-    bev_mapper_.build_live_grid(
-      frame_bgr,
-      result_opt->binary_mask,
-      result_opt->roi_top,
-      result_opt->roi_bottom,
-      ground_projector_,
-      live_bev_grid,
-      bev_red_boxes,
-      digit_exempt_rects);
   }
 
   if (!start_enabled_) {
@@ -1516,8 +1533,6 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
     if (result_opt) {
       if (use_edge_arc) {
         bev_dwa_planner_.update_standstill_check_from_edge(edge_res, active_pose_now);
-      } else {
-        bev_dwa_planner_.update_standstill_check(live_bev_grid, active_pose_now);
       }
       const auto & pf = bev_dwa_planner_.preflight_status();
       if (pf.checked && !preflight_logged_) {
@@ -1535,10 +1550,9 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
       finals_overlay.preflight_warning = pf.warning_msg;
       BevDwaPlanResult idle_plan{};
       idle_plan.measured_lane_width_m = pf.measured_lane_width_m;
-      finals_overlay.bev_inset_bgr = use_edge_arc ?
-        BevMapper::render_edge_arc_inset(edge_res, edge_obstacles, idle_plan, pf, false, 0.0, 210) :
-        BevMapper::render_bev_inset(live_bev_grid, idle_plan, pf, false, 0.0, 210);
-      finals_overlay.active_mode_tag = use_edge_arc ? "edge_standby" : "bev_standby";
+      finals_overlay.bev_inset_bgr = BevMapper::render_edge_arc_inset(
+        edge_res, edge_obstacles, idle_plan, pf, false, 0.0, 210);
+      finals_overlay.active_mode_tag = "edge_standby";
     }
 
     if (!waiting_log_initialized_) {
@@ -1664,7 +1678,11 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
     if (step_events.yellow_stop_begin) {
       finish_guard_.mark_yellow_stop_triggered();
       bev_dwa_planner_.notify_yellow_stop_triggered(now_sec);
-      bev_dwa_planner_.decay_fork_votes(0.35);
+      if (bev_dwa_planner_.is_in_fork_decision_phase()) {
+        bev_dwa_planner_.decay_fork_votes(0.35);
+      } else {
+        bev_dwa_planner_.clear_fork_votes();
+      }
 
       yellow_brake_entry_speed_mps_ = sm_state.odom_seen ?
         sm_state.odom_speed : std::abs(motion_state_.last_linear);
@@ -1745,31 +1763,20 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
     const bool edge_near_no_entry = edge_res.has_active_no_entry;
     const double det_age_sec = dets_fresh ?
       std::clamp(now_sec - det_ref_sec, 0.0, 0.30) : 0.0;
-    const BevDwaPlanResult bev_plan = use_edge_arc ?
-      bev_dwa_planner_.step_edge_arc(
-        edge_res,
-        edge_near_cone,
-        edge_near_no_entry,
-        active_pose_now,
-        bev_valid_digits,
-        raw_yellow_detected,
-        yellow_dist_valid,
-        yellow_d_bumper_m,
-        yel_cap,
-        step_events.yellow_hold_stop,
-        now_sec,
-        det_age_sec,
-        new_det_packet) :
-      bev_dwa_planner_.step(
-        live_bev_grid,
-        active_pose_now,
-        bev_valid_digits,
-        raw_yellow_detected,
-        yellow_dist_valid,
-        yellow_d_bumper_m,
-        yel_cap,
-        step_events.yellow_hold_stop,
-        now_sec);
+    const BevDwaPlanResult bev_plan = bev_dwa_planner_.step_edge_arc(
+      edge_res,
+      edge_near_cone,
+      edge_near_no_entry,
+      active_pose_now,
+      bev_valid_digits,
+      raw_yellow_detected,
+      yellow_dist_valid,
+      yellow_d_bumper_m,
+      yel_cap,
+      step_events.yellow_hold_stop,
+      now_sec,
+      det_age_sec,
+      new_det_packet);
 
     double linear_speed = 0.0;
     double yaw_rate = 0.0;
@@ -1910,22 +1917,14 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
     finals_overlay.speed_cap_mps = bev_plan.speed_cap_mps;
     finals_overlay.preferred_branch = bev_plan.committed_branch;
     finals_overlay.preflight_warning = bev_dwa_planner_.preflight_status().warning_msg;
-    finals_overlay.bev_inset_bgr = use_edge_arc ?
-      BevMapper::render_edge_arc_inset(
-        edge_res,
-        edge_obstacles,
-        bev_plan,
-        bev_dwa_planner_.preflight_status(),
-        raw_yellow_detected && yellow_dist_valid,
-        yellow_d_bumper_m,
-        210) :
-      BevMapper::render_bev_inset(
-        bev_dwa_planner_.fused_grid(),
-        bev_plan,
-        bev_dwa_planner_.preflight_status(),
-        raw_yellow_detected && yellow_dist_valid,
-        yellow_d_bumper_m,
-        210);
+    finals_overlay.bev_inset_bgr = BevMapper::render_edge_arc_inset(
+      edge_res,
+      edge_obstacles,
+      bev_plan,
+      bev_dwa_planner_.preflight_status(),
+      raw_yellow_detected && yellow_dist_valid,
+      yellow_d_bumper_m,
+      210);
 
     char fbuf[96];
     std::snprintf(

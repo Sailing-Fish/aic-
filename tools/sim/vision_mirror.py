@@ -803,7 +803,21 @@ class ImageProcessorMirror:
                     if bw <= 0 or bh <= 0:
                         continue
                     aspect = float(bw) / float(bh)
-                    if aspect < cfg.yellow_min_aspect_ratio or float(bw) < min_w:
+                    bar_ok = (aspect >= cfg.yellow_min_aspect_ratio) and (float(bw) >= min_w)
+                    if not bar_ok:
+                        rr = cv2.minAreaRect(cnt)
+                        rw_r, rh_r = rr[1]
+                        long_side = float(max(rw_r, rh_r))
+                        short_side = max(1.0, float(min(rw_r, rh_r)))
+                        rot_aspect = long_side / short_side
+                        pts = cv2.boxPoints(rr)
+                        d0 = float(np.hypot(pts[1][0] - pts[0][0], pts[1][1] - pts[0][1]))
+                        d1 = float(np.hypot(pts[2][0] - pts[1][0], pts[2][1] - pts[1][1]))
+                        edge = (pts[1] - pts[0]) if d0 >= d1 else (pts[2] - pts[1])
+                        cos_horiz = abs(float(edge[0])) / max(1e-3, float(np.hypot(edge[0], edge[1])))
+                        if rot_aspect >= cfg.yellow_min_aspect_ratio and long_side >= min_w and cos_horiz >= 0.57:
+                            bar_ok = True
+                    if not bar_ok:
                         continue
                     bot = by + bh
                     if bot > best_bar_bottom or (bot == best_bar_bottom and area > best_bar_area):
@@ -1930,6 +1944,13 @@ def _project_point_3d(
     cam: CameraModel, w_mm: float, d_mm: float, z_mm: float = 0.0
 ) -> Optional[Tuple[float, float]]:
     """Project vehicle-frame 3D point (w right, d forward, z up, in mm) to (u, v)."""
+    if getattr(cam, "use_homography", False):
+        if d_mm <= 20.0:
+            return None
+        u, v = cam.wdz_to_uv(w_mm, d_mm, z_mm)
+        if not (math.isfinite(u) and math.isfinite(v)):
+            return None
+        return float(u), float(v)
     h_eff = cam.h - z_mm
     denom = d_mm + h_eff * cam.tan_a
     if denom <= 1e-3:
@@ -2046,6 +2067,7 @@ class MockNoisyDetector:
         detect_yellow: bool = False,
         cam: Optional[CameraModel] = None,
         enable_tracker: bool = True,
+        misread_prob_far: float = 0.0,
     ) -> None:
         self.seed = int(seed)
         self.conf_thresh = float(_clamp(conf_thresh, 0.01, 0.99))
@@ -2062,6 +2084,7 @@ class MockNoisyDetector:
         self.detect_yellow = bool(detect_yellow)
         self.default_cam = cam or CameraModel()
         self.enable_tracker = bool(enable_tracker)
+        self.misread_prob_far = float(_clamp(misread_prob_far, 0.0, 0.6))
 
         self._rng = np.random.default_rng(self.seed)
         self._dropout_countdown: Dict[str, int] = {}
@@ -2190,7 +2213,7 @@ class MockNoisyDetector:
                         pts_3d.append((w_mm + ww, d_mm + dd, 0.0))
             elif kind == "cone":
                 r_base = float(prop.get("base_mm", 135.0)) * 0.5
-                h_cone = float(prop.get("height_mm", 150.0))
+                h_cone = float(prop.get("height_mm", 230.0))
                 for dw in (-r_base, r_base):
                     for dd in (-r_base, r_base):
                         pts_3d.append((w_mm + dw, d_mm + dd, 0.0))
@@ -2276,10 +2299,25 @@ class MockNoisyDetector:
             if conf < self.conf_thresh:
                 continue
 
+            det_cls_name = class_name
+            det_cls_id = cls_id
+            if kind == "digit" and self.misread_prob_far > 0.0:
+                p_mis = (
+                    self.misread_prob_far
+                    if dist_m > 0.40
+                    else (0.25 * self.misread_prob_far if dist_m > 0.32 else 0.02 * self.misread_prob_far)
+                )
+                if float(self._rng.random()) < p_mis:
+                    confuse = {1: 7, 7: 1, 3: 8, 8: 3, 5: 6, 6: 5, 2: 5, 4: 7}
+                    orig_v = int(cls_id) + 1
+                    swap_v = confuse.get(orig_v, (orig_v % 8) + 1)
+                    det_cls_name = str(swap_v)
+                    det_cls_id = swap_v - 1
+
             dets.append(
                 _format_detection_dict(
-                    class_name=class_name,
-                    cls_id=cls_id,
+                    class_name=det_cls_name,
+                    cls_id=det_cls_id,
                     conf=conf,
                     x1=x1,
                     y1=y1,
@@ -2577,7 +2615,13 @@ class VisionFrontend:
                     bx, by, bw, bh = merged_rois[j]
                     dx = max(0, max(ax - (bx + bw), bx - (ax + aw)))
                     dy = max(0, max(ay - (by + bh), by - (ay + ah)))
-                    if dx <= 24 and dy <= 16:
+                    ua = float(ax) + 0.5 * float(aw)
+                    ub = float(bx) + 0.5 * float(bw)
+                    min_w_pair = min(aw, bw)
+                    cone_split_merge = (
+                        dx == 0 or abs(ua - ub) <= max(24.0, 0.7 * float(min_w_pair))
+                    ) and (dy <= 44)
+                    if (dx <= 24 and dy <= 16) or cone_split_merge:
                         u = _rect_union(merged_rois[i], merged_rois[j])
                         if u[2] <= max_merged_w:
                             merged_rois[i] = u
@@ -2589,10 +2633,12 @@ class VisionFrontend:
         max_v_px = float(max(0, img_h - 1))
 
         for rx, ry, rw, rh in merged_rois:
-            # Reject off-track red objects whose base center lies outside lane span
-            u_base_roi = _clamp_int(rx + rw // 2, 0, roi_w - 1)
-            v_base_roi = _clamp_int(ry + rh - 1, 0, roi_h - 1)
-            if lane_span_mask[v_base_roi, u_base_roi] == 0:
+            # Reject off-track red objects whose lower-half box lacks contact with the padded lane span
+            y_lo_roi = _clamp_int(ry + rh // 2, 0, roi_h - 1)
+            y_hi_roi = _clamp_int(ry + rh, y_lo_roi + 1, roi_h)
+            x_lo_roi = _clamp_int(rx - 12, 0, roi_w - 1)
+            x_hi_roi = _clamp_int(rx + rw + 12, x_lo_roi + 1, roi_w)
+            if cv2.countNonZero(lane_span_mask[y_lo_roi:y_hi_roi, x_lo_roi:x_hi_roi]) < 6:
                 continue
 
             img_x = rx
@@ -2611,7 +2657,12 @@ class VisionFrontend:
 
             raw_red_px = cv2.countNonZero(raw_red_clean[ry : ry + rh, rx : rx + rw])
             fill_ratio = float(raw_red_px) / max(1.0, float(rw * rh))
-            looks_no_entry = (fill_ratio < 0.42 and rw >= 18) or (est_width_m > 0.155)
+            aspect_hw = float(rh) / max(1.0, float(rw))
+            is_tall_cone = (aspect_hw >= 0.65) or (ry <= 4 and rh >= 35)
+            looks_no_entry = (not is_tall_cone) and (aspect_hw < 0.48) and (
+                (fill_ratio < 0.45 and rw >= 20)
+                or (est_width_m > 0.165 and fill_ratio < 0.60)
+            )
 
             crc_pad_y = self.crc_no_entry_pad_y_px if looks_no_entry else self.crc_cone_pad_y_px
             v_bot = _clamp(float(img_y + rh) + crc_pad_y, 0.0, max_v_px)
@@ -2624,7 +2675,7 @@ class VisionFrontend:
                 if ok_l and ok_r:
                     est_width_m = _clamp(abs(yl - yr), 0.10, 0.26)
 
-            if d_m < 0.02 or d_m > 1.45 or abs(y_m) > 0.35:
+            if d_m < 0.02 or d_m > 1.45 or abs(y_m) > 0.72:
                 continue
 
             if looks_no_entry:

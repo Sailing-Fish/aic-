@@ -215,14 +215,86 @@ line_follower::SemanticObjectType decode_obj_type(int32_t code)
   }
 }
 
+inline void bgr_to_hsv_cv(uint8_t b, uint8_t g, uint8_t r, int & h, int & s, int & v)
+{
+  const int bi = static_cast<int>(b);
+  const int gi = static_cast<int>(g);
+  const int ri = static_cast<int>(r);
+  const int cmax = std::max({bi, gi, ri});
+  const int cmin = std::min({bi, gi, ri});
+  const int diff = cmax - cmin;
+  v = cmax;
+  s = (cmax > 0) ? ((255 * diff + cmax / 2) / cmax) : 0;
+  if (diff <= 0) {
+    h = 0;
+    return;
+  }
+  double hf = 0.0;
+  if (cmax == ri) {
+    hf = 60.0 * static_cast<double>(gi - bi) / static_cast<double>(diff);
+  } else if (cmax == gi) {
+    hf = 120.0 + 60.0 * static_cast<double>(bi - ri) / static_cast<double>(diff);
+  } else {
+    hf = 240.0 + 60.0 * static_cast<double>(ri - gi) / static_cast<double>(diff);
+  }
+  if (hf < 0.0) {
+    hf += 360.0;
+  }
+  h = static_cast<int>(std::lround(0.5 * hf)) % 180;
+}
+
 struct BrainInstance
 {
   // Mode switches
   std::string track_mode{"fork"};
   std::string steering_controller_mode{"edge_arc"};
-  double pp_lookahead_base_m{0.16};
+  double pp_lookahead_base_m{0.22};
   double pp_lookahead_speed_gain{0.22};
-  double pp_curv_ff_gain{0.25};
+  double pp_lookahead_min_m{0.20};
+  double pp_lookahead_max_m{0.42};
+  double pp_curv_ff_gain{0.22};
+  double edge_max_dk_rate{16.0};
+  int edge_grad_thresh{28};
+  double edge_dark_ratio{0.58};
+  int blue_margin{22};
+  int red_wall_margin{45};
+  int edge_glare_blue_b_minus_r{12};
+  int edge_glare_blue_b_minus_g{5};
+  double edge_glare_max_width_excess_m{0.12};
+  int edge_glare_row_jump_px{45};
+  double cone_bypass_wall_margin_m{0.032};
+  double cone_curve_inside_bias_m{0.08};
+  double cone_bypass_lead_in_m{0.28};
+  double cone_bypass_hold_after_m{0.18};
+  double cone_bypass_decay_rate_mps{0.45};
+  double cone_min_intrusion_m{0.03};
+  int cone_road_gate_pad_px{16};
+  double no_entry_max_length_m{0.42};
+  int yellow_h_low{16};
+  int yellow_h_high{40};
+  int yellow_s_min{52};
+  int yellow_v_min{48};
+  double digit_commit_dist_m{0.44};
+  int digit_min_confirm_obs{3};
+  double digit_pass_hold_m{0.18};
+  double digit_plateau_half_len_m{0.06};
+  double digit_border_margin_m{0.015};
+  double digit_max_kappa{1.45};
+  double obs_digit_sep_m{0.15};
+  bool enable_fork_digit_capture{true};
+  double fork_digit_overshoot_m{0.06};
+  double fork_digit_max_dist_m{0.45};
+  double fork_digit_max_shift_m{0.22};
+  double yellow_digit_gate_dist_m{0.42};
+  double t_turn_min_right_kappa{-1.6};
+  double escape_reverse_kappa{1.85};
+  double escape_reverse_speed_mps{0.22};
+  double escape_reverse_dur_sec{1.45};
+  double escape_min_dur_sec{0.95};
+  double stall_detect_sec{1.0};
+  double lost_escape_sec{0.85};
+  int max_escape_retries{3};
+  double escape_reset_arc_m{0.80};
   std::string lane_seg_mode{"relative_border"};
   std::string yellow_detect_mode{"geometric_cv"};
   bool enable_obstacle_memory{true};
@@ -395,6 +467,7 @@ struct BrainInstance
   line_follower::TrackStateMachine track_state_machine{};
   line_follower::MotionController motion_controller{};
   line_follower::BevDwaPlanner bev_dwa_planner{};
+  line_follower::EdgeLaneTracker edge_lane_tracker{};
 
   // Runtime states matching LineFollowerNode
   line_follower::CurveAssistState curve_assist{};
@@ -404,6 +477,8 @@ struct BrainInstance
   double last_odom_yaw{0.0};
   bool last_odom_yaw_valid{false};
   double last_odom_time_sec{0.0};
+  double last_edge_step_sec{0.0};
+  bool has_last_edge_step{false};
 
   bool yellow_brake_active{false};
   double yellow_brake_start_sec{0.0};
@@ -536,7 +611,10 @@ struct BrainInstance
     bev_cfg.steering_controller_mode = steering_controller_mode;
     bev_cfg.pp_lookahead_base_m = pp_lookahead_base_m;
     bev_cfg.pp_lookahead_speed_gain = pp_lookahead_speed_gain;
+    bev_cfg.pp_lookahead_min_m = pp_lookahead_min_m;
+    bev_cfg.pp_lookahead_max_m = pp_lookahead_max_m;
     bev_cfg.pp_curv_ff_gain = pp_curv_ff_gain;
+    bev_cfg.edge_max_dk_rate = edge_max_dk_rate;
     bev_cfg.wheelbase_m = bev_wheelbase_m;
     bev_cfg.car_width_m = car_width_m;
     bev_cfg.car_length_m = car_length_m;
@@ -575,6 +653,27 @@ struct BrainInstance
     bev_cfg.allow_dual_digit_cover = allow_dual_digit_cover;
     bev_cfg.max_digit_lateral_shift_m = max_digit_lateral_shift_m;
     bev_cfg.digit_approach_speed_mps = digit_approach_speed_mps;
+    bev_cfg.digit_commit_dist_m = digit_commit_dist_m;
+    bev_cfg.digit_min_confirm_obs = std::max(1, digit_min_confirm_obs);
+    bev_cfg.digit_pass_hold_m = digit_pass_hold_m;
+    bev_cfg.digit_plateau_half_len_m = digit_plateau_half_len_m;
+    bev_cfg.digit_border_margin_m = digit_border_margin_m;
+    bev_cfg.digit_max_kappa = digit_max_kappa;
+    bev_cfg.obs_digit_sep_m = obs_digit_sep_m;
+    bev_cfg.enable_fork_digit_capture = enable_fork_digit_capture;
+    bev_cfg.fork_digit_overshoot_m = fork_digit_overshoot_m;
+    bev_cfg.fork_digit_max_dist_m = fork_digit_max_dist_m;
+    bev_cfg.fork_digit_max_shift_m = fork_digit_max_shift_m;
+    bev_cfg.yellow_digit_gate_dist_m = yellow_digit_gate_dist_m;
+    bev_cfg.t_turn_min_right_kappa = t_turn_min_right_kappa;
+    bev_cfg.escape_reverse_kappa = escape_reverse_kappa;
+    bev_cfg.escape_reverse_speed_mps = escape_reverse_speed_mps;
+    bev_cfg.escape_reverse_dur_sec = escape_reverse_dur_sec;
+    bev_cfg.escape_min_dur_sec = escape_min_dur_sec;
+    bev_cfg.stall_detect_sec = stall_detect_sec;
+    bev_cfg.lost_escape_sec = lost_escape_sec;
+    bev_cfg.max_escape_retries = std::max(0, max_escape_retries);
+    bev_cfg.escape_reset_arc_m = escape_reset_arc_m;
     bev_cfg.finish_min_cum_yaw_rad =
       (finish_min_cum_yaw_rad > 0.1) ? finish_min_cum_yaw_rad : 2.2;
     bev_cfg.finish_min_dist_m = fg_cfg.finish_min_dist_m;
@@ -583,6 +682,30 @@ struct BrainInstance
     bev_cfg.enable_anti_stall_escape = enable_anti_stall_escape;
     bev_cfg.nominal_lane_width_m = default_lane_width_m;
     bev_dwa_planner.set_config(bev_cfg);
+
+    // 6. EdgeLaneTracker
+    EdgeLaneConfig edge_cfg{};
+    edge_cfg.roi_top_ratio = roi_top_ratio;
+    edge_cfg.blue_margin = blue_margin;
+    edge_cfg.edge_grad_thresh = edge_grad_thresh;
+    edge_cfg.edge_dark_ratio = edge_dark_ratio;
+    edge_cfg.red_wall_margin = red_wall_margin;
+    edge_cfg.nominal_lane_width_m = default_lane_width_m;
+    edge_cfg.car_width_m = car_width_m;
+    edge_cfg.border_margin_m = border_margin_m;
+    edge_cfg.cone_margin_m = cone_margin_m;
+    edge_cfg.no_entry_margin_m = no_entry_margin_m;
+    edge_cfg.cone_bypass_wall_margin_m = cone_bypass_wall_margin_m;
+    edge_cfg.cone_curve_inside_bias_m = cone_curve_inside_bias_m;
+    edge_cfg.cone_bypass_lead_in_m = cone_bypass_lead_in_m;
+    edge_cfg.cone_bypass_hold_after_m = cone_bypass_hold_after_m;
+    edge_cfg.cone_bypass_decay_rate_mps = cone_bypass_decay_rate_mps;
+    edge_cfg.cone_min_intrusion_m = cone_min_intrusion_m;
+    edge_cfg.glare_blue_b_minus_r = edge_glare_blue_b_minus_r;
+    edge_cfg.glare_blue_b_minus_g = edge_glare_blue_b_minus_g;
+    edge_cfg.glare_max_width_excess_m = edge_glare_max_width_excess_m;
+    edge_cfg.glare_row_jump_px = edge_glare_row_jump_px;
+    edge_lane_tracker.set_config(edge_cfg);
 
     params_dirty = false;
   }
@@ -599,12 +722,15 @@ struct BrainInstance
     motion_controller.reset();
     finish_guard.reset();
     bev_dwa_planner.reset(now_sec);
+    edge_lane_tracker.reset();
 
     odom_pose = line_follower::VehiclePose2D{};
     odom_pose_seen = false;
     last_odom_yaw = 0.0;
     last_odom_yaw_valid = false;
     last_odom_time_sec = now_sec;
+    last_edge_step_sec = now_sec;
+    has_last_edge_step = false;
 
     yellow_brake_active = false;
     yellow_brake_start_sec = now_sec;
@@ -1093,6 +1219,695 @@ struct BrainInstance
     copy_str(out.yellow_phase, sizeof(out.yellow_phase), yphase);
     copy_str(out.cbf_limiting_source, sizeof(out.cbf_limiting_source), "none");
   }
+
+  void step_edge_arc_frame(
+    const uint8_t * bgr_data,
+    int32_t img_w_in,
+    int32_t img_h_in,
+    int32_t stride_bytes,
+    const BrainStepInput & in,
+    int32_t yel_x,
+    int32_t yel_y,
+    int32_t yel_w,
+    int32_t yel_h,
+    bool has_new_det_packet,
+    BrainStepOutput & out,
+    int32_t * out_left_uv,
+    int32_t * out_left_n,
+    int32_t * out_right_uv,
+    int32_t * out_right_n,
+    int32_t * out_center_uv,
+    int32_t * out_center_n,
+    int32_t max_pts,
+    double * out_kappa_cmd,
+    int32_t * out_phase)
+  {
+    using namespace line_follower;
+
+    std::memset(&out, 0, sizeof(out));
+    out.yellow_d_bumper_m = -1.0;
+    out.corridor_left_px = -1;
+    out.corridor_right_px = -1;
+    out.corridor_ref_px = -1;
+    out.corridor_row_y = -1;
+    if (out_left_n != nullptr) { *out_left_n = 0; }
+    if (out_right_n != nullptr) { *out_right_n = 0; }
+    if (out_center_n != nullptr) { *out_center_n = 0; }
+    if (out_kappa_cmd != nullptr) { *out_kappa_cmd = 0.0; }
+    if (out_phase != nullptr) { *out_phase = 0; }
+
+    if (img_w_in > 0 && img_h_in > 0 &&
+      (img_w_in != image_width || img_h_in != image_height))
+    {
+      image_width = img_w_in;
+      image_height = img_h_in;
+      params_dirty = true;
+    }
+    if (params_dirty) {
+      sync_configs();
+    }
+
+    const double now_sec = in.timestamp_sec;
+    if (!has_stepped) {
+      track_state_machine.mutable_state().yellow_line_detection_time_sec = now_sec;
+      track_state_machine.mutable_state().last_detection_time_sec = now_sec;
+      has_stepped = true;
+    }
+    double edge_dt_sec = 0.033;
+    if (has_last_edge_step && std::isfinite(now_sec)) {
+      const double raw_dt = now_sec - last_edge_step_sec;
+      if (raw_dt > 0.005 && raw_dt < 0.25) {
+        edge_dt_sec = raw_dt;
+      }
+    }
+    if (std::isfinite(now_sec)) {
+      last_edge_step_sec = now_sec;
+      has_last_edge_step = true;
+    }
+
+    // 1. Update battery voltage & odom
+    if (std::isfinite(in.voltage) && in.voltage > 0.0) {
+      finish_guard.update_battery_voltage(in.voltage, now_sec);
+    }
+    if (in.has_odom != 0) {
+      update_odom(in.odom_x, in.odom_y, in.odom_yaw, in.odom_v, in.odom_w, now_sec);
+    }
+    const VehiclePose2D active_pose_now = odom_pose;
+    bev_dwa_planner.begin_edge_frame(active_pose_now, now_sec);
+
+    const int img_w = std::max(1, img_w_in);
+    const int img_h = std::max(1, img_h_in);
+    const double max_v_px = static_cast<double>(std::max(0, img_h - 1));
+    const double image_center_x = 0.5 * static_cast<double>(img_w);
+
+    // 2. Digit exempt boxes & ground projections (red boxes wait for edge_res road gating!)
+    std::vector<EdgeImgBox> edge_exempt;
+    std::vector<GroundDetection> bev_valid_digits;
+    std::vector<GroundDetection> yolo_red_dets;
+    if (in.detections != nullptr && in.num_detections > 0) {
+      for (int32_t i = 0; i < in.num_detections; ++i) {
+        const BrainDetectionC & box = in.detections[i];
+        const SemanticObjectType obj_type = decode_obj_type(box.obj_type);
+        if (obj_type == SemanticObjectType::UNKNOWN || box.w <= 0.0 || box.h <= 0.0) {
+          continue;
+        }
+        if (obj_type == SemanticObjectType::BONUS_DIGIT) {
+          if (box.digit == 1 && box.confidence < 0.55) {
+            // Protect red no-entry strip from low-conf '1' hole-fill
+          } else {
+            edge_exempt.push_back(EdgeImgBox{
+              static_cast<int>(std::floor(box.x)),
+              static_cast<int>(std::floor(box.y)),
+              std::max(1, static_cast<int>(std::ceil(box.w))),
+              std::max(1, static_cast<int>(std::ceil(box.h)))});
+          }
+          const double u_bot = box.x + 0.5 * box.w;
+          const double v_bot = std::clamp(box.y + box.h, 0.0, max_v_px);
+          double d_m = 0.0, y_m = 0.0;
+          if (ground_projector.pixel_to_ground(u_bot, v_bot, d_m, y_m) &&
+            d_m >= 0.04 && d_m <= 1.25 && std::abs(y_m) <= 0.65)
+          {
+            GroundDetection gd{};
+            gd.type = SemanticObjectType::BONUS_DIGIT;
+            gd.digit = box.digit;
+            gd.confidence = box.confidence;
+            gd.d_bumper_m = d_m;
+            gd.y_lat_m = y_m;
+            gd.track_id = box.track_id;
+            gd.stamp_sec = now_sec;
+            gd.half_len_m = 0.05;
+            gd.half_wid_m = 0.05;
+            bev_valid_digits.push_back(gd);
+          }
+        } else if (obj_type == SemanticObjectType::RED_CONE ||
+          obj_type == SemanticObjectType::RED_NO_ENTRY)
+        {
+          const double u_bot = box.x + 0.5 * box.w;
+          const double pad_y = (obj_type == SemanticObjectType::RED_NO_ENTRY) ?
+            crc_no_entry_pad_y_px : crc_cone_pad_y_px;
+          const double v_bot = std::clamp(box.y + box.h + pad_y, 0.0, max_v_px);
+          double d_m = 0.0, y_m = 0.0;
+          if (ground_projector.pixel_to_ground(u_bot, v_bot, d_m, y_m)) {
+            GroundDetection gd{};
+            gd.type = obj_type;
+            gd.confidence = box.confidence;
+            gd.d_bumper_m = d_m;
+            gd.y_lat_m = y_m;
+            gd.track_id = box.track_id;
+            gd.stamp_sec = now_sec;
+            if (obj_type == SemanticObjectType::RED_CONE) {
+              gd.half_len_m = 0.0675;
+              gd.half_wid_m = 0.0675;
+            } else {
+              double dl = 0.0, yl = 0.0, dr = 0.0, yr = 0.0;
+              double est_hw = 0.065;
+              if (ground_projector.pixel_to_ground(box.x, v_bot, dl, yl) &&
+                ground_projector.pixel_to_ground(box.x + box.w, v_bot, dr, yr))
+              {
+                est_hw = std::clamp(0.5 * std::abs(yl - yr), 0.065, 0.13);
+              }
+              gd.half_wid_m = est_hw;
+              gd.half_len_m = (est_hw > 0.095) ? 0.065 : 0.12;
+            }
+            yolo_red_dets.push_back(gd);
+          }
+        }
+      }
+    }
+
+    // 3. Crawl road borders directly on BGR image (exact real-car EdgeLaneTracker::track)
+    std::vector<EdgeObstacleBox> edge_obstacles;
+    const int e_branch = bev_dwa_planner.active_branch_bias();
+    const bool e_t_turn = bev_dwa_planner.is_t_right_turn_phase();
+    bool c_goal_act = false;
+    double c_goal_loc = 0.0;
+    bool c_forb_rev = false;
+    double c_rev_loc = kPi;
+    bev_dwa_planner.get_edge_compass_hints(c_goal_act, c_goal_loc, c_forb_rev, c_rev_loc);
+
+    EdgeLaneResult edge_res = edge_lane_tracker.track(
+      bgr_data,
+      img_w,
+      img_h,
+      stride_bytes,
+      ground_projector,
+      edge_exempt,
+      EdgeYellowCue{},
+      edge_obstacles,
+      e_branch,
+      e_t_turn,
+      edge_dt_sec,
+      /*finalize_obstacles=*/false,
+      c_goal_act,
+      c_goal_loc,
+      c_forb_rev,
+      c_rev_loc);
+
+    // 4. Diagonal-safe yellow stop-line gate & Finish dead-end truncation
+    bool raw_yellow_detected = (in.yellow_detected != 0);
+    bool has_metric_dist = false;
+    double yellow_d_bumper_m = 0.0;
+    double yellow_y_lat_m = 0.0;
+    if (raw_yellow_detected && (in.yellow_is_geometric != 0)) {
+      double y_bot_full = in.yellow_bottom_y;
+      if (y_bot_full > 0.0 && y_bot_full <= 1.0) {
+        y_bot_full *= static_cast<double>(img_h);
+      }
+      const double y_cx_full = (in.yellow_center_x >= 0.0) ? in.yellow_center_x : image_center_x;
+      const double v_yellow_bot = std::clamp(y_bot_full + crc_yellow_pad_y_px, 0.0, max_v_px);
+      has_metric_dist = ground_projector.pixel_to_ground(
+        y_cx_full, v_yellow_bot, yellow_d_bumper_m, yellow_y_lat_m);
+    }
+
+    if (raw_yellow_detected && (in.yellow_is_geometric != 0) && edge_res.valid && yel_w > 0 && yel_h > 0) {
+      const int x0 = std::clamp(yel_x, 0, img_w - 1);
+      const int y0 = std::clamp(yel_y, 0, img_h - 1);
+      const int x1 = std::clamp(yel_x + yel_w, x0 + 1, img_w);
+      const int y1 = std::clamp(yel_y + yel_h, y0 + 1, img_h);
+      int yellow_px = 0;
+      int yellow_in_road_px = 0;
+      int rect_in_road_px = 0;
+      int rect_sample_px = 0;
+      if (bgr_data != nullptr && stride_bytes >= img_w * 3) {
+        for (int py = y0; py < y1; py += 2) {
+          const uint8_t * row_p = bgr_data + static_cast<size_t>(py) * static_cast<size_t>(stride_bytes);
+          for (int px = x0; px < x1; px += 2) {
+            const bool on_road = edge_res.is_pixel_on_road(px, py, 10);
+            rect_sample_px++;
+            if (on_road) {
+              rect_in_road_px++;
+            }
+            const int idx3 = px * 3;
+            int h = 0, s = 0, v = 0;
+            bgr_to_hsv_cv(row_p[idx3], row_p[idx3 + 1], row_p[idx3 + 2], h, s, v);
+            if (h >= yellow_h_low && h <= yellow_h_high && s >= yellow_s_min && v >= yellow_v_min) {
+              yellow_px++;
+              if (on_road) {
+                yellow_in_road_px++;
+              }
+            }
+          }
+        }
+      }
+      const double in_road_ratio = (yellow_px >= 10) ?
+        (static_cast<double>(yellow_in_road_px) / static_cast<double>(yellow_px)) :
+        ((rect_sample_px > 0) ?
+          (static_cast<double>(rect_in_road_px) / static_cast<double>(rect_sample_px)) : 0.0);
+
+      double ground_w = 0.0;
+      double ground_depth = 0.0;
+      double dl = 0.0, yl = 0.0, dr = 0.0, yr = 0.0, dt_m = 0.0, yt_m = 0.0;
+      double y_bot_full = in.yellow_bottom_y;
+      if (y_bot_full > 0.0 && y_bot_full <= 1.0) {
+        y_bot_full *= static_cast<double>(img_h);
+      }
+      const double y_cx_full = (in.yellow_center_x >= 0.0) ? in.yellow_center_x : image_center_x;
+      const double v_bot = std::clamp(y_bot_full + crc_yellow_pad_y_px, 0.0, max_v_px);
+      if ((x1 - x0) > 1 &&
+        ground_projector.pixel_to_ground(static_cast<double>(x0), v_bot, dl, yl) &&
+        ground_projector.pixel_to_ground(static_cast<double>(x1 - 1), v_bot, dr, yr))
+      {
+        ground_w = std::abs(yl - yr);
+      }
+      if (has_metric_dist &&
+        ground_projector.pixel_to_ground(y_cx_full, static_cast<double>(y0), dt_m, yt_m))
+      {
+        ground_depth = dt_m - yellow_d_bumper_m;
+      }
+      const double min_gw = (yellow_d_bumper_m < 0.28) ? 0.10 : 0.16;
+      const double bbox_fill = (rect_sample_px > 0 && yellow_px > 0) ?
+        (static_cast<double>(yellow_px) / static_cast<double>(rect_sample_px)) : 1.0;
+      const double max_gd = (bbox_fill < 0.55) ? 0.50 : 0.34;
+      const bool valid_yellow_rect =
+        (in_road_ratio >= 0.50) && has_metric_dist &&
+        (yellow_d_bumper_m >= -0.04) && (yellow_d_bumper_m <= 1.05) &&
+        (ground_w >= min_gw && ground_w <= 0.68) &&
+        (ground_depth >= -0.02 && ground_depth <= max_gd);
+      if (!valid_yellow_rect) {
+        raw_yellow_detected = false;
+        has_metric_dist = false;
+      } else {
+        EdgeYellowCue ycue{};
+        ycue.detected = true;
+        ycue.bbox = EdgeImgBox{x0, y0, x1 - x0, y1 - y0};
+        ycue.d_bumper_m = yellow_d_bumper_m;
+        edge_lane_tracker.evaluate_and_truncate_dead_end_yellow(
+          bgr_data, img_w, img_h, stride_bytes, ycue, ground_projector, edge_res);
+      }
+    }
+
+    // 5. Build EdgeObstacleBoxes from CV red boxes + YOLO red boxes & update ego obstacle queue
+    int obs_count = 0;
+    if (edge_res.valid) {
+      std::vector<GroundDetection> cv_red_dets;
+      if (enable_cv_red_fallback && in.cv_red_boxes != nullptr && in.num_cv_red_boxes > 0) {
+        const int road_pad = std::max(16, cone_road_gate_pad_px);
+        for (int32_t i = 0; i < in.num_cv_red_boxes; ++i) {
+          const BrainCvRedBoxC & r_img = in.cv_red_boxes[i];
+          if (r_img.w <= 0.0 || r_img.h <= 0.0) {
+            continue;
+          }
+          const bool is_ne = (r_img.is_no_entry != 0);
+          const double pad_y = is_ne ? crc_no_entry_pad_y_px : crc_cone_pad_y_px;
+          const double u_bot = r_img.x + 0.5 * r_img.w;
+          const double v_bot = std::clamp(r_img.y + r_img.h - 1.0 + pad_y, 0.0, max_v_px);
+          double d_base = 0.0, y_base = 0.0;
+          if (!ground_projector.pixel_to_ground(u_bot, v_bot, d_base, y_base)) {
+            continue;
+          }
+          const double d_floor = is_ne ? 0.02 : -0.02;
+          if (d_base < d_floor || d_base > 1.25 || std::abs(y_base) > 0.72) {
+            continue;
+          }
+          const int u_l_out = std::clamp(static_cast<int>(std::lround(r_img.x - 8.0)), 0, img_w - 1);
+          const int u_q1_i = std::clamp(static_cast<int>(std::lround(r_img.x + 0.25 * r_img.w)), 0, img_w - 1);
+          const int u_mid_i = std::clamp(static_cast<int>(std::lround(r_img.x + 0.5 * r_img.w)), 0, img_w - 1);
+          const int u_q3_i = std::clamp(static_cast<int>(std::lround(r_img.x + 0.75 * r_img.w)), 0, img_w - 1);
+          const int u_r_out = std::clamp(static_cast<int>(std::lround(r_img.x + r_img.w + 8.0)), 0, img_w - 1);
+          const int v_bot_i = std::clamp(static_cast<int>(std::lround(r_img.y + r_img.h - 1.0)), 0, img_h - 1);
+          const int v_mid_bot_i = std::clamp(static_cast<int>(std::lround(r_img.y + 0.75 * r_img.h)), 0, img_h - 1);
+          const bool on_road_contact =
+            edge_res.is_pixel_on_road(u_mid_i, v_bot_i, road_pad) ||
+            edge_res.is_pixel_on_road(u_q1_i, v_bot_i, road_pad) ||
+            edge_res.is_pixel_on_road(u_q3_i, v_bot_i, road_pad) ||
+            edge_res.is_pixel_on_road(u_l_out, v_bot_i, road_pad) ||
+            edge_res.is_pixel_on_road(u_r_out, v_bot_i, road_pad) ||
+            edge_res.is_pixel_on_road(u_mid_i, v_mid_bot_i, road_pad) ||
+            edge_res.is_pixel_on_road(u_q1_i, v_mid_bot_i, road_pad) ||
+            edge_res.is_pixel_on_road(u_q3_i, v_mid_bot_i, road_pad) ||
+            edge_res.is_pixel_on_road(u_l_out, v_mid_bot_i, road_pad) ||
+            edge_res.is_pixel_on_road(u_r_out, v_mid_bot_i, road_pad);
+          if (!on_road_contact) {
+            continue;
+          }
+
+          EdgeObstacleBox box_m{};
+          box_m.is_no_entry = is_ne;
+          box_m.touches_frame_border =
+            (r_img.x <= 6.0) || ((r_img.x + r_img.w) >= static_cast<double>(img_w - 6)) ||
+            ((r_img.y + r_img.h) >= static_cast<double>(img_h - 6));
+
+          if (!is_ne) {
+            double dl = 0.0, yl = 0.0, dr = 0.0, yr = 0.0;
+            double radius = 0.070;
+            if (ground_projector.pixel_to_ground(r_img.x, v_bot, dl, yl) &&
+              ground_projector.pixel_to_ground(r_img.x + r_img.w - 1.0, v_bot, dr, yr))
+            {
+              radius = std::clamp(0.5 * std::abs(yl - yr), 0.060, 0.085);
+            }
+            const double dc = d_base + 0.5 * radius;
+            box_m.d_min = std::max(-0.02, dc - radius);
+            box_m.d_max = dc + radius;
+            box_m.y_min = y_base - radius;
+            box_m.y_max = y_base + radius;
+          } else {
+            double dl = 0.0, yl = 0.0, dr = 0.0, yr = 0.0, dt_m = 0.0, yt_m = 0.0;
+            double hw = 0.075;
+            if (ground_projector.pixel_to_ground(r_img.x, v_bot, dl, yl) &&
+              ground_projector.pixel_to_ground(r_img.x + r_img.w - 1.0, v_bot, dr, yr))
+            {
+              hw = std::clamp(0.5 * std::abs(yl - yr), 0.055, 0.16);
+            }
+            double d_hi = d_base + 0.14;
+            if (ground_projector.pixel_to_ground(u_bot, std::max(0.0, r_img.y), dt_m, yt_m) &&
+              dt_m > d_base)
+            {
+              d_hi = std::min(dt_m, d_base + std::max(0.15, no_entry_max_length_m));
+            }
+            box_m.d_min = d_base;
+            box_m.d_max = std::max(d_base + 0.08, d_hi);
+            box_m.y_min = y_base - hw;
+            box_m.y_max = y_base + hw;
+          }
+          edge_obstacles.push_back(box_m);
+
+          GroundDetection gd{};
+          gd.type = is_ne ? SemanticObjectType::RED_NO_ENTRY : SemanticObjectType::RED_CONE;
+          gd.confidence = (r_img.confidence > 0.0) ? r_img.confidence : 0.60;
+          gd.d_bumper_m = 0.5 * (box_m.d_min + box_m.d_max);
+          gd.y_lat_m = 0.5 * (box_m.y_min + box_m.y_max);
+          gd.stamp_sec = now_sec;
+          cv_red_dets.push_back(gd);
+        }
+      }
+      // Fuse any YOLO red boxes not already matched by CV red boxes
+      const RedFusionSummary red_fusion = fuse_red_obstacles_or(yolo_red_dets, cv_red_dets, 0.24);
+      for (const auto & gd : red_fusion.fused_red_detections) {
+        bool already_in = false;
+        for (const auto & ex : edge_obstacles) {
+          const double d_c = 0.5 * (ex.d_min + ex.d_max);
+          const double y_c = 0.5 * (ex.y_min + ex.y_max);
+          if (std::hypot(gd.d_bumper_m - d_c, gd.y_lat_m - y_c) <= 0.24) {
+            already_in = true;
+            break;
+          }
+        }
+        if (!already_in) {
+          EdgeObstacleBox box_m{};
+          box_m.is_no_entry = (gd.type == SemanticObjectType::RED_NO_ENTRY);
+          box_m.d_min = gd.d_bumper_m - gd.half_len_m;
+          box_m.d_max = gd.d_bumper_m + gd.half_len_m;
+          box_m.y_min = gd.y_lat_m - gd.half_wid_m;
+          box_m.y_max = gd.y_lat_m + gd.half_wid_m;
+          edge_obstacles.push_back(box_m);
+        }
+      }
+
+      bev_dwa_planner.update_ego_obstacle_queue(edge_obstacles, edge_res.kappa_road, edge_res);
+      const std::vector<EdgeObstacleBox> active_obs = bev_dwa_planner.active_ego_obstacles();
+      edge_lane_tracker.apply_red_obstacles(active_obs, ground_projector, edge_dt_sec, edge_res);
+      obs_count = static_cast<int>(active_obs.size());
+    }
+
+    // 6. Yellow stop evaluation & TrackStateMachine step (matches line_follower_node.cpp!)
+    const bool line_detected_raw = edge_res.valid;
+    const double cur_v = track_state_machine.state().odom_seen ?
+      track_state_machine.state().odom_speed : motion_state.last_linear;
+    const bool dead_end = (in.yellow_dead_end != 0) || edge_res.edge_dead_end_ahead;
+
+    const YellowStopAdvice yellow_advice = finish_guard.evaluate_yellow_stop(
+      raw_yellow_detected,
+      has_metric_dist,
+      yellow_d_bumper_m,
+      cur_v,
+      dead_end,
+      now_sec);
+
+    const double eff_total_arc_m = std::max(
+      finish_guard.total_arc_m(), 0.80 * bev_dwa_planner.cmd_speed_arc_m());
+    const bool bev_is_finish =
+      (dead_end &&
+        eff_total_arc_m >= finish_guard.config().finish_min_dist_m &&
+        bev_dwa_planner.cum_abs_yaw_rad() >= bev_dwa_planner.config().finish_min_cum_yaw_rad) ||
+      (eff_total_arc_m >= finish_guard.config().finish_force_dist_m);
+
+    const bool already_stopping =
+      track_state_machine.state().yellow_line_stop_active ||
+      track_state_machine.state().permanent_stop;
+    const bool sm_yellow_trigger = already_stopping ?
+      raw_yellow_detected :
+      (bev_dwa_planner.is_yellow_rearmed() && yellow_advice.trigger_stop);
+
+    const TrackStepEvents step_events =
+      track_state_machine.step(sm_yellow_trigger, line_detected_raw, now_sec, bev_is_finish);
+    const auto & sm_state = track_state_machine.state();
+
+    if (step_events.yellow_stop_begin) {
+      finish_guard.mark_yellow_stop_triggered();
+      bev_dwa_planner.notify_yellow_stop_triggered(now_sec);
+      if (bev_dwa_planner.is_in_fork_decision_phase()) {
+        bev_dwa_planner.decay_fork_votes(0.35);
+      } else {
+        bev_dwa_planner.clear_fork_votes();
+      }
+
+      yellow_brake_entry_speed_mps = sm_state.odom_seen ?
+        sm_state.odom_speed : std::abs(motion_state.last_linear);
+      yellow_brake_start_arc_m = finish_guard.total_arc_m();
+      yellow_brake_measure_pending = true;
+
+      const bool fast_enough =
+        finish_guard.config().enable_closed_loop_brake ?
+        (!sm_state.odom_seen || (sm_state.odom_linear_x > finish_guard.config().brake_zero_cutoff_mps)) :
+        (!sm_state.odom_seen || (sm_state.odom_linear_x > yellow_brake_release_speed));
+      yellow_brake_active = (yellow_brake_speed > 0.0) && fast_enough;
+      yellow_brake_start_sec = now_sec;
+    } else if (yellow_brake_measure_pending) {
+      if (step_events.odom_still_ok) {
+        yellow_brake_measure_pending = false;
+        const double stop_travel_m = finish_guard.total_arc_m() - yellow_brake_start_arc_m;
+        finish_guard.update_measured_yellow_stop(
+          yellow_brake_entry_speed_mps, stop_travel_m, now_sec);
+      } else if (!step_events.yellow_hold_stop) {
+        yellow_brake_measure_pending = false;
+      }
+    }
+
+    if (step_events.yellow_stop_end) {
+      yellow_brake_active = false;
+      const int chosen = bev_dwa_planner.finalize_fork_decision();
+      if (chosen != 0) {
+        finish_guard.mark_fork_passed();
+      }
+    }
+
+    if (step_events.yellow_hold_stop && !sm_state.permanent_stop &&
+      bev_dwa_planner.is_in_fork_decision_phase())
+    {
+      bev_dwa_planner.update_fork_votes(bev_valid_digits, true);
+    }
+
+    // 7. Run exact BevDwaPlanner::step_edge_arc!
+    const double yel_cap = (yellow_advice.pre_brake && !yellow_advice.trigger_stop) ?
+      yellow_advice.speed_cap_mps : 1e9;
+    const BevDwaPlanResult bev_plan = bev_dwa_planner.step_edge_arc(
+      edge_res,
+      edge_res.has_active_cone,
+      edge_res.has_active_no_entry,
+      active_pose_now,
+      bev_valid_digits,
+      raw_yellow_detected,
+      has_metric_dist,
+      yellow_d_bumper_m,
+      yel_cap,
+      step_events.yellow_hold_stop,
+      now_sec,
+      0.0,
+      has_new_det_packet);
+
+    double linear_speed = 0.0;
+    double yaw_rate = 0.0;
+    bool publish_stop_cmd = false;
+    TrackState current_state = TrackState::TRACKING;
+    double speed_cap_mps = target_speed;
+    std::string active_mode_tag = bev_plan.mode_tag;
+    const double a_eff_now = finish_guard.effective_brake_decel_mps2(now_sec);
+    double brake_cmd_mps = 0.0;
+
+    if (step_events.yellow_hold_stop) {
+      current_state = TrackState::YELLOW_LINE_DETECTED;
+      linear_speed = 0.0;
+      yaw_rate = 0.0;
+      publish_stop_cmd = true;
+      active_mode_tag = sm_state.permanent_stop ? "finish_stop" : "yellow_stop";
+      speed_cap_mps = 0.0;
+
+      if (yellow_brake_active) {
+        const double brake_elapsed = now_sec - yellow_brake_start_sec;
+        if (finish_guard.config().enable_closed_loop_brake && sm_state.odom_seen) {
+          const double cl_cmd = finish_guard.compute_closed_loop_brake_cmd(
+            sm_state.odom_linear_x,
+            brake_elapsed,
+            yellow_brake_speed,
+            yellow_brake_max_time_s);
+          if (cl_cmd < -1e-9) {
+            publish_stop_cmd = false;
+            linear_speed = cl_cmd;
+            brake_cmd_mps = cl_cmd;
+          } else {
+            yellow_brake_active = false;
+          }
+        } else {
+          const bool reverse_guard =
+            sm_state.odom_seen && sm_state.odom_linear_x <= 0.01;
+          const bool slow_enough =
+            yellow_brake_release_speed > 0.0 &&
+            brake_elapsed >= 0.04 &&
+            sm_state.odom_seen &&
+            sm_state.odom_linear_x <= yellow_brake_release_speed;
+          const bool timeout =
+            yellow_brake_max_time_s > 0.0 && brake_elapsed >= yellow_brake_max_time_s;
+          if (reverse_guard || slow_enough || timeout) {
+            yellow_brake_active = false;
+          } else {
+            publish_stop_cmd = false;
+            linear_speed = brake_pulse_on(brake_elapsed) ? -yellow_brake_speed : 0.0;
+            brake_cmd_mps = linear_speed;
+          }
+        }
+      }
+      motion_controller.notify_external_speed(0.0, now_sec);
+    } else if (bev_plan.escape_active) {
+      current_state = line_detected_raw ? TrackState::TRACKING : step_events.base_state;
+      linear_speed = bev_plan.linear_speed_mps;
+      yaw_rate = bev_plan.yaw_rate_rps;
+      publish_stop_cmd = false;
+      speed_cap_mps = std::abs(linear_speed);
+      motion_controller.notify_external_speed(linear_speed, now_sec);
+    } else if (line_detected_raw) {
+      current_state = TrackState::TRACKING;
+      linear_speed = bev_plan.linear_speed_mps;
+      yaw_rate = bev_plan.yaw_rate_rps;
+      publish_stop_cmd = false;
+      speed_cap_mps = bev_plan.speed_cap_mps;
+      motion_controller.notify_external_speed(linear_speed, now_sec);
+    } else {
+      current_state = step_events.base_state;
+      const MotionCommand cmd =
+        motion_controller.compute_lost_line_command(step_events.since_line_detection, motion_state);
+      linear_speed = cmd.linear_speed;
+      yaw_rate = cmd.yaw_rate;
+      publish_stop_cmd = cmd.publish_stop;
+      active_mode_tag = "edge_lost";
+      speed_cap_mps = linear_speed;
+      motion_controller.notify_external_speed(linear_speed, now_sec);
+    }
+
+    const bool yellow_stop_now = step_events.yellow_stop_now;
+    MotionController::record_motion(yellow_stop_now, linear_speed, yaw_rate, motion_state);
+    track_state_machine.commit_state(current_state);
+
+    // Project corridor bracket around lookahead slice for HUD consistency
+    double c_left_m = 0.5 * default_lane_width_m;
+    double c_right_m = -0.5 * default_lane_width_m;
+    double c_target_y_m = bev_plan.lookahead_y_m;
+    for (const auto & sl : bev_plan.corridor_slices) {
+      if (sl.valid && sl.d_m >= bev_plan.lookahead_m - 0.02) {
+        c_left_m = sl.y_safe_left;
+        c_right_m = sl.y_safe_right;
+        c_target_y_m = sl.y_target;
+        break;
+      }
+    }
+    {
+      const double ref_d = std::max(0.12, bev_plan.lookahead_m);
+      double ul = 0.0, vl = 0.0, ur = 0.0, vr = 0.0, ut = 0.0, vt = 0.0;
+      if (ground_projector.ground_to_pixel(ref_d, c_left_m, ul, vl) &&
+        ground_projector.ground_to_pixel(ref_d, c_right_m, ur, vr) &&
+        ground_projector.ground_to_pixel(ref_d, c_target_y_m, ut, vt))
+      {
+        out.corridor_left_px = static_cast<int32_t>(std::lround(ul));
+        out.corridor_right_px = static_cast<int32_t>(std::lround(ur));
+        out.corridor_ref_px = static_cast<int32_t>(std::lround(ut));
+        out.corridor_row_y = static_cast<int32_t>(std::lround(vt));
+      }
+    }
+
+    out.v_cmd = linear_speed;
+    out.w_cmd = yaw_rate;
+    out.state = static_cast<int32_t>(current_state);
+    out.publish_stop = publish_stop_cmd ? 1 : 0;
+    out.corridor_left_m = c_left_m;
+    out.corridor_right_m = c_right_m;
+    out.corridor_target_y_m = c_target_y_m;
+    out.lane_left_m = 0.5 * bev_plan.measured_lane_width_m;
+    out.lane_right_m = -0.5 * bev_plan.measured_lane_width_m;
+    out.speed_cap_mps = speed_cap_mps;
+    out.active_digit = bev_plan.target_digit;
+    out.digit_target_active = bev_plan.digit_target_active ? 1 : 0;
+    out.obstacle_count = obs_count;
+    out.near_obstacle_count = bev_plan.has_near_obstacle ? obs_count : 0;
+    out.far_obstacle_count = 0;
+    out.has_blocking_obstacle = bev_plan.has_near_obstacle ? 1 : 0;
+    out.preferred_branch = bev_dwa_planner.committed_branch();
+    out.finish_armed = (eff_total_arc_m >= finish_guard.config().finish_min_dist_m) ? 1 : 0;
+    out.permanent_stop = sm_state.permanent_stop ? 1 : 0;
+    out.yellow_stop_active = sm_state.yellow_line_stop_active ? 1 : 0;
+    out.yellow_brake_active = yellow_brake_active ? 1 : 0;
+    out.yellow_count = sm_state.yellow_line_detection_count;
+    out.yellow_dist_valid = has_metric_dist ? 1 : 0;
+    out.yellow_is_finish = bev_is_finish ? 1 : 0;
+    out.yellow_rearmed = bev_dwa_planner.is_yellow_rearmed() ? 1 : 0;
+    out.yellow_d_bumper_m = has_metric_dist ? yellow_d_bumper_m : -1.0;
+    out.total_arc_m = eff_total_arc_m;
+    out.friction_scale = finish_guard.friction_scale();
+    out.effective_brake_decel = a_eff_now;
+    out.v_safe_cap_mps = finish_guard.compute_safe_speed_ceiling(clear_preview_dist_m, 0.0, now_sec);
+    out.clear_path_score = edge_res.straight_free_len_m;
+    out.brake_cmd_mps = brake_cmd_mps;
+    out.effective_brake_decel_mps2 = a_eff_now;
+
+    std::string yphase = "none";
+    if (step_events.yellow_hold_stop) {
+      if (yellow_brake_active) {
+        yphase = "braking";
+      } else if (sm_state.permanent_stop) {
+        yphase = "finished";
+      } else {
+        yphase = "stopped";
+      }
+    } else if (bev_dwa_planner.is_yellow_rearmed() && yellow_advice.pre_brake) {
+      yphase = "pre_brake";
+    }
+
+    copy_str(out.state_name, sizeof(out.state_name), track_state_to_string(current_state));
+    copy_str(out.active_mode_tag, sizeof(out.active_mode_tag), active_mode_tag);
+    copy_str(out.yellow_phase, sizeof(out.yellow_phase), yphase);
+    copy_str(out.cbf_limiting_source, sizeof(out.cbf_limiting_source), "none");
+
+    // Populate image-space edge overlays for simulator HUD
+    const int32_t lim = std::max(0, max_pts);
+    if (out_left_uv != nullptr && out_left_n != nullptr) {
+      const int32_t n = std::min(lim, static_cast<int32_t>(edge_res.left_edge_px.size()));
+      *out_left_n = n;
+      for (int32_t i = 0; i < n; ++i) {
+        out_left_uv[i * 2 + 0] = edge_res.left_edge_px[static_cast<size_t>(i)].u;
+        out_left_uv[i * 2 + 1] = edge_res.left_edge_px[static_cast<size_t>(i)].v;
+      }
+    }
+    if (out_right_uv != nullptr && out_right_n != nullptr) {
+      const int32_t n = std::min(lim, static_cast<int32_t>(edge_res.right_edge_px.size()));
+      *out_right_n = n;
+      for (int32_t i = 0; i < n; ++i) {
+        out_right_uv[i * 2 + 0] = edge_res.right_edge_px[static_cast<size_t>(i)].u;
+        out_right_uv[i * 2 + 1] = edge_res.right_edge_px[static_cast<size_t>(i)].v;
+      }
+    }
+    if (out_center_uv != nullptr && out_center_n != nullptr) {
+      const int32_t n = std::min(lim, static_cast<int32_t>(edge_res.center_px.size()));
+      *out_center_n = n;
+      for (int32_t i = 0; i < n; ++i) {
+        out_center_uv[i * 2 + 0] = edge_res.center_px[static_cast<size_t>(i)].u;
+        out_center_uv[i * 2 + 1] = edge_res.center_px[static_cast<size_t>(i)].v;
+      }
+    }
+    if (out_kappa_cmd != nullptr) {
+      *out_kappa_cmd = bev_plan.chosen_kappa;
+    }
+    if (out_phase != nullptr) {
+      *out_phase = static_cast<int32_t>(bev_plan.phase);
+    }
+  }
 };
 
 }  // namespace
@@ -1353,6 +2168,66 @@ BRAIN_API int32_t brain_set_param_double(void * handle, const char * name, doubl
     inst->pp_lookahead_speed_gain = value;
   } else if (k == "pp_curv_ff_gain") {
     inst->pp_curv_ff_gain = value;
+  } else if (k == "pp_lookahead_min_m") {
+    inst->pp_lookahead_min_m = value;
+  } else if (k == "pp_lookahead_max_m") {
+    inst->pp_lookahead_max_m = value;
+  } else if (k == "edge_max_dk_rate") {
+    inst->edge_max_dk_rate = value;
+  } else if (k == "edge_dark_ratio") {
+    inst->edge_dark_ratio = value;
+  } else if (k == "edge_glare_max_width_excess_m") {
+    inst->edge_glare_max_width_excess_m = value;
+  } else if (k == "cone_bypass_wall_margin_m") {
+    inst->cone_bypass_wall_margin_m = value;
+  } else if (k == "cone_curve_inside_bias_m") {
+    inst->cone_curve_inside_bias_m = value;
+  } else if (k == "cone_bypass_lead_in_m") {
+    inst->cone_bypass_lead_in_m = value;
+  } else if (k == "cone_bypass_hold_after_m") {
+    inst->cone_bypass_hold_after_m = value;
+  } else if (k == "cone_bypass_decay_rate_mps") {
+    inst->cone_bypass_decay_rate_mps = value;
+  } else if (k == "cone_min_intrusion_m") {
+    inst->cone_min_intrusion_m = value;
+  } else if (k == "no_entry_max_length_m") {
+    inst->no_entry_max_length_m = value;
+  } else if (k == "digit_commit_dist_m") {
+    inst->digit_commit_dist_m = value;
+  } else if (k == "digit_pass_hold_m") {
+    inst->digit_pass_hold_m = value;
+  } else if (k == "digit_plateau_half_len_m") {
+    inst->digit_plateau_half_len_m = value;
+  } else if (k == "digit_border_margin_m") {
+    inst->digit_border_margin_m = value;
+  } else if (k == "digit_max_kappa") {
+    inst->digit_max_kappa = value;
+  } else if (k == "obs_digit_sep_m") {
+    inst->obs_digit_sep_m = value;
+  } else if (k == "fork_digit_overshoot_m") {
+    inst->fork_digit_overshoot_m = value;
+  } else if (k == "fork_digit_max_dist_m") {
+    inst->fork_digit_max_dist_m = value;
+  } else if (k == "fork_digit_max_shift_m") {
+    inst->fork_digit_max_shift_m = value;
+  } else if (k == "yellow_digit_gate_dist_m") {
+    inst->yellow_digit_gate_dist_m = value;
+  } else if (k == "t_turn_min_right_kappa") {
+    inst->t_turn_min_right_kappa = value;
+  } else if (k == "escape_reverse_kappa") {
+    inst->escape_reverse_kappa = value;
+  } else if (k == "escape_reverse_speed_mps") {
+    inst->escape_reverse_speed_mps = value;
+  } else if (k == "escape_reverse_dur_sec") {
+    inst->escape_reverse_dur_sec = value;
+  } else if (k == "escape_min_dur_sec") {
+    inst->escape_min_dur_sec = value;
+  } else if (k == "stall_detect_sec") {
+    inst->stall_detect_sec = value;
+  } else if (k == "lost_escape_sec") {
+    inst->lost_escape_sec = value;
+  } else if (k == "escape_reset_arc_m") {
+    inst->escape_reset_arc_m = value;
   } else if (k == "clear_straight_speed") {
     inst->clear_straight_speed = value;
   } else if (k == "clear_preview_dist_m") {
@@ -1397,6 +2272,32 @@ BRAIN_API int32_t brain_set_param_int(void * handle, const char * name, int32_t 
     inst->image_width = std::max(1, value);
   } else if (k == "image_height") {
     inst->image_height = std::max(1, value);
+  } else if (k == "edge_grad_thresh") {
+    inst->edge_grad_thresh = value;
+  } else if (k == "blue_margin") {
+    inst->blue_margin = value;
+  } else if (k == "red_wall_margin") {
+    inst->red_wall_margin = value;
+  } else if (k == "edge_glare_blue_b_minus_r") {
+    inst->edge_glare_blue_b_minus_r = value;
+  } else if (k == "edge_glare_blue_b_minus_g") {
+    inst->edge_glare_blue_b_minus_g = value;
+  } else if (k == "edge_glare_row_jump_px") {
+    inst->edge_glare_row_jump_px = value;
+  } else if (k == "cone_road_gate_pad_px") {
+    inst->cone_road_gate_pad_px = value;
+  } else if (k == "yellow_h_low") {
+    inst->yellow_h_low = std::clamp(value, 0, 180);
+  } else if (k == "yellow_h_high") {
+    inst->yellow_h_high = std::clamp(value, 0, 180);
+  } else if (k == "yellow_s_min") {
+    inst->yellow_s_min = std::clamp(value, 0, 255);
+  } else if (k == "yellow_v_min") {
+    inst->yellow_v_min = std::clamp(value, 0, 255);
+  } else if (k == "digit_min_confirm_obs") {
+    inst->digit_min_confirm_obs = std::max(1, value);
+  } else if (k == "max_escape_retries") {
+    inst->max_escape_retries = std::max(0, value);
   } else {
     // Allow integer YAML values for double parameters (e.g. focal_px: 325)
     return brain_set_param_double(handle, name, static_cast<double>(value));
@@ -1445,6 +2346,8 @@ BRAIN_API int32_t brain_set_param_bool(void * handle, const char * name, int32_t
     inst->enable_clear_path_speed = b;
   } else if (k == "enable_anti_stall_escape") {
     inst->enable_anti_stall_escape = b;
+  } else if (k == "enable_fork_digit_capture") {
+    inst->enable_fork_digit_capture = b;
   } else {
     return 0;
   }
@@ -1503,6 +2406,41 @@ BRAIN_API int32_t brain_step(
     return -1;
   }
   inst->step(*in, *out);
+  return 0;
+}
+
+BRAIN_API int32_t brain_step_edge_arc(
+  void * handle,
+  const uint8_t * bgr_data,
+  int32_t img_w,
+  int32_t img_h,
+  int32_t stride_bytes,
+  const BrainStepInput * in,
+  int32_t yel_x,
+  int32_t yel_y,
+  int32_t yel_w,
+  int32_t yel_h,
+  int32_t has_new_det_packet,
+  BrainStepOutput * out,
+  int32_t * out_left_uv,
+  int32_t * out_left_n,
+  int32_t * out_right_uv,
+  int32_t * out_right_n,
+  int32_t * out_center_uv,
+  int32_t * out_center_n,
+  int32_t max_pts,
+  double * out_kappa_cmd,
+  int32_t * out_phase)
+{
+  auto * inst = static_cast<BrainInstance *>(handle);
+  if (inst == nullptr || in == nullptr || out == nullptr) {
+    return -1;
+  }
+  inst->step_edge_arc_frame(
+    bgr_data, img_w, img_h, stride_bytes, *in,
+    yel_x, yel_y, yel_w, yel_h, has_new_det_packet != 0,
+    *out, out_left_uv, out_left_n, out_right_uv, out_right_n,
+    out_center_uv, out_center_n, max_pts, out_kappa_cmd, out_phase);
   return 0;
 }
 
@@ -1642,92 +2580,6 @@ BRAIN_API int32_t bev_dwa_update_fork_votes_c(
     }
   }
   inst->bev_dwa_planner.update_fork_votes(dets, is_stationary != 0);
-  return 0;
-}
-
-BRAIN_API int32_t bev_dwa_step_c(
-  void * handle,
-  const uint8_t * live_grid_160x160,
-  double odom_x,
-  double odom_y,
-  double odom_yaw,
-  double odom_v,
-  double odom_w,
-  int32_t has_odom,
-  const double * digits_d_y_val_conf,
-  int32_t num_digits,
-  int32_t yellow_ahead,
-  int32_t yellow_dist_valid,
-  double yellow_d_bumper_m,
-  double yellow_speed_cap_mps,
-  int32_t is_holding_yellow_stop,
-  double now_sec,
-  BevDwaStepOutC * out,
-  uint8_t * fused_grid_out)
-{
-  auto * inst = static_cast<BrainInstance *>(handle);
-  if (inst == nullptr || live_grid_160x160 == nullptr || out == nullptr) {
-    return -1;
-  }
-  if (inst->params_dirty) {
-    inst->sync_configs();
-  }
-  std::array<uint8_t, line_follower::kBevCells> grid{};
-  std::memcpy(grid.data(), live_grid_160x160, line_follower::kBevCells);
-
-  line_follower::VehiclePose2D pose{};
-  pose.valid = (has_odom != 0);
-  pose.x = odom_x;
-  pose.y = odom_y;
-  pose.yaw = odom_yaw;
-  pose.linear_v = odom_v;
-  pose.angular_w = odom_w;
-  pose.stamp_sec = now_sec;
-
-  std::vector<line_follower::GroundDetection> digits;
-  if (digits_d_y_val_conf != nullptr && num_digits > 0) {
-    digits.reserve(static_cast<size_t>(num_digits));
-    for (int32_t i = 0; i < num_digits; ++i) {
-      line_follower::GroundDetection gd{};
-      gd.type = line_follower::SemanticObjectType::BONUS_DIGIT;
-      gd.d_bumper_m = digits_d_y_val_conf[i * 4 + 0];
-      gd.y_lat_m = digits_d_y_val_conf[i * 4 + 1];
-      gd.digit = static_cast<int>(std::lround(digits_d_y_val_conf[i * 4 + 2]));
-      gd.confidence = digits_d_y_val_conf[i * 4 + 3];
-      digits.push_back(gd);
-    }
-  }
-
-  const auto r = inst->bev_dwa_planner.step(
-    grid, pose, digits,
-    yellow_ahead != 0, yellow_dist_valid != 0, yellow_d_bumper_m,
-    yellow_speed_cap_mps, is_holding_yellow_stop != 0, now_sec);
-
-  out->linear_speed_mps = r.linear_speed_mps;
-  out->yaw_rate_rps = r.yaw_rate_rps;
-  out->chosen_kappa = r.chosen_kappa;
-  out->chosen_safe_len_m = r.chosen_safe_len_m;
-  out->min_wall_clearance_m = r.min_wall_clearance_m;
-  out->min_obs_clearance_m = r.min_obs_clearance_m;
-  out->rel_yaw_rad = r.rel_yaw_rad;
-  out->goal_yaw_rad = r.goal_yaw_rad;
-  out->measured_lane_width_m = r.measured_lane_width_m;
-  out->phase = static_cast<int32_t>(r.phase);
-  out->committed_branch = r.committed_branch;
-  out->has_feasible_arc = r.has_feasible_arc ? 1 : 0;
-  out->has_near_obstacle = r.has_near_obstacle ? 1 : 0;
-  out->is_finish_line = r.is_finish_line ? 1 : 0;
-  out->yellow_rearmed = inst->bev_dwa_planner.is_yellow_rearmed() ? 1 : 0;
-  out->goal_yaw_active = r.goal_yaw_active ? 1 : 0;
-  copy_str(out->mode_tag, sizeof(out->mode_tag), r.mode_tag);
-  out->chosen_kappa2 = r.chosen_kappa2;
-  out->chosen_s_split_m = r.chosen_s_split_m;
-  out->feasible_arc_count = r.feasible_arc_count;
-  out->_pad_k2 = 0;
-
-  if (fused_grid_out != nullptr) {
-    std::memcpy(fused_grid_out, inst->bev_dwa_planner.fused_grid().data(), line_follower::kBevCells);
-  }
   return 0;
 }
 

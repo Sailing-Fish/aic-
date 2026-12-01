@@ -935,7 +935,7 @@ EdgeLaneResult EdgeLaneTracker::track(
     bool hit_image_border = false;
     out_hit_red_border = false;
 
-    const int max_red_peek = std::max(28, static_cast<int>(0.26 * img_w));
+    const int max_red_peek = std::max(28, static_cast<int>(0.48 * img_w));
     const int max_sticker_px = sticker_max_px_at_row(v);
     const int grad_luma_cap = std::min(
       y_road_ref - 20,
@@ -1569,10 +1569,10 @@ EdgeLaneResult EdgeLaneTracker::track(
     res.far_lane_width_m = res.measured_lane_width_m;
   }
 
-  // 4) Resample & smooth boundaries (moderate 2 passes preserve tight R=0.45m curve radius),
+  // 4) Resample & smooth boundaries (4 passes damp staircase jitter smoothly while preserving curve radius),
   //    then build clean centerline with chord-normal inward offset
-  const std::vector<MetricPt> left_sm = resample_and_smooth_polyline(raw_left, 0.03, 2);
-  const std::vector<MetricPt> right_sm = resample_and_smooth_polyline(raw_right, 0.03, 2);
+  const std::vector<MetricPt> left_sm = resample_and_smooth_polyline(raw_left, 0.03, 4);
+  const std::vector<MetricPt> right_sm = resample_and_smooth_polyline(raw_right, 0.03, 4);
 
   for (const auto & p : left_sm) {
     res.left_metric.push_back(EdgeCenterPoint{p.s, p.d, p.y, p.y, p.y, p.y, p.y});
@@ -1601,7 +1601,7 @@ EdgeLaneResult EdgeLaneTracker::track(
     if (from_right.size() >= 3U) {
       raw_center = from_right;
     } else {
-      const double k_arc = force_right_t_turn ? -1.60 : -1.15;
+      const double k_arc = force_right_t_turn ? -1.65 : -1.35;
       for (double d = 0.06; d <= 0.56 + 1e-6; d += 0.025) {
         raw_center.push_back(MetricPt{d, clamp_d(0.5 * k_arc * d * d, -0.28, 0.28), 0.0});
       }
@@ -1724,7 +1724,7 @@ EdgeLaneResult EdgeLaneTracker::track(
     }
   }
 
-  const std::vector<MetricPt> center_sm = resample_and_smooth_polyline(raw_center, 0.025, 2);
+  const std::vector<MetricPt> center_sm = resample_and_smooth_polyline(raw_center, 0.025, 4);
   if (center_sm.size() < 2U) {
     return res;
   }
@@ -2105,7 +2105,7 @@ void EdgeLaneTracker::apply_red_obstacles(
   std::vector<double> lateral_shift(n, 0.0);
 
   for (const auto & obs : sorted) {
-    if (obs.d_max < -0.10 || obs.d_min > 0.85) {
+    if (obs.d_max < -0.18 || obs.d_min > 0.85) {
       continue;
     }
     const double d_mid = 0.5 * (obs.d_min + obs.d_max);
@@ -2118,13 +2118,30 @@ void EdgeLaneTracker::apply_red_obstacles(
         ref_idx = static_cast<int>(i);
       }
     }
-    if (ref_idx < 0) {
+    if (ref_idx < 0 || d_mid > io_result.centerline.back().d_m + 0.10) {
       continue;
     }
     const auto & ref = io_result.centerline[static_cast<size_t>(ref_idx)];
+    // Defeat circular cone self-occlusion ONLY when both edges were tracked and an interior
+    // obstacle narrowed the crawled lane corridor below 0.36m (never expand single-side curves!).
+    const bool both_edges_tracked =
+      !io_result.left_metric.empty() && !io_result.right_metric.empty();
+    const double raw_span = ref.y_raw_left - ref.y_raw_right;
+    double eff_y_left = ref.y_raw_left;
+    double eff_y_right = ref.y_raw_right;
+    const double nom_w_ref = std::max(0.38, cfg_.nominal_lane_width_m);
+    if (both_edges_tracked && raw_span < 0.36) {
+      eff_y_left = std::min(ref.y_m + 0.34, std::max(ref.y_raw_left, ref.y_raw_right + nom_w_ref));
+      eff_y_right = std::max(ref.y_m - 0.34, std::min(ref.y_raw_right, ref.y_raw_left - nom_w_ref));
+    }
+    if (base_kappa < -0.55) {
+      eff_y_right = std::min(eff_y_right, eff_y_left - nom_w_ref);
+    } else if (base_kappa > 0.55) {
+      eff_y_left = std::max(eff_y_left, eff_y_right + nom_w_ref);
+    }
     // Require genuine intrusion inside the white lane corridor (reject border cones outside track)
-    if (obs.y_max <= ref.y_raw_right + cfg_.cone_min_intrusion_m ||
-      obs.y_min >= ref.y_raw_left - cfg_.cone_min_intrusion_m)
+    if (obs.y_max <= eff_y_right + cfg_.cone_min_intrusion_m ||
+      obs.y_min >= eff_y_left - cfg_.cone_min_intrusion_m)
     {
       continue;
     }
@@ -2138,8 +2155,8 @@ void EdgeLaneTracker::apply_red_obstacles(
       io_result.nearest_obs_d_max_m = obs.d_max;
     }
 
-    const double gap_l = ref.y_raw_left - obs.y_max;
-    const double gap_r = obs.y_min - ref.y_raw_right;
+    const double gap_l = eff_y_left - obs.y_max;
+    const double gap_r = obs.y_min - eff_y_right;
     double score_l = gap_l;
     double score_r = gap_r;
     if (!io_result.left_metric.empty() && io_result.right_metric.empty()) {
@@ -2179,10 +2196,13 @@ void EdgeLaneTracker::apply_red_obstacles(
 
     // Frenet relative bypass shift computed strictly at the obstacle's own longitudinal slice `ref`
     // so far curve geometry is NEVER mixed with near slices (kills outer-wall counter-steer!)
+    const double nom_w = std::max(0.38, cfg_.nominal_lane_width_m);
+    const double ref_l_bound = std::max(ref.y_safe_left, eff_y_left - 0.05);
+    const double ref_r_bound = std::min(ref.y_safe_right, eff_y_right + 0.05);
     double ref_safe_l = std::max(
-      ref.y_safe_right, std::min(ref.y_safe_left, ref.y_raw_left - wall_clr_bypass));
+      ref_r_bound, std::min(ref_l_bound, eff_y_left - wall_clr_bypass));
     double ref_safe_r = std::min(
-      ref.y_safe_left, std::max(ref.y_safe_right, ref.y_raw_right + wall_clr_bypass));
+      ref_l_bound, std::max(ref_r_bound, eff_y_right + wall_clr_bypass));
     if (ref_safe_r > ref_safe_l) {
       const double mid_s = 0.5 * (ref_safe_l + ref_safe_r);
       ref_safe_l = mid_s;
@@ -2191,12 +2211,12 @@ void EdgeLaneTracker::apply_red_obstacles(
 
     double y_target_ref = ref.y_m;
     if (pass_side > 0) {
-      const double y_mid_gap = 0.5 * (obs.y_max + ref.y_raw_left);
+      const double y_mid_gap = 0.5 * (obs.y_max + eff_y_left);
       const double y_req = obs.y_max + min_clr;
       const double y_pref = (y_mid_gap >= obs.y_max + r_car + 0.015) ? y_mid_gap : y_req;
       y_target_ref = clamp_d(y_pref, ref_safe_r, ref_safe_l);
     } else {
-      const double y_mid_gap = 0.5 * (ref.y_raw_right + obs.y_min);
+      const double y_mid_gap = 0.5 * (eff_y_right + obs.y_min);
       const double y_req = obs.y_min - min_clr;
       const double y_pref = (y_mid_gap <= obs.y_min - r_car - 0.015) ? y_mid_gap : y_req;
       y_target_ref = clamp_d(y_pref, ref_safe_r, ref_safe_l);
@@ -2228,14 +2248,31 @@ void EdgeLaneTracker::apply_red_obstacles(
         w_env = 0.5 * (1.0 - std::cos(kPi * t));
       }
 
+      double cp_eff_l = cp.y_raw_left;
+      double cp_eff_r = cp.y_raw_right;
+      if (both_edges_tracked && (cp_eff_l - cp_eff_r) < 0.36) {
+        cp_eff_l = std::min(cp.y_m + 0.34, std::max(cp.y_raw_left, cp.y_raw_right + nom_w));
+        cp_eff_r = std::max(cp.y_m - 0.34, std::min(cp.y_raw_right, cp.y_raw_left - nom_w));
+      }
+      if (base_kappa < -0.55) {
+        cp_eff_r = std::min(cp_eff_r, cp_eff_l - nom_w);
+      } else if (base_kappa > 0.55) {
+        cp_eff_l = std::max(cp_eff_l, cp_eff_r + nom_w);
+      }
+      const double cp_l_bound = std::max(cp.y_safe_left, cp_eff_l - 0.05);
+      const double cp_r_bound = std::min(cp.y_safe_right, cp_eff_r + 0.05);
       double bypass_safe_l = std::max(
-        cp.y_safe_right, std::min(cp.y_safe_left, cp.y_raw_left - wall_clr_bypass));
+        cp_r_bound, std::min(cp_l_bound, cp_eff_l - wall_clr_bypass));
       double bypass_safe_r = std::min(
-        cp.y_safe_left, std::max(cp.y_safe_right, cp.y_raw_right + wall_clr_bypass));
+        cp_l_bound, std::max(cp_r_bound, cp_eff_r + wall_clr_bypass));
       if (bypass_safe_r > bypass_safe_l) {
         const double mid_s = 0.5 * (bypass_safe_l + bypass_safe_r);
         bypass_safe_l = mid_s;
         bypass_safe_r = mid_s;
+      }
+      if ((cp_eff_l - cp_eff_r) > (cp.y_raw_left - cp.y_raw_right) + 0.02) {
+        cp.y_safe_left = std::max(cp.y_safe_left, bypass_safe_l);
+        cp.y_safe_right = std::min(cp.y_safe_right, bypass_safe_r);
       }
 
       const double cand_y = clamp_d(cp.y_m + w_env * shift_ref, bypass_safe_r, bypass_safe_l);

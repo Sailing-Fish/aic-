@@ -206,20 +206,58 @@ def point_to_obb_sdf_2d(
     return out_d + in_d
 
 
+def _draw_handwritten_digit_mask(d_str: str, s: int, rng: random.Random) -> np.ndarray:
+    """Render non-standard handwritten polyline/spline digit strokes with slant & jitter."""
+    canvas = np.zeros((s, s), dtype=np.uint8)
+    # Normalized control strokes in [0.22..0.78] box for digits 1..8
+    strokes_map: Dict[str, List[List[Tuple[float, float]]]] = {
+        "1": [[(0.38, 0.30), (0.52, 0.18), (0.50, 0.80)], [(0.36, 0.80), (0.66, 0.79)]],
+        "2": [[(0.30, 0.30), (0.45, 0.18), (0.66, 0.22), (0.68, 0.40), (0.52, 0.56), (0.30, 0.79), (0.72, 0.78)]],
+        "3": [[(0.30, 0.23), (0.56, 0.18), (0.68, 0.32), (0.46, 0.48), (0.68, 0.62), (0.62, 0.78), (0.30, 0.78)]],
+        "4": [[(0.60, 0.20), (0.28, 0.58), (0.72, 0.56)], [(0.60, 0.22), (0.58, 0.80)]],
+        "5": [[(0.66, 0.20), (0.34, 0.21), (0.32, 0.47), (0.56, 0.46), (0.70, 0.60), (0.62, 0.78), (0.30, 0.77)]],
+        "6": [[(0.64, 0.22), (0.42, 0.22), (0.30, 0.48), (0.32, 0.74), (0.54, 0.80), (0.68, 0.66), (0.58, 0.49), (0.32, 0.52)]],
+        "7": [[(0.28, 0.22), (0.70, 0.20), (0.44, 0.80)]],
+        "8": [[(0.50, 0.48), (0.34, 0.34), (0.38, 0.20), (0.62, 0.20), (0.66, 0.34), (0.50, 0.48), (0.30, 0.64), (0.36, 0.79), (0.64, 0.79), (0.70, 0.64), (0.50, 0.48)]],
+    }
+    thick = max(4, int(round(s * rng.uniform(0.068, 0.095))))
+    scale_x = rng.uniform(0.86, 1.06)
+    scale_y = rng.uniform(0.88, 1.06)
+    shear = rng.uniform(-0.18, 0.18)
+    for poly in strokes_map.get(d_str, strokes_map["7"]):
+        pts: List[Tuple[int, int]] = []
+        for nx, ny in poly:
+            px = (nx - 0.5) * scale_x + (ny - 0.5) * shear + 0.5 + rng.uniform(-0.028, 0.028)
+            py = (ny - 0.5) * scale_y + 0.5 + rng.uniform(-0.028, 0.028)
+            pts.append((int(round(_clamp(px, 0.14, 0.86) * s)), int(round(_clamp(py, 0.14, 0.86) * s))))
+        # Subdivide with mild midpoint bow for organic handwriting
+        dense: List[Tuple[int, int]] = [pts[0]]
+        for k in range(len(pts) - 1):
+            mx = 0.5 * (pts[k][0] + pts[k + 1][0]) + rng.uniform(-2.0, 2.0) * (s / 160.0)
+            my = 0.5 * (pts[k][1] + pts[k + 1][1]) + rng.uniform(-2.0, 2.0) * (s / 160.0)
+            dense.append((int(round(mx)), int(round(my))))
+            dense.append(pts[k + 1])
+        cv2.polylines(canvas, [np.array(dense, dtype=np.int32)], False, 255, thick, cv2.LINE_AA)
+    return canvas.astype(np.float32) / 255.0
+
+
 def make_bonus_digit_bgra(
     digit: Union[int, str],
     seed: int = 42,
     size: int = 160,
     style: str = "sticker",
 ) -> np.ndarray:
-    """Create a crisp BGRA patch for AIC finals bonus digit (1..8).
+    """Create BGRA circular disc patch for AIC finals bonus digit (1..8).
 
-    Default 'sticker' style matches the official circular royal-blue/navy disc with
-    crisp bold white digit used by the trained YOLOv8n 8-class finals detector.
-    Optional 'flat_navy' style renders a bold navy digit directly on transparent ground.
+    Supports:
+      - 'sticker': crisp royal-blue/navy circular disc with bold white digit
+      - 'noisy_standard': fork/RB entrance disc with tilt, mottled background, speckles & scratches
+      - 'handwritten_noisy': straight-section non-standard handwritten digit with colored/mottled
+        background noise & graffiti scribbles matching PDF Page 5 & real field stickers
+      - 'flat_navy': bold navy digit directly on transparent ground
     """
     d_str = str(int(digit))
-    rng = random.Random(int(seed) + int(digit) * 97)
+    rng = random.Random(int(seed) + int(digit) * 97 + abs(hash(style)) % 997)
     s = int(size)
     bgr = np.zeros((s, s, 3), dtype=np.uint8)
     alpha = np.zeros((s, s), dtype=np.uint8)
@@ -231,23 +269,70 @@ def make_bonus_digit_bgra(
         alpha = np.clip(mask * 255.0, 0, 255).astype(np.uint8)
         return np.dstack([bgr, alpha])
 
-    # Official AIC finals circular blue/navy sticker with bold white digit
-    # BGR chosen in the high-recall center of real YOLO training distribution
-    b = rng.randint(148, 184)
-    g = rng.randint(38, 62)
-    r = rng.randint(14, 32)
-    bgr[:, :] = (b, g, r)
+    # Disc background color palette (navy, cobalt, dark-teal, violet-blue per PDF Page 5)
+    is_hand = style in ("handwritten_noisy", "handwritten")
+    is_noisy = style in ("handwritten_noisy", "noisy_standard", "noisy")
+    if is_hand:
+        palette = [
+            (rng.randint(140, 185), rng.randint(35, 65), rng.randint(12, 35)),   # royal navy
+            (rng.randint(125, 165), rng.randint(65, 105), rng.randint(18, 45)),  # teal-blue
+            (rng.randint(145, 180), rng.randint(32, 58), rng.randint(48, 88)),   # indigo/violet
+            (rng.randint(105, 145), rng.randint(40, 70), rng.randint(25, 55)),   # dark slate blue
+        ]
+        bgr[:, :] = rng.choice(palette)
+    else:
+        b = rng.randint(148, 184)
+        g = rng.randint(38, 62)
+        r = rng.randint(14, 32)
+        bgr[:, :] = (b, g, r)
 
-    # Subtle shading gradient for realism
+    # Subtle shading + mottled texture blotches on the circular sticker (NO whole-frame noise)
     yy, xx = np.mgrid[0:s, 0:s].astype(np.float32)
-    grad = 1.0 + 0.07 * ((yy / s) - 0.5) - 0.05 * ((xx / s) - 0.5)
-    bgr = np.clip(bgr.astype(np.float32) * grad[:, :, None], 0, 255).astype(np.uint8)
+    grad = 1.0 + 0.08 * ((yy / s) - 0.5) - 0.06 * ((xx / s) - 0.5)
+    bgr_f = bgr.astype(np.float32) * grad[:, :, None]
+
+    if is_noisy:
+        # Local textured background blotches + graffiti scratches/dots on disc only
+        n_blotch = rng.randint(6, 12) if is_hand else rng.randint(4, 7)
+        for _ in range(n_blotch):
+            bx = rng.randint(int(0.15 * s), int(0.85 * s))
+            by = rng.randint(int(0.15 * s), int(0.85 * s))
+            br = rng.randint(max(5, s // 14), max(8, s // 6))
+            delta = rng.uniform(-32.0, 38.0)
+            dist2 = (xx - bx) ** 2 + (yy - by) ** 2
+            w_b = np.exp(-dist2 / max(1.0, float(br * br)))
+            bgr_f += w_b[:, :, None] * np.array([delta * 0.8, delta, delta * 1.1], dtype=np.float32)
+
+        bgr = np.clip(bgr_f, 0, 255).astype(np.uint8)
+        n_specks = rng.randint(18, 40) if is_hand else rng.randint(10, 20)
+        for _ in range(n_specks):
+            sx = rng.randint(int(0.12 * s), int(0.88 * s))
+            sy = rng.randint(int(0.12 * s), int(0.88 * s))
+            sr = rng.randint(1, max(2, s // 45))
+            scol = (rng.randint(160, 240), rng.randint(155, 235), rng.randint(145, 225))
+            cv2.circle(bgr, (sx, sy), sr, scol, -1, cv2.LINE_AA)
+        n_scribbles = rng.randint(3, 6) if is_hand else rng.randint(1, 3)
+        for _ in range(n_scribbles):
+            p0 = (rng.randint(int(0.14 * s), int(0.86 * s)), rng.randint(int(0.14 * s), int(0.86 * s)))
+            p1 = (
+                max(8, min(s - 8, p0[0] + rng.randint(-s // 3, s // 3))),
+                max(8, min(s - 8, p0[1] + rng.randint(-s // 3, s // 3))),
+            )
+            scol = (rng.randint(135, 235), rng.randint(120, 220), rng.randint(110, 210))
+            cv2.line(bgr, p0, p1, scol, rng.randint(1, max(2, s // 75)), cv2.LINE_AA)
+    else:
+        bgr = np.clip(bgr_f, 0, 255).astype(np.uint8)
 
     center = (s // 2, s // 2)
     rad = int(s * 0.46)
     cv2.circle(alpha, center, rad, 255, -1, cv2.LINE_AA)
 
-    mask = _render_digit_mask(d_str, s, s, rng)
+    mask = _draw_handwritten_digit_mask(d_str, s, rng) if is_hand else _render_digit_mask(d_str, s, s, rng)
+    if is_noisy:
+        rot_deg = rng.uniform(-20.0, 20.0) if is_hand else rng.uniform(-10.0, 10.0)
+        M = cv2.getRotationMatrix2D((0.5 * s, 0.5 * s), rot_deg, 1.0)
+        mask = cv2.warpAffine(mask, M, (s, s), flags=cv2.INTER_LINEAR, borderValue=0.0)
+
     fg = np.array([248.0, 248.0, 250.0], dtype=np.float32)[None, None, :]
     blended = bgr.astype(np.float32) * (1.0 - mask[:, :, None]) + fg * mask[:, :, None]
     bgr = np.clip(blended, 0, 255).astype(np.uint8)
@@ -465,7 +550,7 @@ class FinalsTrackRenderer(TrackRenderer):
 
         if ptype == "red_cone":
             base_mm = float(spec.get("base_mm", 135.0))
-            height_mm = float(spec.get("height_mm", 150.0))
+            height_mm = float(spec.get("height_mm", 230.0))
             return {
                 "id": prop_id,
                 "type": "red_cone",
@@ -569,6 +654,16 @@ class FinalsTrackRenderer(TrackRenderer):
             "stopped_ok": False,
         }
 
+    def _track_curvature_at_s(self, s_m: float) -> float:
+        """Signed track curvature (1/m) estimated from yaw difference across [s-0.15, s+0.15]."""
+        total_s = float(self.s_m[-1])
+        s0 = max(0.0, float(s_m) - 0.15)
+        s1 = min(total_s, float(s_m) + 0.15)
+        ds = max(1e-3, s1 - s0)
+        _, _, y0, _, _ = self.pose_at_s(s0)
+        _, _, y1, _, _ = self.pose_at_s(s1)
+        return _wrap_angle(y1 - y0) / ds
+
     def set_props(
         self,
         props: Optional[Union[List[Dict[str, Any]], Dict[str, Any]]] = None,
@@ -579,8 +674,9 @@ class FinalsTrackRenderer(TrackRenderer):
         seed: int = 42,
         include_base_yellow: bool = True,
         clear_base_yellow: bool = False,
+        rule_compliant: bool = True,
     ) -> List[Dict[str, Any]]:
-        """Configure deterministic and/or randomly generated finals props and paint flat map texture."""
+        """Configure deterministic and/or randomly generated finals props per AIC rules."""
         self.map_bgr = (
             self._clean_white_map_bgr.copy() if clear_base_yellow else self.base_map_bgr.copy()
         )
@@ -605,7 +701,9 @@ class FinalsTrackRenderer(TrackRenderer):
 
         rng = random.Random(int(seed))
         total_s = float(self.s_m[-1])
-        placed_s: List[float] = []
+        yellow_s: List[float] = []
+        red_s: List[float] = []
+        digit_s: List[float] = []
 
         # 1) Base-map yellow stop lines (already painted on base_map_bgr)
         base_yellows = list(self.meta.get("yellow_lines_s_m", []))
@@ -626,30 +724,50 @@ class FinalsTrackRenderer(TrackRenderer):
                     rng,
                 )
                 self.world_props.append(p_dict)
-                placed_s.append(float(ys))
+                yellow_s.append(float(ys))
 
         # 2) Explicit deterministic scenario specs
         for idx, sp in enumerate(specs):
             p_dict = self._normalize_prop_spec(sp, idx, rng)
             self.world_props.append(p_dict)
-            placed_s.append(float(p_dict["s_m"]))
+            if p_dict["type"] == "yellow_stop_line":
+                yellow_s.append(float(p_dict["s_m"]))
+            elif p_dict["type"] in ("red_cone", "red_no_entry"):
+                red_s.append(float(p_dict["s_m"]))
+            elif p_dict["type"] == "digit":
+                digit_s.append(float(p_dict["s_m"]))
 
-        # 3) Random seeded prop generation
+        # 3) Rule-compliant random / paired prop generation (PDF Page 3-5)
         half_lane = 0.5 * self.lane_width_mm
 
-        def pick_s(min_gap: float = 0.65) -> Optional[float]:
+        def is_straight(sv: float) -> bool:
+            k0 = abs(self._track_curvature_at_s(sv))
+            km = abs(self._track_curvature_at_s(max(0.0, sv - 0.25)))
+            kp = abs(self._track_curvature_at_s(min(total_s, sv + 0.25)))
+            return (k0 < 0.30) and (km < 0.45) and (kp < 0.45)
+
+        def is_curve(sv: float) -> bool:
+            return abs(self._track_curvature_at_s(sv)) >= 0.90
+
+        def pick_s_matching(pred: Callable[[float], bool], min_y: float, min_r: float, min_d: float) -> Optional[float]:
             lo_s = 0.85
-            hi_s = max(1.2, total_s - 0.90)
-            for _ in range(100):
+            hi_s = max(1.2, total_s - 0.85)
+            for _ in range(180):
                 sv = rng.uniform(lo_s, hi_s)
-                if all(abs(sv - prev) >= min_gap for prev in placed_s):
-                    placed_s.append(sv)
-                    return sv
+                if not pred(sv):
+                    continue
+                if any(abs(sv - ys) < min_y for ys in yellow_s):
+                    continue
+                if any(abs(sv - rs) < min_r for rs in red_s):
+                    continue
+                if any(abs(sv - ds) < min_d for ds in digit_s):
+                    continue
+                return sv
             return None
 
-        # Random yellow lines
+        # Random yellow lines (PDF Page 3: straight sections only, >= 0.75m from existing yellows)
         for i in range(max(0, int(random_yellow))):
-            sv = pick_s(min_gap=0.75)
+            sv = pick_s_matching(is_straight if rule_compliant else (lambda _s: True), 0.75, 0.50, 0.45)
             if sv is None:
                 break
             p_dict = self._normalize_prop_spec(
@@ -664,68 +782,149 @@ class FinalsTrackRenderer(TrackRenderer):
                 rng,
             )
             self.world_props.append(p_dict)
+            yellow_s.append(float(sv))
 
-        # Random 3D cones (135x135x150 mm, offset ±95..140 mm leaving passable corridor)
-        for i in range(max(0, int(cones))):
-            sv = pick_s(min_gap=0.60)
+        # Paired Bonus Digits (PDF Page 4-5): fork/RB entrance 15cm standard noisy pairs +
+        # straight-section 10cm handwritten noisy/graffiti pairs; NEVER on curves!
+        if int(digits) > 0:
+            if rule_compliant:
+                # Entrance decision pairs (15cm gap -> lat = ±85 mm)
+                t_name = str(self.meta.get("name", "")).lower()
+                ent_s_list = [2.62] if "fork" in t_name else [0.72, 6.79]
+                for e_idx, es in enumerate(ent_s_list):
+                    if es >= total_s - 0.6:
+                        continue
+                    pair_vals = rng.sample(range(1, 9), 2)
+                    for side_i, side in enumerate((-1.0, 1.0)):
+                        self.world_props.append(
+                            self._normalize_prop_spec(
+                                {
+                                    "id": f"ent_digit_{e_idx}_{side_i}",
+                                    "type": "digit",
+                                    "s_m": es,
+                                    "lat_mm": side * 85.0,
+                                    "value": pair_vals[side_i],
+                                    "size_mm": 105.0,
+                                    "style": "noisy_standard",
+                                    "yaw_offset": rng.uniform(-0.18, 0.18),
+                                },
+                                len(self.world_props),
+                                rng,
+                            )
+                        )
+                    digit_s.append(float(es))
+
+                # Straight-section paired handwritten digits (10cm gap -> lat = ±78 mm)
+                for p_idx in range(int(digits)):
+                    sv = pick_s_matching(is_straight, 0.36, 0.45, 0.55)
+                    if sv is None:
+                        sv = pick_s_matching(is_straight, 0.30, 0.38, 0.45)
+                    if sv is None:
+                        break
+                    pair_vals = rng.sample(range(1, 9), 2)
+                    for side_i, side in enumerate((-1.0, 1.0)):
+                        self.world_props.append(
+                            self._normalize_prop_spec(
+                                {
+                                    "id": f"rand_digit_{p_idx}_{side_i}",
+                                    "type": "digit",
+                                    "s_m": sv,
+                                    "lat_mm": side * 78.0,
+                                    "value": pair_vals[side_i],
+                                    "size_mm": rng.uniform(92.0, 102.0),
+                                    "style": "handwritten_noisy",
+                                    "yaw_offset": rng.uniform(-0.35, 0.35),
+                                },
+                                len(self.world_props),
+                                rng,
+                            )
+                        )
+                    digit_s.append(float(sv))
+            else:
+                avail_digits = list(range(1, 9))
+                rng.shuffle(avail_digits)
+                for i in range(int(digits)):
+                    sv = pick_s_matching(lambda _s: True, 0.45, 0.40, 0.55)
+                    if sv is None:
+                        break
+                    val = avail_digits[i % len(avail_digits)]
+                    lat_mm = rng.uniform(-90.0, 90.0)
+                    self.world_props.append(
+                        self._normalize_prop_spec(
+                            {
+                                "id": f"rand_digit_{i}",
+                                "type": "digit",
+                                "s_m": sv,
+                                "lat_mm": lat_mm,
+                                "value": val,
+                                "size_mm": rng.uniform(118.0, 136.0),
+                            },
+                            len(self.world_props),
+                            rng,
+                        )
+                    )
+                    digit_s.append(float(sv))
+
+        # Red cones (PDF Page 4: 13.5x13.5x23 cm, curve cones on OUTSIDE of curve,
+        # straight cones random left/right, >= 0.50m from yellows & other red obstacles)
+        n_cones = max(0, int(cones))
+        n_curve_target = math.ceil(0.7 * n_cones) if rule_compliant else 0
+        for i in range(n_cones):
+            prefer_curve = (i < n_curve_target)
+            sv = pick_s_matching(is_curve, 0.50, 0.50, 0.35) if prefer_curve else None
+            if sv is None:
+                sv = pick_s_matching(
+                    is_straight if rule_compliant else (lambda _s: True), 0.50, 0.50, 0.35
+                )
+            if sv is None:
+                sv = pick_s_matching(lambda _s: True, 0.50, 0.50, 0.30)
             if sv is None:
                 break
-            side = rng.choice([-1.0, 1.0])
-            lat_mm = side * rng.uniform(95.0, max(105.0, half_lane - 75.0))
-            p_dict = self._normalize_prop_spec(
-                {
-                    "id": f"rand_cone_{i}",
-                    "type": "red_cone",
-                    "s_m": sv,
-                    "lat_mm": lat_mm,
-                    "yaw_offset": rng.uniform(-0.35, 0.35),
-                },
-                len(self.world_props),
-                rng,
+            kap = self._track_curvature_at_s(sv)
+            if rule_compliant and abs(kap) >= 0.65:
+                # Left bend (kap > 0): outside is RIGHT (-1); Right bend (kap < 0): outside is LEFT (+1)
+                side = -1.0 if kap > 0.0 else 1.0
+                lat_mm = side * rng.uniform(112.0, max(122.0, half_lane - 65.0))
+            else:
+                side = rng.choice([-1.0, 1.0])
+                lat_mm = side * rng.uniform(100.0, max(112.0, half_lane - 70.0))
+            self.world_props.append(
+                self._normalize_prop_spec(
+                    {
+                        "id": f"rand_cone_{i}",
+                        "type": "red_cone",
+                        "s_m": sv,
+                        "lat_mm": lat_mm,
+                        "height_mm": 230.0,
+                        "yaw_offset": rng.uniform(-0.35, 0.35),
+                    },
+                    len(self.world_props),
+                    rng,
+                )
             )
-            self.world_props.append(p_dict)
+            red_s.append(float(sv))
 
-        # Random hollow red no-entry rectangles (240x130 mm)
+        # Random hollow hatched red no-entry rectangles (PDF Page 4: 240x130 mm on straights only,
+        # >= 0.50m from yellow lines & other obstacles)
         for i in range(max(0, int(no_entry))):
-            sv = pick_s(min_gap=0.70)
+            sv = pick_s_matching(is_straight if rule_compliant else (lambda _s: True), 0.50, 0.50, 0.35)
             if sv is None:
                 break
             side = rng.choice([-1.0, 1.0])
-            lat_mm = side * rng.uniform(100.0, max(110.0, half_lane - 75.0))
-            p_dict = self._normalize_prop_spec(
-                {
-                    "id": f"rand_no_entry_{i}",
-                    "type": "red_no_entry",
-                    "s_m": sv,
-                    "lat_mm": lat_mm,
-                },
-                len(self.world_props),
-                rng,
+            lat_mm = side * rng.uniform(105.0, max(115.0, half_lane - 70.0))
+            self.world_props.append(
+                self._normalize_prop_spec(
+                    {
+                        "id": f"rand_no_entry_{i}",
+                        "type": "red_no_entry",
+                        "s_m": sv,
+                        "lat_mm": lat_mm,
+                    },
+                    len(self.world_props),
+                    rng,
+                )
             )
-            self.world_props.append(p_dict)
-
-        # Random bonus digits (1..8, flat on white lane)
-        avail_digits = list(range(1, 9))
-        rng.shuffle(avail_digits)
-        for i in range(max(0, int(digits))):
-            sv = pick_s(min_gap=0.55)
-            if sv is None:
-                break
-            val = avail_digits[i % len(avail_digits)]
-            lat_mm = rng.uniform(-90.0, 90.0)
-            p_dict = self._normalize_prop_spec(
-                {
-                    "id": f"rand_digit_{i}",
-                    "type": "digit",
-                    "s_m": sv,
-                    "lat_mm": lat_mm,
-                    "value": val,
-                    "size_mm": rng.uniform(118.0, 136.0),
-                },
-                len(self.world_props),
-                rng,
-            )
-            self.world_props.append(p_dict)
+            red_s.append(float(sv))
 
         # 4) Paint ground-flat props onto self.map_bgr & cache digit BGRA patches
         for p in self.world_props:
@@ -740,7 +939,7 @@ class FinalsTrackRenderer(TrackRenderer):
             elif ptype == "digit":
                 patch = make_bonus_digit_bgra(
                     p["value"],
-                    seed=int(seed) + hash(p["id"]) % 10000,
+                    seed=int(seed) + sum(ord(ch) for ch in str(p["id"])),
                     size=160,
                     style=str(p.get("style", "sticker")),
                 )
@@ -791,6 +990,22 @@ class FinalsTrackRenderer(TrackRenderer):
         # Ensure minimum 2px crisp border at map resolution
         if border_mm / self.mpp < 2.2:
             cv2.polylines(ring_mask, [outer_px], True, 255, 2)
+        # Inner vertical hatching bars matching official PDF Fig 5 & real field tape
+        t = np.array([math.cos(yaw), math.sin(yaw)], dtype=np.float64)
+        n_left = np.array([-t[1], t[0]], dtype=np.float64)
+        center = np.array([cx, cy], dtype=np.float64)
+        bar_hl = max(3.0, 4.0)
+        bar_hw = max(6.0, hw - border_mm - 8.0)
+        for frac in (-0.64, -0.32, 0.0, 0.32, 0.64):
+            bc = center + t * (frac * (hl - border_mm - 12.0))
+            bar_pts = [
+                bc + t * bar_hl + n_left * bar_hw,
+                bc + t * bar_hl - n_left * bar_hw,
+                bc - t * bar_hl - n_left * bar_hw,
+                bc - t * bar_hl + n_left * bar_hw,
+            ]
+            bar_px = np.array([self._mm_to_px(p[0], p[1]) for p in bar_pts], dtype=np.int32)
+            cv2.fillPoly(ring_mask, [bar_px], 255)
         self.map_bgr[ring_mask > 0] = RED_BGR
 
     def _paint_digit_on_map(self, prop: Dict[str, Any], patch_bgra: np.ndarray) -> None:
@@ -1460,6 +1675,7 @@ class AICReferee:
         still_hold_s: float = 0.15,
         yellow_stop_window_mm: float = 520.0,
         digit_cover_tol_mm: float = 25.0,
+        strict_digit_cover: bool = False,
     ):
         self.renderer = renderer
         self.car_length_mm = float(car_length_m) * 1000.0
@@ -1470,6 +1686,7 @@ class AICReferee:
         self.still_hold_s = float(still_hold_s)
         self.yellow_stop_window_mm = float(yellow_stop_window_mm)
         self.digit_cover_tol_mm = float(digit_cover_tol_mm)
+        self.strict_digit_cover = bool(strict_digit_cover)
         self.end_s_m = float(renderer.meta.get("end_s_m", float(renderer.s_m[-1])))
 
         # 3-disc offsets matching AckermannCbfShield::compute_disc_offsets
@@ -1488,7 +1705,11 @@ class AICReferee:
     def _init_counters(self) -> None:
         self.lap_time_s: float = 0.0
         self.boundary_press_time_s: float = 0.0
+        self.boundary_press_violations: int = 0
         self.boundary_penalty_s: float = 0.0
+        self._press_episode_active: bool = False
+        self._press_episode_dur_s: float = 0.0
+        self._press_episode_charged_n: int = 0
         self.cone_hits: int = 0
         self.cone_penalty_s: float = 0.0
         self.no_entry_hits: int = 0
@@ -1497,6 +1718,7 @@ class AICReferee:
         self.yellow_penalty_s: float = 0.0
         self.yellow_stops_ok: int = 0
         self.bonus_digits_collected: List[int] = []
+        self.digit_min_sdf_mm: Dict[str, float] = {}
         self.total_bonus_s: float = 0.0
         self.finished: bool = False
         self.dnf: bool = False
@@ -1648,11 +1870,35 @@ class AICReferee:
         if moved_mm >= 18.0 or abs(v_mps) >= 0.04:
             self._has_moved = True
 
-        # 1) 4-wheel lane boundary press (+15s/s) and >= 3 wheels DNF
+        # 1) 4-wheel lane boundary press (PDF Page 6: each press episode charges 1 violation immediately,
+        #    +15s per second rounded UP for continuous duration) and >= 3 wheels DNF
         wheels_out = self._check_wheels(geom)
         if wheels_out >= 1 and dt > 0.0:
             self.boundary_press_time_s += dt
-            self.boundary_penalty_s += 15.0 * dt
+            if not self._press_episode_active:
+                self._press_episode_active = True
+                self._press_episode_dur_s = dt
+                self._press_episode_charged_n = 1
+                self.boundary_press_violations += 1
+                self.boundary_penalty_s = 15.0 * self.boundary_press_violations
+                self.events.append({
+                    "type": "boundary_press",
+                    "t_s": round(t_s, 3),
+                    "violations": self.boundary_press_violations,
+                    "delta_s": 15.0,
+                })
+            else:
+                self._press_episode_dur_s += dt
+                needed = int(math.ceil(self._press_episode_dur_s - 1e-9))
+                if needed > self._press_episode_charged_n:
+                    add_v = needed - self._press_episode_charged_n
+                    self._press_episode_charged_n = needed
+                    self.boundary_press_violations += add_v
+                    self.boundary_penalty_s = 15.0 * self.boundary_press_violations
+        else:
+            self._press_episode_active = False
+            self._press_episode_dur_s = 0.0
+            self._press_episode_charged_n = 0
         if wheels_out >= 3:
             self.dnf = True
             self.dnf_reason = "off_track_3_wheels"
@@ -1727,17 +1973,23 @@ class AICReferee:
                         })
 
             elif ptype == "digit":
+                sdf = point_to_obb_sdf_2d(
+                    float(prop["x_mm"]),
+                    float(prop["y_mm"]),
+                    car_cx,
+                    car_cy,
+                    car_hl,
+                    car_hw,
+                    yaw,
+                )
+                prev_sdf = self.digit_min_sdf_mm.get(pid, 1e9)
+                if sdf < prev_sdf:
+                    self.digit_min_sdf_mm[pid] = round(float(sdf), 1)
                 if not prop["collected"]:
-                    sdf = point_to_obb_sdf_2d(
-                        float(prop["x_mm"]),
-                        float(prop["y_mm"]),
-                        car_cx,
-                        car_cy,
-                        car_hl,
-                        car_hw,
-                        yaw,
-                    )
-                    if sdf <= self.digit_cover_tol_mm:
+                    r_dig = 0.5 * float(prop.get("width_mm", 96.0))
+                    # Strict PDF rule: full car chassis cover over the circular digit disc
+                    cover_thresh = -(r_dig - 12.0) if self.strict_digit_cover else self.digit_cover_tol_mm
+                    if sdf <= cover_thresh:
                         val = int(prop["value"])
                         prop["collected"] = True
                         prop["triggered"] = True
@@ -1749,6 +2001,7 @@ class AICReferee:
                             "t_s": round(t_s, 3),
                             "prop_id": pid,
                             "value": val,
+                            "min_sdf_mm": round(float(sdf), 1),
                             "delta_s": -bonus,
                         })
 
@@ -1851,6 +2104,7 @@ class AICReferee:
             "total_bonus_s": round(self.total_bonus_s, 4),
             "net_score_s": round(net_score, 4),
             "boundary_press_time_s": round(self.boundary_press_time_s, 4),
+            "boundary_press_violations": int(self.boundary_press_violations),
             "boundary_penalty_s": round(self.boundary_penalty_s, 4),
             "wheels_out": int(self.wheels_out),
             "wheel_states": dict(self.wheel_states),
@@ -1867,6 +2121,7 @@ class AICReferee:
             "yellow_penalty_s": round(self.yellow_penalty_s, 4),
             "yellow_stops_ok": int(self.yellow_stops_ok),
             "bonus_digits_collected": list(self.bonus_digits_collected),
+            "digit_min_sdf_mm": dict(self.digit_min_sdf_mm),
             "finished": bool(self.finished),
             "dnf": bool(self.dnf),
             "dnf_reason": self.dnf_reason,
@@ -1896,6 +2151,7 @@ class PCSimWorld:
         self,
         track: Union[str, Path] = "fork_s",
         rate_hz: float = 30.0,
+        cam: Optional[CameraModel] = None,
         # Vehicle dynamics & domain randomization
         wheelbase_m: float = 0.1395,
         max_steer_deg: float = 21.0,
@@ -1924,6 +2180,8 @@ class PCSimWorld:
         prop_seed: int = 42,
         include_base_yellow: bool = True,
         clear_base_yellow: bool = False,
+        rule_compliant_props: bool = True,
+        strict_digit_cover: bool = False,
         max_time_s: float = 120.0,
         seed: int = 42,
     ):
@@ -1945,10 +2203,12 @@ class PCSimWorld:
             "seed": int(prop_seed),
             "include_base_yellow": bool(include_base_yellow),
             "clear_base_yellow": bool(clear_base_yellow),
+            "rule_compliant": bool(rule_compliant_props),
         }
 
         self.renderer = FinalsTrackRenderer(
             track_json=track,
+            cam=cam,
             random_yellow=random_yellow,
             cones=cones,
             no_entry=no_entry,
@@ -1985,6 +2245,7 @@ class PCSimWorld:
             car_width_m=0.191,
             rear_axle_to_bumper_m=0.180,
             wheelbase_m=wheelbase_m,
+            strict_digit_cover=strict_digit_cover,
         )
 
         self.trajectory: List[Tuple[float, float]] = []
@@ -2072,6 +2333,7 @@ class PCSimWorld:
                 seed=self._default_prop_cfg["seed"] if seed is None else int(seed),
                 include_base_yellow=self._default_prop_cfg["include_base_yellow"],
                 clear_base_yellow=self._default_prop_cfg["clear_base_yellow"],
+                rule_compliant=self._default_prop_cfg["rule_compliant"],
             )
         else:
             self.renderer.set_props(
@@ -2317,7 +2579,7 @@ class PCSimWorld:
 
         # Bottom row 1: Detailed penalty breakdown
         bot_line1 = (
-            f"PENALTY  Line:{ref['boundary_penalty_s']:.1f}s ({ref['boundary_press_time_s']:.2f}s)  "
+            f"PENALTY  Line:{ref.get('boundary_press_violations', 0)}x (+{ref['boundary_penalty_s']:.0f}s, {ref['boundary_press_time_s']:.2f}s)  "
             f"Cone:{ref['cone_hits']} (+{ref['cone_penalty_s']:.0f}s)  "
             f"NoEnt:{ref['no_entry_hits']} (+{ref['no_entry_penalty_s']:.0f}s)  "
             f"YelViol:{ref['yellow_violations']} (+{ref['yellow_penalty_s']:.0f}s)"

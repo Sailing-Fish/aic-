@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 import yaml
+import numpy as np
 
 try:
     from .build_brain_dll import DLL_PATH, build_dll
@@ -221,6 +222,31 @@ def _load_brain_dll(auto_build: bool = True) -> ctypes.CDLL:
     ]
     lib.brain_step.restype = ctypes.c_int32
 
+    lib.brain_step_edge_arc.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_uint8),
+        ctypes.c_int32,
+        ctypes.c_int32,
+        ctypes.c_int32,
+        ctypes.POINTER(BrainStepInput),
+        ctypes.c_int32,
+        ctypes.c_int32,
+        ctypes.c_int32,
+        ctypes.c_int32,
+        ctypes.c_int32,
+        ctypes.POINTER(BrainStepOutput),
+        ctypes.POINTER(ctypes.c_int32),
+        ctypes.POINTER(ctypes.c_int32),
+        ctypes.POINTER(ctypes.c_int32),
+        ctypes.POINTER(ctypes.c_int32),
+        ctypes.POINTER(ctypes.c_int32),
+        ctypes.POINTER(ctypes.c_int32),
+        ctypes.c_int32,
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.POINTER(ctypes.c_int32),
+    ]
+    lib.brain_step_edge_arc.restype = ctypes.c_int32
+
     lib.brain_get_preferred_branch.argtypes = [ctypes.c_void_p]
     lib.brain_get_preferred_branch.restype = ctypes.c_int32
 
@@ -326,6 +352,18 @@ class BrainBridge:
         self.params: Dict[str, Any] = load_line_follower_params(config_yaml_path)
         if param_overrides:
             self.params.update(param_overrides)
+        self._steering_controller_mode: str = str(
+            self.params.get("steering_controller_mode", "edge_arc")
+        ).strip().lower()
+        self._edge_max_pts = 512
+        self._edge_left_buf = (ctypes.c_int32 * (self._edge_max_pts * 2))()
+        self._edge_right_buf = (ctypes.c_int32 * (self._edge_max_pts * 2))()
+        self._edge_center_buf = (ctypes.c_int32 * (self._edge_max_pts * 2))()
+        self._edge_left_n = ctypes.c_int32(0)
+        self._edge_right_n = ctypes.c_int32(0)
+        self._edge_center_n = ctypes.c_int32(0)
+        self._edge_kappa_cmd = ctypes.c_double(0.0)
+        self._edge_phase = ctypes.c_int32(0)
 
         self.update_params(self.params)
         self.reset(0.0)
@@ -363,6 +401,8 @@ class BrainBridge:
             return 0
 
         self.params[name] = value
+        if name == "steering_controller_mode":
+            self._steering_controller_mode = str(value).strip().lower()
         name_b = name.encode("utf-8")
         if isinstance(value, bool):
             rc = int(self._lib.brain_set_param_bool(handle, name_b, 1 if value else 0))
@@ -656,11 +696,54 @@ class BrainBridge:
             _pad5=0,
         )
         step_out = BrainStepOutput()
-        rc = self._lib.brain_step(handle, ctypes.byref(step_in), ctypes.byref(step_out))
-        if rc != 0:
-            raise RuntimeError(f"brain_step failed with code {rc}")
+        bgr_img = obs.get("bgr_img")
+        use_edge_arc = (self._steering_controller_mode == "edge_arc") and (bgr_img is not None)
+        if use_edge_arc:
+            import numpy as _np
 
-        return {
+            img_arr = _np.ascontiguousarray(bgr_img, dtype=_np.uint8)
+            if img_arr.ndim != 3 or img_arr.shape[2] < 3:
+                raise ValueError(f"Expected HxWx3 BGR image, got shape {img_arr.shape}")
+            eh, ew = int(img_arr.shape[0]), int(img_arr.shape[1])
+            stride = int(img_arr.strides[0])
+            yb = obs.get("yellow_bbox") or (0, 0, 0, 0)
+            yel_x = int(yb[0]) if len(yb) >= 4 else 0
+            yel_y = int(yb[1]) if len(yb) >= 4 else 0
+            yel_w = int(yb[2]) if len(yb) >= 4 else 0
+            yel_h = int(yb[3]) if len(yb) >= 4 else 0
+            has_new_det = 1 if bool(obs.get("has_new_det_packet", True)) else 0
+            bgr_ptr = img_arr.ctypes.data_as(ctypes.POINTER(ctypes.c_uint8))
+            rc = self._lib.brain_step_edge_arc(
+                handle,
+                bgr_ptr,
+                ew,
+                eh,
+                stride,
+                ctypes.byref(step_in),
+                yel_x,
+                yel_y,
+                yel_w,
+                yel_h,
+                has_new_det,
+                ctypes.byref(step_out),
+                self._edge_left_buf,
+                ctypes.byref(self._edge_left_n),
+                self._edge_right_buf,
+                ctypes.byref(self._edge_right_n),
+                self._edge_center_buf,
+                ctypes.byref(self._edge_center_n),
+                self._edge_max_pts,
+                ctypes.byref(self._edge_kappa_cmd),
+                ctypes.byref(self._edge_phase),
+            )
+            if rc != 0:
+                raise RuntimeError(f"brain_step_edge_arc failed with code {rc}")
+        else:
+            rc = self._lib.brain_step(handle, ctypes.byref(step_in), ctypes.byref(step_out))
+            if rc != 0:
+                raise RuntimeError(f"brain_step failed with code {rc}")
+
+        out_dict: Dict[str, Any] = {
             "v_cmd": float(step_out.v_cmd),
             "w_cmd": float(step_out.w_cmd),
             "state": int(step_out.state),
@@ -705,3 +788,22 @@ class BrainBridge:
             "corridor_ref_px": int(step_out.corridor_ref_px),
             "corridor_row_y": int(step_out.corridor_row_y),
         }
+        if use_edge_arc:
+            nl = max(0, min(self._edge_max_pts, int(self._edge_left_n.value)))
+            nr = max(0, min(self._edge_max_pts, int(self._edge_right_n.value)))
+            nc = max(0, min(self._edge_max_pts, int(self._edge_center_n.value)))
+            out_dict["edge_left_uv"] = [
+                (int(self._edge_left_buf[i * 2]), int(self._edge_left_buf[i * 2 + 1]))
+                for i in range(nl)
+            ]
+            out_dict["edge_right_uv"] = [
+                (int(self._edge_right_buf[i * 2]), int(self._edge_right_buf[i * 2 + 1]))
+                for i in range(nr)
+            ]
+            out_dict["edge_center_uv"] = [
+                (int(self._edge_center_buf[i * 2]), int(self._edge_center_buf[i * 2 + 1]))
+                for i in range(nc)
+            ]
+            out_dict["kappa_cmd"] = float(self._edge_kappa_cmd.value)
+            out_dict["phase"] = int(self._edge_phase.value)
+        return out_dict

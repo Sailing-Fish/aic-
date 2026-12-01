@@ -87,7 +87,7 @@ struct BevDwaConfig
   std::string steering_controller_mode{"edge_arc"};
   double pp_lookahead_base_m{0.22};
   double pp_lookahead_speed_gain{0.22};
-  double pp_curv_ff_gain{0.30};
+  double pp_curv_ff_gain{0.22};
 
   // Real-measured Wheeltec mini_akm physical geometry & asymmetric steering limits
   double wheelbase_m{0.1395};
@@ -125,7 +125,7 @@ struct BevDwaConfig
   double max_decel_mps2{2.00};
   double obstacle_speed_mps{0.26};
   double no_entry_speed_mps{0.22};
-  double corner_approach_speed_mps{0.26};
+  double corner_approach_speed_mps{0.22};
   double creep_speed_mps{0.14};
 
   // BEV blind-zone rolling local map (covers side + rear wheels, erased instantly by live road)
@@ -167,8 +167,8 @@ struct BevDwaConfig
   double digit_repel_weight{0.95};
   bool allow_dual_digit_cover{false};
   double max_digit_lateral_shift_m{0.12};
-  double digit_commit_dist_m{0.48};
-  int digit_min_confirm_obs{2};
+  double digit_commit_dist_m{0.44};
+  int digit_min_confirm_obs{3};
   double digit_pass_hold_m{0.18};
   double digit_plateau_half_len_m{0.06};
   double digit_border_margin_m{0.015};
@@ -191,7 +191,7 @@ struct BevDwaConfig
   double pp_lookahead_max_m{0.42};
   double edge_max_dk_rate{16.0};
   double fork_digit_max_shift_m{0.22};
-  double digit_max_kappa{2.00};
+  double digit_max_kappa{1.75};
 
   // Anti-stall / lost-line Level-3 escape
   bool enable_anti_stall_escape{true};
@@ -202,6 +202,15 @@ struct BevDwaConfig
   double escape_min_dur_sec{0.95};
   int max_escape_retries{3};
   double escape_reset_arc_m{0.80};
+
+  // Pre-collision short reverse-and-realign for imminent front-bumper obstacles
+  bool enable_obs_realign_reverse{true};
+  double obs_realign_trigger_dist_m{0.17};
+  double obs_realign_lat_margin_m{0.025};
+  double obs_realign_min_dur_sec{0.50};
+  double obs_realign_max_dur_sec{0.85};
+  double obs_realign_cooldown_sec{0.80};
+  int obs_realign_max_retries{2};
 
   // Pre-flight homography self-check bounds
   double nominal_lane_width_m{0.430};
@@ -344,11 +353,7 @@ public:
     y_m = kBevYMax - (static_cast<double>(col) + 0.5) * kBevRes;
   }
 
-  // Standstill 2s self-check (homography lane width + stationary gyro bias)
-  void update_standstill_check(
-    const std::array<uint8_t, kBevCells> & live_grid,
-    const VehiclePose2D & pose);
-
+  // Standstill 2s self-check (edge-crawl homography lane width + stationary gyro bias)
   void update_standstill_check_from_edge(
     const EdgeLaneResult & edge_res,
     const VehiclePose2D & pose);
@@ -365,27 +370,12 @@ public:
 
   // Finalize fork branch decision using net-value economics + single-side E=4.5 fallback
   int finalize_fork_decision();
+  bool is_in_fork_decision_phase() const;
 
   // Notify yellow stop lifecycle (dual visual+distance rearm)
   void notify_yellow_stop_triggered(double now_sec = -1e9);
   void update_yellow_visual_state(bool yellow_visible, bool yellow_dist_valid, double d_yellow_m);
   bool is_yellow_rearmed() const;
-
-  // Check if BEV shows blue dead-end beyond a detected yellow line
-  bool check_bev_dead_end_ahead(double d_yellow_m) const;
-
-  // Main 30 Hz step: fuses live BEV grid with short-window EKF memory, updates topology
-  // compass, rolls out Ackermann DWA arcs, and computes execution-compensated (v, w).
-  BevDwaPlanResult step(
-    const std::array<uint8_t, kBevCells> & live_grid,
-    const VehiclePose2D & pose,
-    const std::vector<GroundDetection> & valid_digits,
-    bool yellow_ahead,
-    bool yellow_dist_valid,
-    double yellow_d_bumper_m,
-    double yellow_speed_cap_mps,
-    bool is_holding_yellow_stop,
-    double now_sec);
 
   // First-principles Edge-Crawl + 2D Circle-Arc + Lead-Only Curvature FF step
   BevDwaPlanResult step_edge_arc(
@@ -420,8 +410,6 @@ public:
     bool & out_forbid_reverse,
     double & out_reverse_local_rad) const;
 
-  // Access fused BEV grid (for live debug panel visualization)
-  const std::array<uint8_t, kBevCells> & fused_grid() const { return fused_grid_; }
   double total_arc_m() const { return total_arc_m_; }
   double cmd_speed_arc_m() const { return cmd_speed_arc_m_; }
   double cum_abs_yaw_rad() const { return cum_abs_yaw_rad_; }
@@ -432,25 +420,6 @@ public:
   static double wrap_angle_rad(double a);
 
 private:
-  std::array<uint8_t, kBevCells> clean_live_grid(
-    const std::array<uint8_t, kBevCells> & live_grid) const;
-
-  void warp_and_fuse_bev(
-    const std::array<uint8_t, kBevCells> & clean_live,
-    const VehiclePose2D & pose,
-    double dt);
-
-  void compute_distance_fields();
-  void measure_bev_lane_geometry(
-    double & out_width_m,
-    double & out_center_y_m,
-    double & out_visual_yaw_rad,
-    bool & out_clean_straight,
-    double & out_straight_free_len_m,
-    bool & out_t_junction_right_open,
-    bool & out_left_branch_open,
-    bool & out_right_branch_open) const;
-
   void update_heading_and_topology(
     const VehiclePose2D & pose,
     double dt,
@@ -460,30 +429,6 @@ private:
     double straight_free_len_m,
     bool t_junction_right_open,
     bool is_holding_yellow_stop);
-
-  struct ObstacleCluster
-  {
-    double d_min{0.0};
-    double d_max{0.0};
-    double y_min{0.0};
-    double y_max{0.0};
-    bool is_no_entry{false};
-    int cell_count{0};
-  };
-
-  void extract_safe_corridor(
-    double y0,
-    int branch_bias,
-    double goal_yaw,
-    bool goal_yaw_active,
-    bool allow_glare_guard,
-    std::vector<BevCorridorSlice> & out_slices) const;
-
-  std::vector<ObstacleCluster> extract_obstacle_clusters() const;
-
-  void carve_obstacles_into_corridor(
-    const std::vector<ObstacleCluster> & clusters,
-    std::vector<BevCorridorSlice> & slices);
 
   void apply_digit_bias_to_corridor(
     const std::vector<GroundDetection> & locked_digits,
@@ -495,57 +440,6 @@ private:
     bool is_fork_capture = false) const;
 
   void smooth_corridor_centerline(std::vector<BevCorridorSlice> & slices) const;
-
-  void fit_corridor_curve_arc(
-    const std::vector<BevCorridorSlice> & slices,
-    double x0,
-    double y0,
-    double th0,
-    double & out_road_kappa,
-    double & out_lat_err_m,
-    double & out_heading_err_rad,
-    double & out_corridor_len_m) const;
-
-  void compute_geodesic_progress_field(
-    int branch_bias,
-    double goal_yaw,
-    bool goal_yaw_active,
-    bool forbid_reverse_yaw,
-    double reverse_yaw);
-
-  void evaluate_two_stage_candidate(
-    double kappa_init,
-    double kappa1,
-    double kappa2,
-    double s_split,
-    double s_lag,
-    bool allow_digit_bonus,
-    const std::vector<GroundDetection> & straight_digits,
-    bool clean_straight,
-    bool forbid_reverse_yaw,
-    double reverse_yaw,
-    int branch_bias,
-    double goal_yaw,
-    bool goal_yaw_active,
-    BevArcCandidate & out_cand,
-    int & out_hit_digit,
-    double & out_near_min_clr,
-    double & out_clr_start,
-    double & out_clr_near_end,
-    double & out_soft_ne,
-    double & out_soft_wall,
-    double & out_soft_cone) const;
-
-  void check_chosen_arc_clearance(
-    double x0,
-    double y0,
-    double th0,
-    double kappa,
-    double & out_safe_len_m,
-    double & out_min_wall_clr_m,
-    double & out_min_obs_clr_m) const;
-
-  double sample_dist_field(const std::array<float, kBevCells> & field, double d_m, double y_m) const;
 
   double compute_pose_step_dt(const VehiclePose2D & pose, double now_sec);
 
@@ -575,6 +469,17 @@ private:
     double & reverse_yaw,
     int & branch_bias) const;
 
+  bool try_pre_collision_obs_realign(
+    const EdgeLaneResult & edge_res,
+    double dt,
+    bool yellow_ahead,
+    bool yellow_dist_valid,
+    double yellow_d_bumper_m,
+    double kappa_star,
+    double k_left,
+    double k_right,
+    BevDwaPlanResult & io_res);
+
   bool try_anti_stall_escape(
     const VehiclePose2D & pose,
     double dt,
@@ -597,17 +502,6 @@ private:
 
   BevDwaConfig config_{};
   PreFlightStatus preflight_{};
-
-  // Fused BEV memory & signed/unsigned distance fields
-  std::array<uint8_t, kBevCells> mem_grid_{};
-  std::array<float, kBevCells> mem_age_{};
-  std::array<uint8_t, kBevCells> fused_grid_{};
-  std::array<float, kBevCells> dist_wall_m_{};
-  std::array<float, kBevCells> dist_free_m_{};
-  std::array<float, kBevCells> dist_cone_m_{};
-  std::array<float, kBevCells> dist_no_entry_m_{};
-  std::array<float, kBevCells> road_progress_m_{};
-  std::array<uint8_t, kBevCells> blocked_branch_grid_{};
 
   // Task7: spatial-bucket multi-frame digit voting (replaces single global 3-frame greedy lock).
   struct DigitTrackSlot
@@ -664,6 +558,8 @@ private:
   double rel_yaw_rad_{0.0};
   double cum_abs_yaw_rad_{0.0};
   double total_arc_m_{0.0};
+  double rel_x_west_m_{0.0};
+  double rel_y_north_m_{0.0};
 
   // Yellow dual-condition rearm
   double dist_since_yellow_m_{1e6};
@@ -676,6 +572,8 @@ private:
   int committed_branch_{0};
   double phase_arc_m_{0.0};
   double phase_abs_yaw_rad_{0.0};
+  bool phase_seen_wide_split_{false};
+  double north_stem_arc_m_{0.0};
   std::array<double, 9> left_digit_votes_{};
   std::array<double, 9> right_digit_votes_{};
   std::array<int, 9> left_digit_hits_{};
@@ -711,6 +609,15 @@ private:
   double escape_recovery_arc_m_{0.0};
   int escape_retries_used_{0};
   double escape_locked_rev_kappa_{0.0};
+
+  // Pre-collision short reverse-and-realign state
+  bool obs_realign_active_{false};
+  double obs_realign_elapsed_sec_{0.0};
+  double obs_realign_cooldown_rem_{0.0};
+  double obs_realign_clear_arc_m_{0.0};
+  int obs_realign_retries_used_{0};
+  int obs_realign_pass_side_{0};
+  double obs_realign_rev_kappa_{0.0};
 
   // Hysteresis memory for primary obstacle bypass side (+1 = pass left, -1 = pass right, 0 = none)
   int prev_obs_pass_side_{0};
