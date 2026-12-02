@@ -2374,12 +2374,12 @@ BevDwaPlanResult BevDwaPlanner::step_edge_arc(
   } else if (std::abs(clean_k_near) > 0.85) {
     Ld = std::min(Ld, 0.25);
   }
-  if (in_fork_s_curve) {
+  if (in_fork_s_curve && !res.has_near_obstacle) {
     const bool s_inflection = (clean_k_near * clean_k_far < -0.35);
     const bool s_exit_straight =
-      (std::abs(clean_k_near) > 1.05) && (std::abs(clean_k_far) < 0.60 * std::abs(clean_k_near));
-    if (s_inflection || s_exit_straight || std::abs(clean_k_near) > 1.35) {
-      Ld = std::max(config_.pp_lookahead_min_m, std::min(Ld, 0.17));
+      (std::abs(clean_k_near) > 1.05) && (std::abs(clean_k_far) < 0.50 * std::abs(clean_k_near));
+    if (s_inflection || s_exit_straight) {
+      Ld = std::max(config_.pp_lookahead_min_m, std::min(Ld, 0.19));
     }
   }
 
@@ -2494,8 +2494,9 @@ BevDwaPlanResult BevDwaPlanner::step_edge_arc(
   if (in_fork_s_curve && edge_res.valid && has_target && !res.has_near_obstacle &&
     hud_hit_digit == 0 && !fork_digit_capture_active_ && std::abs(clean_k_near) > 0.75)
   {
-    const double offtrack_m = clamp_d(
-      0.55 * L_r * L_r * (std::abs(clean_k_near) - 0.75), 0.0, 0.028);
+    const double hairpin_fade = clamp_d((2.10 - std::abs(clean_k_near)) / 0.35, 0.0, 1.0);
+    const double offtrack_m = hairpin_fade * clamp_d(
+      0.50 * L_r * L_r * (std::abs(clean_k_near) - 0.75), 0.0, 0.024);
     const double out_sign = (clean_k_near > 0.0) ? -1.0 : +1.0;
     const auto & cl = edge_res.centerline;
     size_t safe_idx = 0U;

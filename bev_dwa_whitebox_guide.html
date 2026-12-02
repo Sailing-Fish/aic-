@@ -902,7 +902,7 @@
         <div class="formula-glossary">
           <div><b>k_pp</b>: 带 <code>0.65 * L_r</code> 后轴偏置的纯跟踪; 急弯会自动压短前瞻 (|k|&gt;1.55 压到 0.22m) 防甩尾。</div>
           <div><b>k_far_lead 连续两段前馈 (刚修复)</b>: 旧代码强行对缓弯保底 0.55~0.85, 导致大弯死贴内黑线! 现改为 <code>|k| &lt;= 1.50</code> 严格按 <span class="param">pp_curv_ff_gain</span> (默认 <code>0.35</code>) 线性响应; 仅在 <code>|k| &gt; 1.50</code> 极限发卡弯平滑补足防推头。</div>
-          <div><b>内偏自动切断与 S 弯隔离防切弦</b>: 车体向内偏超 <code>2.5 cm</code> 切断前馈; 仅在拓扑处于 <code>FORK_S_CURVE</code> 时开启换向/出口短前瞻 (<code>Ld <= 0.17 m</code>), 无障外偏补偿 (<= <code>2.8 cm</code>) 与反打 1.5x 加速, 不影响环岛。</div>
+          <div><b>内偏自动切断与 S 弯隔离防切弦</b>: 车体向内偏超 <code>2.5 cm</code> 切断前馈; 仅在拓扑处于 <code>FORK_S_CURVE</code> 时开启无障反曲/出口短前瞻 (<code>Ld <= 0.19 m</code>), 适中弯外偏补偿 (<= <code>2.4 cm</code>, 发卡急弯自动淡出) 与反打 1.5x 加速, 不影响环岛。</div>
         </div>
       </div>
 

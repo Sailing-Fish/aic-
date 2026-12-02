@@ -2762,8 +2762,8 @@ void test_edge_lane_tracker_and_arc_solver()
     const auto out_sc = p41_sc->step_edge_arc(
       r_sc_exit, false, false, VehiclePose2D{true, -0.05, -0.35, 3.14159, 0.25, 0.0, 0.20},
       {}, false, false, 0.0, 1e9, false, 0.20);
-    CHECK(out_sc.lookahead_m <= 0.17 + 1e-6);
-    CHECK(out_sc.lookahead_y_m < 0.5 * 1.40 * out_sc.lookahead_x_m * out_sc.lookahead_x_m - 0.005);
+    CHECK(out_sc.lookahead_m <= 0.19 + 1e-6);
+    CHECK(out_sc.lookahead_y_m < 0.5 * 1.40 * out_sc.lookahead_x_m * out_sc.lookahead_x_m - 0.004);
 
     // Negative isolation check: RB1_ACTIVE (roundabout) keeps standard Ld >= 0.22 and unshifted ty
     BevDwaConfig c41_rb = c41;
