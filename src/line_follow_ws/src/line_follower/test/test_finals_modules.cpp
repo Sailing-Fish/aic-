@@ -2641,6 +2641,55 @@ void test_edge_lane_tracker_and_arc_solver()
       r_bend, false, false, VehiclePose2D{true, 0.02, 0.0, 0.0, 0.25, 0.0, 0.05},
       {}, false, false, 0.0, 1e9, false, 0.05);
     CHECK(rr_hi.chosen_kappa > rr_lo.chosen_kappa + 0.25);
+
+    // 40d) Blind-zone obstacle miss_frames<=14 still blocks overlapping straight digit, AND
+    //      digit_pass_hold_m < 0.16 genuinely releases locked digit early
+    BevDwaConfig c40d{};
+    c40d.track_mode = "fork";
+    c40d.steering_controller_mode = "edge_arc";
+    c40d.digit_commit_dist_m = 0.44;
+    c40d.digit_min_confirm_obs = 2;
+    c40d.digit_pass_hold_m = 0.06;
+    c40d.fork_min_votes = 2;
+    c40d.fork_outer_time_penalty_s = 0.0;
+    auto p40d = std::make_unique<BevDwaPlanner>(c40d);
+    p40d->reset(0.0, VehiclePose2D{true, 0.0, 0.0, 0.0, 0.25, 0.0, 0.0});
+    line_follower::EdgeObstacleBox close_cone{0.16, 0.24, +0.10, +0.20, false, false};
+    for (int f = 1; f <= 2; ++f) {
+      VehiclePose2D pf{true, 0.01 * f, 0.0, 0.0, 0.25, 0.0, 0.03 * f};
+      p40d->begin_edge_frame(pf, 0.03 * f);
+      p40d->update_ego_obstacle_queue({close_cone}, 0.0, rs);
+      p40d->step_edge_arc(rs, true, false, pf, {}, false, false, 0.0, 1e9, false, 0.03 * f, 0.0, true);
+    }
+    for (int m = 1; m <= 8; ++m) {
+      const double tm = 0.06 + 0.03 * m;
+      VehiclePose2D pm{true, 0.02, 0.0, 0.0, 0.0, 0.0, tm};  // stationary at yellow stop: d_center stays ~0.19m, miss=8
+      p40d->begin_edge_frame(pm, tm);
+      p40d->update_ego_obstacle_queue({}, 0.0, rs);
+      p40d->step_edge_arc(rs, false, false, pm, {}, true, true, 0.20, 0.0, true, tm, 0.0, true);
+    }
+    // Blind-zone cone (miss=8, d~0.20, y=+0.15) overlaps LEFT digit 5 (+0.15) -> 5*5 - 12 = 13 < RIGHT digit 4 (-0.15, 5*4 = 20) -> chooses RIGHT (+1)
+    GroundDetection d5_l{SemanticObjectType::BONUS_DIGIT, 5, 0.90, 0.25, +0.15, 0.04, 0.04, 1, 0.32};
+    GroundDetection d4_r{SemanticObjectType::BONUS_DIGIT, 4, 0.90, 0.25, -0.15, 0.04, 0.04, 2, 0.32};
+    p40d->update_fork_votes({d5_l, d4_r}, true);
+    p40d->update_fork_votes({d5_l, d4_r}, true);
+    CHECK(p40d->finalize_fork_decision() == +1);
+
+    auto p40_hold = std::make_unique<BevDwaPlanner>(c40d);
+    p40_hold->reset(0.0, VehiclePose2D{true, 0.0, 0.0, 0.0, 0.25, 0.0, 0.0});
+    GroundDetection gd6{SemanticObjectType::BONUS_DIGIT, 6, 0.92, 0.14, +0.08, 0.04, 0.04, 1, 0.03};
+    for (int f = 1; f <= 2; ++f) {
+      VehiclePose2D pf{true, 0.01 * f, 0.0, 0.0, 0.25, 0.0, 0.03 * f};
+      p40_hold->begin_edge_frame(pf, 0.03 * f);
+      p40_hold->step_edge_arc(
+        rs, false, false, pf, {gd6}, false, false, 0.0, 1e9, false, 0.03 * f, 0.0, true);
+    }
+    // Roll forward 0.23m (d_m -> ~ -0.09m < -digit_pass_hold_m = -0.06m): MUST release early!
+    VehiclePose2D p_past{true, 0.25, 0.0, 0.0, 0.25, 0.0, 0.10};
+    p40_hold->begin_edge_frame(p_past, 0.10);
+    const auto r_past = p40_hold->step_edge_arc(
+      rs, false, false, p_past, {}, false, false, 0.0, 1e9, false, 0.10, 0.0, false);
+    CHECK(!r_past.digit_target_active);
   }
 }
 

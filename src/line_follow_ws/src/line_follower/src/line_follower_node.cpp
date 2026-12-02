@@ -962,6 +962,31 @@ void LineFollowerNode::log_effective_parameters() const
     bevcfg.finish_min_cum_yaw_rad, bevcfg.finish_force_dist_m, fcfg.brake_min_cmd_mps,
     imu_topic_.c_str(), bevcfg.edge_max_dk_rate, bevcfg.fork_digit_max_shift_m,
     bevcfg.yellow_digit_gate_dist_m, bev_mapper_.config().cone_road_gate_pad_px);
+
+  const auto & ecfg = edge_lane_tracker_.config();
+  RCLCPP_INFO(
+    this->get_logger(),
+    "[DEC] param effective #edge "
+    "pp_lookahead_base_m=%.3f pp_lookahead_speed_gain=%.3f pp_curv_ff_gain=%.3f edge_max_dk_rate=%.2f "
+    "straight_obstacle_speed_mps=%.3f enable_obs_realign_reverse=%d "
+    "obs_realign_trigger_dist_m=%.3f obs_realign_lat_margin_m=%.4f "
+    "cone_bypass_wall_margin_m=%.4f cone_curve_inside_bias_m=%.3f "
+    "cone_bypass_lead_in_m=%.3f cone_bypass_hold_after_m=%.3f cone_min_intrusion_m=%.4f "
+    "enable_fork_digit_capture=%d fork_digit_overshoot_m=%.3f "
+    "fork_digit_max_dist_m=%.3f fork_digit_max_shift_m=%.3f "
+    "digit_pass_hold_m=%.3f digit_approach_speed_mps=%.3f "
+    "digit_commit_dist_m=%.3f digit_min_confirm_obs=%d "
+    "fork_min_votes=%d fork_outer_branch=%d fork_outer_time_penalty_s=%.2f",
+    bevcfg.pp_lookahead_base_m, bevcfg.pp_lookahead_speed_gain, bevcfg.pp_curv_ff_gain, bevcfg.edge_max_dk_rate,
+    bevcfg.straight_obstacle_speed_mps, bevcfg.enable_obs_realign_reverse ? 1 : 0,
+    bevcfg.obs_realign_trigger_dist_m, bevcfg.obs_realign_lat_margin_m,
+    ecfg.cone_bypass_wall_margin_m, ecfg.cone_curve_inside_bias_m,
+    ecfg.cone_bypass_lead_in_m, ecfg.cone_bypass_hold_after_m, ecfg.cone_min_intrusion_m,
+    bevcfg.enable_fork_digit_capture ? 1 : 0, bevcfg.fork_digit_overshoot_m,
+    bevcfg.fork_digit_max_dist_m, bevcfg.fork_digit_max_shift_m,
+    bevcfg.digit_pass_hold_m, bevcfg.digit_approach_speed_mps,
+    bevcfg.digit_commit_dist_m, bevcfg.digit_min_confirm_obs,
+    bevcfg.fork_min_votes, bevcfg.fork_outer_branch, bevcfg.fork_outer_time_penalty_s);
 }
 
 bool LineFollowerNode::brake_pulse_on(double elapsed_s) const

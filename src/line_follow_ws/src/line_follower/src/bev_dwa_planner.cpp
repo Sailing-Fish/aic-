@@ -107,8 +107,12 @@ void BevDwaPlanner::set_config(const BevDwaConfig & config)
   config_.pp_lookahead_min_m = std::clamp(config_.pp_lookahead_min_m, 0.08, 0.45);
   config_.pp_lookahead_max_m = std::clamp(
     config_.pp_lookahead_max_m, config_.pp_lookahead_min_m, 0.70);
-  config_.pp_curv_ff_gain = std::clamp(config_.pp_curv_ff_gain, 0.0, 0.8);
+  config_.pp_curv_ff_gain = std::clamp(config_.pp_curv_ff_gain, 0.0, 0.90);
   config_.edge_max_dk_rate = std::clamp(config_.edge_max_dk_rate, 4.0, 40.0);
+  config_.obs_realign_trigger_dist_m = std::clamp(config_.obs_realign_trigger_dist_m, 0.04, 0.30);
+  config_.obs_realign_lat_margin_m = std::clamp(config_.obs_realign_lat_margin_m, 0.0, 0.06);
+  config_.fork_digit_overshoot_m = std::clamp(config_.fork_digit_overshoot_m, 0.0, 0.25);
+  config_.fork_digit_max_dist_m = std::clamp(config_.fork_digit_max_dist_m, 0.20, 0.90);
   config_.fork_digit_max_shift_m = std::clamp(config_.fork_digit_max_shift_m, 0.05, 0.35);
   config_.digit_max_kappa = std::clamp(config_.digit_max_kappa, 0.4, 2.8);
   config_.yellow_digit_gate_dist_m = std::clamp(config_.yellow_digit_gate_dist_m, 0.15, 1.50);
@@ -897,7 +901,8 @@ double BevDwaPlanner::digit_obstacle_risk_s(double d_dig, double y_dig) const
   const double r_car = 0.5 * config_.car_width_m;
   double risk_s = 0.0;
   for (const auto & o : ego_obstacles_) {
-    if (!o.confirmed || o.miss_frames > 3) {
+    const int max_miss = (o.d_center_m < 0.28) ? 14 : 3;
+    if (!o.confirmed || o.miss_frames > max_miss) {
       continue;
     }
     const double d_min = o.d_center_m - o.half_len_m;
@@ -936,7 +941,7 @@ std::vector<GroundDetection> BevDwaPlanner::filter_and_lock_straight_digits(
 
   auto prune_expired_slots = [&]() {
     std::vector<DigitTrackSlot> alive;
-    const double hold_floor = -std::max(0.16, config_.digit_pass_hold_m);
+    const double hold_floor = -std::max(0.02, config_.digit_pass_hold_m);
     for (const auto & slot : digit_slots_) {
       const int max_miss = (slot.locked_digit > 0 && slot.d_m < 0.16) ? 24 : 8;
       const double min_d_keep = (slot.locked_digit > 0) ? hold_floor : 0.04;

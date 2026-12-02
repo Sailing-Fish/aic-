@@ -3,10 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>新版 BEV + 两段式阿克曼规划与工作区全景 | AIC 2026 白盒指南</title>
+<title>Edge-Arc 实车算法白盒指南与决赛调参实战 | AIC 2026</title>
 <style>
   :root {
-    /* 暖米白纸张底色体系（延续 finals_whitebox_guide.html） */
     --paper: #fbf8f2;
     --paper-deep: #f3ede2;
     --card: #ffffff;
@@ -16,7 +15,6 @@
     --ink-soft: #534c43;
     --ink-muted: #857c6f;
 
-    /* 5 套语义重点色 */
     --blue-bg: #eef5ff;   --blue-bd: #bfd8fe;   --blue-fg: #1d4ed8;   --blue-hl: #dbeafe;
     --green-bg: #ecfdf5;  --green-bd: #a7f3d0;  --green-fg: #047857;  --green-hl: #d1fae5;
     --amber-bg: #fffbeb;  --amber-bd: #fde68a;  --amber-fg: #b45309;  --amber-hl: #fef3c7;
@@ -39,35 +37,33 @@
     -webkit-font-smoothing: antialiased;
   }
 
-  /* 顶部阅读进度条 */
   .progress-bar {
     position: fixed; top: 0; left: 0; height: 3px; width: 0%;
     background: linear-gradient(90deg, #1d4ed8, #047857, #d97706);
     z-index: 100; transition: width 0.08s linear;
   }
 
-  /* 两栏布局：左侧轻目录 + 中间宽裕流式正文 */
   .layout {
     display: flex;
     justify-content: center;
     align-items: flex-start;
-    max-width: 1220px;
+    max-width: 1240px;
     margin: 0 auto;
     padding: 0 24px;
-    gap: 44px;
+    gap: 40px;
   }
 
   .toc {
     position: sticky;
-    top: 28px;
-    width: 242px;
+    top: 24px;
+    width: 250px;
     flex-shrink: 0;
-    padding: 20px 18px;
-    background: rgba(255, 255, 255, 0.78);
+    padding: 20px 16px;
+    background: rgba(255, 255, 255, 0.82);
     border: 1px solid var(--border);
     border-radius: var(--radius);
     backdrop-filter: blur(8px);
-    max-height: calc(100vh - 56px);
+    max-height: calc(100vh - 48px);
     overflow-y: auto;
   }
   .toc-title {
@@ -108,15 +104,14 @@
   .article {
     flex: 1;
     min-width: 0;
-    max-width: 820px;
-    padding: 44px 0 120px;
+    max-width: 850px;
+    padding: 40px 0 120px;
   }
 
-  /* 封面区 */
   .hero {
-    padding-bottom: 32px;
+    padding-bottom: 30px;
     border-bottom: 2px solid var(--border);
-    margin-bottom: 40px;
+    margin-bottom: 36px;
   }
   .hero-kicker {
     display: inline-flex;
@@ -129,27 +124,27 @@
     color: var(--green-fg);
     font-size: 13px;
     font-weight: 600;
-    margin-bottom: 16px;
+    margin-bottom: 14px;
   }
   .hero h1 {
-    font-size: 33px;
-    line-height: 1.28;
+    font-size: 32px;
+    line-height: 1.3;
     margin: 0 0 14px;
     letter-spacing: -0.02em;
     color: #1a1714;
   }
   .hero-lead {
-    font-size: 16.5px;
+    font-size: 16px;
     color: var(--ink-soft);
-    margin: 0 0 22px;
-    line-height: 1.82;
+    margin: 0 0 20px;
+    line-height: 1.8;
   }
 
   .legend {
     display: flex;
     flex-wrap: wrap;
     gap: 10px 14px;
-    padding: 14px 16px;
+    padding: 13px 16px;
     background: var(--card);
     border: 1px solid var(--border);
     border-radius: 12px;
@@ -168,10 +163,9 @@
   .dot-red { background: var(--red-fg); }
   .dot-purple { background: var(--purple-fg); }
 
-  /* 章节标题 */
   section.chapter {
-    margin: 62px 0 0;
-    padding-top: 12px;
+    margin: 56px 0 0;
+    padding-top: 10px;
   }
   .chapter-eyebrow {
     display: inline-flex;
@@ -195,21 +189,20 @@
     color: var(--purple-fg);
   }
   section.chapter h2 {
-    font-size: 24.5px;
+    font-size: 24px;
     line-height: 1.35;
     margin: 0 0 16px;
     color: #191613;
   }
   section.chapter h3 {
     font-size: 18px;
-    margin: 28px 0 10px;
+    margin: 26px 0 10px;
     color: #2c2721;
   }
-  p { margin: 0 0 16px; }
-  ul, ol { margin: 0 0 18px; padding-left: 24px; }
-  li { margin-bottom: 8px; }
+  p { margin: 0 0 15px; }
+  ul, ol { margin: 0 0 16px; padding-left: 24px; }
+  li { margin-bottom: 7px; }
 
-  /* 荧光笔高亮 */
   mark {
     padding: 1px 6px;
     border-radius: 5px;
@@ -233,19 +226,19 @@
   .param {
     display: inline-block;
     font-family: var(--mono);
-    font-size: 13px;
+    font-size: 12.8px;
     font-weight: 600;
     background: var(--amber-bg);
     border: 1px solid var(--amber-bd);
     color: var(--amber-fg);
-    padding: 1px 8px;
+    padding: 1px 7px;
     border-radius: 6px;
     white-space: nowrap;
   }
   .param-retired {
     display: inline-block;
     font-family: var(--mono);
-    font-size: 12.5px;
+    font-size: 12.2px;
     background: #f3f1ec;
     border: 1px dashed var(--border-strong);
     color: var(--ink-muted);
@@ -254,22 +247,11 @@
     text-decoration: line-through;
     white-space: nowrap;
   }
-  .code-ref {
-    display: inline-block;
-    font-family: var(--mono);
-    font-size: 12.5px;
-    background: var(--purple-bg);
-    border: 1px solid var(--purple-bd);
-    color: var(--purple-fg);
-    padding: 1px 7px;
-    border-radius: 6px;
-  }
 
-  /* 提示卡片 */
   .callout {
     border-radius: 12px;
-    padding: 16px 20px;
-    margin: 22px 0;
+    padding: 15px 19px;
+    margin: 20px 0;
     border: 1px solid;
   }
   .callout-title {
@@ -292,48 +274,46 @@
   .callout.purple { background: var(--purple-bg); border-color: var(--purple-bd); }
   .callout.purple .callout-title { color: var(--purple-fg); }
 
-  /* 公式卡片 */
   .formula-box {
     background: var(--card);
     border: 1px solid var(--border);
     border-left: 4px solid var(--blue-fg);
     border-radius: 12px;
-    padding: 18px 22px;
-    margin: 22px 0;
+    padding: 16px 20px;
+    margin: 20px 0;
     box-shadow: var(--shadow);
   }
   .formula-eq {
     font-family: var(--mono);
-    font-size: 14.5px;
+    font-size: 14px;
     font-weight: 700;
     color: #1e3a8a;
     background: var(--blue-bg);
     padding: 10px 14px;
     border-radius: 8px;
     overflow-x: auto;
-    margin-bottom: 12px;
+    margin-bottom: 10px;
     line-height: 1.65;
   }
   .formula-glossary {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
     gap: 8px 16px;
-    font-size: 14px;
+    font-size: 13.8px;
     color: var(--ink-soft);
   }
 
-  /* 流水线卡片 */
   .pipeline-strip {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(165px, 1fr));
-    gap: 12px;
-    margin: 24px 0;
+    grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+    gap: 11px;
+    margin: 22px 0;
   }
   .pipe-step {
     background: var(--card);
     border: 1px solid var(--border);
     border-radius: 12px;
-    padding: 14px;
+    padding: 13px;
     text-decoration: none;
     color: inherit;
     transition: transform 0.15s, border-color 0.15s, box-shadow 0.15s;
@@ -352,74 +332,79 @@
   }
   .pipe-step .step-name {
     font-weight: 700;
-    font-size: 15px;
+    font-size: 14.5px;
     margin-bottom: 4px;
     color: var(--ink);
   }
   .pipe-step .step-desc {
-    font-size: 13px;
+    font-size: 12.8px;
     color: var(--ink-soft);
     line-height: 1.5;
   }
 
-  /* 3列/2列对比卡片 */
   .three-col {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
     gap: 14px;
-    margin: 20px 0;
+    margin: 18px 0;
   }
   .two-col {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
     gap: 16px;
-    margin: 20px 0;
+    margin: 18px 0;
   }
   .mini-card {
     background: var(--card);
     border: 1px solid var(--border);
     border-radius: 12px;
-    padding: 16px 18px;
+    padding: 15px 17px;
   }
   .mini-card h4 { margin: 0 0 8px; font-size: 15.5px; }
   .mini-card p:last-child, .mini-card ul:last-child { margin-bottom: 0; }
   .mini-card.card-amber { border-color: var(--amber-bd); background: #fffdf7; }
   .mini-card.card-blue { border-color: var(--blue-bd); background: #f8fbff; }
   .mini-card.card-green { border-color: var(--green-bd); background: #f6fef9; }
-  .mini-card.card-muted { border-style: dashed; background: #faf7f1; }
+  .mini-card.card-red { border-color: var(--red-bd); background: #fff9f9; }
 
-  /* 表格 */
-  table.clean-tbl {
+  .tbl-wrap {
+    overflow-x: auto;
+    border-radius: 12px;
+    border: 1px solid var(--border);
+    background: var(--card);
+    box-shadow: var(--shadow);
+    margin: 16px 0 22px;
+  }
+  table.clean-tbl, table.diag-tbl {
     width: 100%;
     border-collapse: collapse;
-    margin: 18px 0 22px;
-    background: var(--card);
-    border: 1px solid var(--border);
-    border-radius: 12px;
-    overflow: hidden;
-    font-size: 14px;
+    font-size: 13.5px;
+    line-height: 1.6;
   }
-  table.clean-tbl th, table.clean-tbl td {
+  table.diag-tbl { min-width: 720px; }
+  table.clean-tbl th, table.clean-tbl td,
+  table.diag-tbl th, table.diag-tbl td {
     text-align: left;
-    padding: 10px 13px;
+    padding: 10px 12px;
     border-bottom: 1px solid var(--border);
     vertical-align: top;
   }
-  table.clean-tbl th {
+  table.clean-tbl th, table.diag-tbl th {
     background: var(--paper-deep);
-    font-size: 12.5px;
-    color: var(--ink-soft);
+    font-size: 12.2px;
     font-weight: 700;
+    color: var(--ink-soft);
+    white-space: nowrap;
   }
-  table.clean-tbl tr:last-child td { border-bottom: none; }
+  table.clean-tbl tr:last-child td, table.diag-tbl tr:last-child td { border-bottom: none; }
+  table.diag-tbl tbody tr:hover { background: #fdfbf7; }
 
-  /* 内嵌交互实验室 */
   .widget {
     background: var(--card);
     border: 1px solid var(--border-strong);
     border-radius: 16px;
-    padding: 22px 24px;
-    margin: 28px 0;
+    padding: 20px 22px;
+    margin: 24px 0;
     box-shadow: var(--shadow);
   }
   .widget-head {
@@ -428,13 +413,13 @@
     justify-content: space-between;
     align-items: center;
     gap: 10px;
-    margin-bottom: 14px;
-    padding-bottom: 12px;
+    margin-bottom: 12px;
+    padding-bottom: 10px;
     border-bottom: 1px dashed var(--border);
   }
   .widget-title {
     font-weight: 700;
-    font-size: 16.5px;
+    font-size: 16px;
     color: var(--ink);
     display: flex;
     align-items: center;
@@ -450,23 +435,23 @@
     color: var(--green-fg);
   }
   .widget-intro {
-    font-size: 14px;
+    font-size: 13.8px;
     color: var(--ink-soft);
-    margin: 0 0 16px;
+    margin: 0 0 14px;
   }
 
   .controls-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
-    gap: 14px 20px;
-    margin-bottom: 16px;
+    grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+    gap: 12px 18px;
+    margin-bottom: 14px;
   }
   .ctrl { display: flex; flex-direction: column; gap: 4px; }
   .ctrl-label {
     display: flex;
     justify-content: space-between;
     align-items: center;
-    font-size: 13.5px;
+    font-size: 13px;
     color: var(--ink-soft);
   }
   .ctrl-val {
@@ -476,18 +461,18 @@
     background: var(--blue-bg);
     padding: 1px 7px;
     border-radius: 5px;
-    font-size: 12.5px;
+    font-size: 12px;
   }
   input[type="range"] { width: 100%; accent-color: #1d4ed8; cursor: pointer; }
 
-  .btn-row { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
+  .btn-row { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
   .pill-btn {
     border: 1px solid var(--border-strong);
     background: var(--paper);
     color: var(--ink-soft);
-    padding: 6px 14px;
+    padding: 5px 13px;
     border-radius: 999px;
-    font-size: 13.5px;
+    font-size: 13px;
     font-family: var(--sans);
     cursor: pointer;
     transition: all 0.15s;
@@ -505,24 +490,24 @@
     border: 1px solid var(--border-strong);
     border-radius: 12px;
     overflow: hidden;
-    margin-bottom: 14px;
+    margin-bottom: 12px;
   }
   .canvas-frame.light { background: #fcfaf6; }
   canvas { display: block; width: 100%; height: auto; }
 
   .readout-strip {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
     gap: 10px;
   }
   .readout {
     background: var(--paper);
     border: 1px solid var(--border);
     border-radius: 10px;
-    padding: 10px 12px;
+    padding: 9px 11px;
   }
-  .readout .rk { font-size: 12px; color: var(--ink-muted); }
-  .readout .rv { font-family: var(--mono); font-size: 16.5px; font-weight: 700; color: var(--ink); margin-top: 2px; }
+  .readout .rk { font-size: 11.8px; color: var(--ink-muted); }
+  .readout .rv { font-family: var(--mono); font-size: 15.5px; font-weight: 700; color: var(--ink); margin-top: 2px; }
   .readout.good { background: var(--green-bg); border-color: var(--green-bd); }
   .readout.good .rv { color: var(--green-fg); }
   .readout.warn { background: var(--amber-bg); border-color: var(--amber-bd); }
@@ -530,18 +515,17 @@
   .readout.bad { background: var(--red-bg); border-color: var(--red-bd); }
   .readout.bad .rv { color: var(--red-fg); }
 
-  /* 折叠源码抽屉 */
   details.code-drawer {
     background: var(--card);
     border: 1px solid var(--border);
     border-radius: 12px;
-    padding: 12px 18px;
-    margin: 18px 0;
+    padding: 12px 16px;
+    margin: 16px 0;
   }
   details.code-drawer summary {
     cursor: pointer;
     font-weight: 600;
-    font-size: 14.5px;
+    font-size: 14px;
     color: var(--purple-fg);
     list-style: none;
     display: flex;
@@ -555,33 +539,32 @@
   }
   details.code-drawer[open] summary::before { transform: rotate(90deg); }
   details.code-drawer .drawer-body {
-    margin-top: 12px;
-    padding-top: 12px;
+    margin-top: 10px;
+    padding-top: 10px;
     border-top: 1px dashed var(--border);
-    font-size: 14.5px;
+    font-size: 14px;
     color: var(--ink-soft);
   }
 
-  /* 调参搜索急救卡 */
-  .search-bar { display: flex; flex-wrap: wrap; gap: 10px; margin: 18px 0; }
+  .search-bar { display: flex; flex-wrap: wrap; gap: 10px; margin: 14px 0; }
   .search-input {
     flex: 1;
     min-width: 220px;
-    padding: 10px 14px;
+    padding: 9px 13px;
     border-radius: 10px;
     border: 1px solid var(--border-strong);
     background: var(--card);
-    font: 15px var(--sans);
+    font: 14.5px var(--sans);
     color: var(--ink);
   }
   .search-input:focus { outline: 2px solid var(--blue-bd); border-color: var(--blue-fg); }
 
-  .faq-list { display: grid; gap: 14px; }
+  .faq-list { display: grid; gap: 12px; }
   .faq-card {
     background: var(--card);
     border: 1px solid var(--border);
     border-radius: 12px;
-    padding: 16px 20px;
+    padding: 15px 18px;
     box-shadow: 0 2px 10px rgba(72, 56, 32, 0.03);
   }
   .faq-head {
@@ -592,7 +575,7 @@
     gap: 8px;
     margin-bottom: 8px;
   }
-  .faq-q { font-weight: 700; font-size: 16px; color: var(--ink); }
+  .faq-q { font-weight: 700; font-size: 15.5px; color: var(--ink); }
   .faq-tab {
     font-size: 12px;
     font-weight: 600;
@@ -602,39 +585,37 @@
     border: 1px solid var(--amber-bd);
     color: var(--amber-fg);
   }
-  .faq-body { font-size: 14.5px; color: var(--ink-soft); margin: 0; }
+  .faq-body { font-size: 14px; color: var(--ink-soft); margin: 0; line-height: 1.7; }
 
-  /* 命令行卡片 */
   pre.cmd {
     background: #2b2723;
     color: #f6efe4;
     font-family: var(--mono);
-    font-size: 13.5px;
+    font-size: 13px;
     line-height: 1.65;
-    padding: 16px 18px;
+    padding: 14px 16px;
     border-radius: 12px;
     overflow-x: auto;
-    margin: 16px 0;
+    margin: 14px 0;
   }
   pre.cmd .c { color: #a79e90; }
 
-  /* 状态流图 */
   .phase-flow {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 8px;
-    margin: 14px 0 20px;
-    padding: 14px 16px;
+    gap: 7px;
+    margin: 12px 0 18px;
+    padding: 12px 14px;
     background: var(--card);
     border: 1px solid var(--border);
     border-radius: 12px;
   }
   .phase-pill {
     font-family: var(--mono);
-    font-size: 12.5px;
+    font-size: 12px;
     font-weight: 700;
-    padding: 4px 10px;
+    padding: 4px 9px;
     border-radius: 8px;
     background: var(--blue-bg);
     border: 1px solid var(--blue-bd);
@@ -652,139 +633,10 @@
   }
   .phase-arrow { color: var(--ink-muted); font-weight: 700; }
 
-  /* 第 7 站：问题定性徽章与宽对照表 */
-  .tag-badge {
-    display: inline-block;
-    font-size: 12px;
-    font-weight: 700;
-    padding: 2px 9px;
-    border-radius: 999px;
-    white-space: nowrap;
-  }
-  .tag-logic { background: var(--red-bg); border: 1px solid var(--red-bd); color: var(--red-fg); }
-  .tag-param { background: var(--amber-bg); border: 1px solid var(--amber-bd); color: var(--amber-fg); }
-  .tag-hw    { background: var(--purple-bg); border: 1px solid var(--purple-bd); color: var(--purple-fg); }
-
-  .tbl-wrap {
-    overflow-x: auto;
-    border-radius: 12px;
-    border: 1px solid var(--border);
-    background: var(--card);
-    box-shadow: var(--shadow);
-    margin: 16px 0 24px;
-  }
-  table.diag-tbl {
-    width: 100%;
-    min-width: 720px;
-    border-collapse: collapse;
-    font-size: 13.5px;
-    line-height: 1.6;
-  }
-  table.diag-tbl th, table.diag-tbl td {
-    text-align: left;
-    padding: 11px 12px;
-    border-bottom: 1px solid var(--border);
-    vertical-align: top;
-  }
-  table.diag-tbl th {
-    background: var(--paper-deep);
-    font-size: 12px;
-    font-weight: 700;
-    color: var(--ink-soft);
-    white-space: nowrap;
-  }
-  table.diag-tbl tbody tr:hover { background: #fdfbf7; }
-  table.diag-tbl tr:last-child td { border-bottom: none; }
-  .dont-line { color: var(--red-fg); font-size: 12.5px; margin-top: 4px; display: block; }
-  .do-line   { color: var(--green-fg); font-weight: 600; display: block; }
-  .ev-code   { font-family: var(--mono); font-size: 12px; color: var(--blue-fg); background: var(--blue-bg); padding: 1px 5px; border-radius: 4px; }
-
-  /* 第 1 站：工作区全景架构卡片与 ROS2 数据流 */
-  .arch-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
-    gap: 14px;
-    margin: 18px 0;
-  }
-  .arch-card {
-    background: var(--card);
-    border: 1px solid var(--border);
-    border-left: 4px solid var(--blue-fg);
-    border-radius: 12px;
-    padding: 15px 18px;
-    box-shadow: 0 2px 10px rgba(72, 56, 32, 0.03);
-  }
-  .arch-card.green { border-left-color: var(--green-fg); }
-  .arch-card.amber { border-left-color: #d97706; }
-  .arch-card.purple { border-left-color: var(--purple-fg); }
-  .arch-head {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    gap: 8px;
-    margin-bottom: 8px;
-  }
-  .arch-title { font-weight: 700; font-size: 15px; color: var(--ink); }
-  .arch-badge {
-    font-family: var(--mono);
-    font-size: 11.5px;
-    padding: 2px 8px;
-    border-radius: 999px;
-    background: var(--paper-deep);
-    color: var(--ink-soft);
-  }
-  .file-list {
-    margin: 8px 0 0;
-    padding-left: 18px;
-    font-family: var(--mono);
-    font-size: 12.5px;
-    line-height: 1.7;
-    color: var(--ink-soft);
-  }
-  .file-list strong { font-family: var(--sans); color: var(--ink); }
-  .ros-bus {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 8px;
-    padding: 16px;
-    margin: 18px 0;
-    background: var(--card);
-    border: 1px solid var(--border-strong);
-    border-radius: 12px;
-    box-shadow: var(--shadow);
-  }
-  .ros-node {
-    background: var(--blue-bg);
-    border: 1px solid var(--blue-bd);
-    color: #1e3a8a;
-    border-radius: 10px;
-    padding: 8px 12px;
-    font-size: 13px;
-    line-height: 1.45;
-  }
-  .ros-node.sensor { background: var(--green-bg); border-color: var(--green-bd); color: #065f46; }
-  .ros-node.mux { background: var(--amber-bg); border-color: var(--amber-bd); color: #92400e; }
-  .ros-node.hw { background: var(--purple-bg); border-color: var(--purple-bd); color: #5b21b6; }
-  .ros-node code { background: rgba(255,255,255,0.72); font-size: 11.5px; }
-  .ros-arrow { color: var(--ink-muted); font-weight: 700; font-size: 14px; }
-
-  @media (max-width: 1060px) {
-    .layout { flex-direction: column; padding: 0 16px; gap: 0; }
-    .toc {
-      position: static;
-      width: 100%;
-      margin-top: 18px;
-      display: flex;
-      flex-wrap: nowrap;
-      overflow-x: auto;
-      gap: 6px;
-      padding: 10px 12px;
-    }
-    .toc-title { display: none; }
-    .toc a { white-space: nowrap; flex-shrink: 0; }
-    .article { padding-top: 24px; }
-    .hero h1 { font-size: 26px; }
+  @media (max-width: 980px) {
+    .layout { flex-direction: column; padding: 0 16px; gap: 16px; }
+    .toc { position: static; width: 100%; max-height: none; }
+    .article { padding: 20px 0 80px; }
   }
 </style>
 </head>
@@ -793,1537 +645,915 @@
 <div class="progress-bar" id="progressBar"></div>
 
 <div class="layout">
-  <!-- 左侧目录 -->
-  <nav class="toc" id="toc">
-    <div class="toc-title">新版 BEV+工作区白盒全景</div>
-    <a href="#s0"><span class="num">00</span>先答核心：还要调 v 和 kp 吗？</a>
-    <a href="#s-arch"><span class="num">01</span>工作区全景：目录、节点与模块图</a>
-    <a href="#s1"><span class="num">02</span>造地图：160×160 鸟瞰与盲区记忆</a>
-    <a href="#s2"><span class="num">03</span>防迷路：零黄线计数拓扑指南针</a>
-    <a href="#s3"><span class="num">04</span>大一统：两段式栅格 + 物理三圆盾</a>
-    <a href="#s4"><span class="num">05</span>真落地：速度包络 + 变向限速 + IMU</a>
-    <a href="#s5"><span class="num">06</span>稳停与自检：黄线刹停与双分支兜底</a>
-    <a href="#s6"><span class="num">07</span>上实车：5 颗核心旋钮与上车指令</a>
-    <a href="#s7"><span class="num">08</span>排雷总表：调参 vs 算法逻辑对照</a>
+  <nav class="toc" aria-label="章节目录">
+    <div class="toc-title">Edge-Arc 白盒导航</div>
+    <a href="#sec-0"><span class="num">00</span>架构演进与仓库全景</a>
+    <a href="#sec-1"><span class="num">01</span>视觉感知: 爬线与抗反光</a>
+    <a href="#sec-2"><span class="num">02</span>红障盲区队列与 Frenet 绕行</a>
+    <a href="#sec-3"><span class="num">03</span>拓扑指南针与两段入弯</a>
+    <a href="#sec-4"><span class="num">04</span>转向律,大弯居中与两级倒车</a>
+    <a href="#sec-5"><span class="num">05</span>速度包络与黄线闭环刹停</a>
+    <a href="#sec-6"><span class="num">06</span>四档对比与核心参数检索</a>
+    <a href="#sec-7"><span class="num">07</span>决赛赛马与恶心布场应对卡</a>
   </nav>
 
-  <!-- 中间流式正文 -->
   <main class="article">
-    <!-- ==================== 封面 ==================== -->
     <header class="hero">
-      <div class="hero-kicker">AIC 2026 全国决赛 — 第一性原理 BEV 架构与工作区白盒教程（分支 feat/finals-modular-refactor，Legacy 已正式退役）</div>
-      <h1>彻底看懂当前 BEV + 两段式阿克曼规划与工作区架构：<br>为什么不再靠“硬扩三圆盾 / 调 kp”，而是物理碰撞与软偏好解耦？</h1>
+      <div class="hero-kicker">分支 feat/finals-modular-refactor / 实车精简架构</div>
+      <h1>AIC 2026 现役 Edge-Arc 实车算法白盒指南与决赛调参手册</h1>
       <p class="hero-lead">
-        这份指南已同步到最新分支实车代码（<code>bev_mapper.cpp</code> + <code>bev_dwa_planner.cpp</code> + <code>line_follower_node.cpp</code> + 两栏 Web 面板 + 同源仿真 <code>bev_fulltrack_sim.py</code>）。新增<strong>第 01 站：当前工作区全景架构图</strong>，带你一次看清整个仓库 4 层代码怎么协作、6 个老 Legacy 文件已被正式清除、以及实车与调参面板中每一颗生效旋钮的精确职责。
+        本文严格对齐当前最新实车代码（<code>Edge-Arc 原图双边爬线 + Frenet 绕障 + 盲区障碍/数字队列 + 拓扑指南针 + 两段连续前馈转向 + 物理速度包络 + 4 档赛马切换</code>），删去已退役的 160x160 栅格 DWA 与 DCBF 历史说明，让每一行文字和每一个交互滑块都与车上真实跑的代码一一对应。
       </p>
       <div class="legend">
-        <span class="legend-item"><i class="dot dot-green"></i><strong>绿色</strong> = 物理直觉 / 生活类比</span>
-        <span class="legend-item"><i class="dot dot-blue"></i><strong>蓝色</strong> = 核心算法 / 真实公式</span>
-        <span class="legend-item"><i class="dot dot-amber"></i><strong>琥珀黄</strong> = 实车真正生效的可调参数</span>
-        <span class="legend-item"><i class="dot dot-red"></i><strong>红色</strong> = 比赛罚时红线 / 必须盯紧的实车风险</span>
-        <span class="legend-item"><i class="dot dot-purple"></i><strong>紫色</strong> = 精确源码位置</span>
+        <span class="legend-item"><span class="dot dot-blue"></span><mark class="hl-blue">核心数学/物理原理</mark></span>
+        <span class="legend-item"><span class="dot dot-green"></span><mark class="hl-green">已验证安全设计</mark></span>
+        <span class="legend-item"><span class="dot dot-amber"></span><span class="param">Web 面板真实旋钮</span></span>
+        <span class="legend-item"><span class="dot dot-red"></span><mark class="hl-red">赛场罚时红线</mark></span>
+        <span class="legend-item"><span class="dot dot-purple"></span><code>C++ 源码对应</code></span>
       </div>
     </header>
 
-    <!-- ==================== 00 调参减负总览 ==================== -->
-    <section class="chapter" id="s0">
-      <div class="chapter-eyebrow">第 0 站 | 先回答你最关心的问题</div>
-      <h2>老 Legacy 代码已经退役，现在调参和以前有什么本质区别？</h2>
-
-      <div class="callout green">
-        <div class="callout-title">✅ 一句话结论：硬可行性只认物理车宽，面板旋钮只管软偏好，调参绝不再把窄缝调死！</div>
-        <p>
-          之前之所以调参左右脑互搏，要么是因为老版靠 <code>corridor_kp_y</code> 硬凑转向，要么是因为边距把三圆盾撑大导致 <code>240 mm</code> 窄缝直接无解。
-          现在 <strong>Legacy 6 个历史文件已彻底删除</strong>，两栏面板只留 <mark class="hl-blue">bev_core</mark> 与 <mark class="hl-purple">calibration</mark>：硬碰撞严格锁定实车 <code>191×280 mm</code> 三圆轮廓，面板旋钮只管“开阔处多居中、靠哪侧多留几厘米余量、过弯快慢与刹停距离”，<strong>根上不再误杀物理可行通道</strong>！
-        </p>
-      </div>
-
-      <h3>把全部参数分成 3 堆：永久删除的、物理锁死的、真正要你管的</h3>
-      <div class="three-col">
-        <div class="mini-card card-muted">
-          <h4>🗑️ 已永久删除（彻底退役）</h4>
-          <p style="font-size:13.5px;color:var(--ink-soft)">连同 <code>CorridorPlanner / ObstacleMemory / AckermannCbfShield</code> 源码及 <code>legacy_core</code> 面板标签一并物理清除：</p>
-          <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px">
-            <span class="param-retired">bev_planner_mode</span>
-            <span class="param-retired">corridor_kp_y</span>
-            <span class="param-retired">corridor_heading_gain</span>
-            <span class="param-retired">enable_cbf_shield</span>
-            <span class="param-retired">enable_obstacle_memory</span>
-            <span class="param-retired">active_decel_kp</span>
-            <span class="param-retired">clear_preview_dist_m</span>
-            <span class="param-retired">obstacle_steer_horizon_m</span>
-          </div>
-        </div>
-
-        <div class="mini-card card-blue">
-          <h4>🔒 已按实测底盘锁死（别乱动）</h4>
-          <p style="font-size:13.5px;color:var(--ink-soft)">对应 Wheeltec <code>mini_akm</code> + STM32 <code>Smooth_control</code> 实测标定值：</p>
-          <ul style="font-size:13.5px;margin-top:8px;padding-left:18px">
-            <li><code>car_length_m: 0.280</code> / <code>car_width_m: 0.191</code></li>
-            <li><code>bev_wheelbase_m: 0.1395</code> / <code>rear_axle_to_bumper_m: 0.180</code></li>
-            <li><code>bev_kappa_max_left: 2.38</code> (+18.0°)</li>
-            <li><code>bev_kappa_max_right: 2.80</code> (-21.4°)</li>
-            <li><code>bev_control_latency_s: 0.15</code></li>
-          </ul>
-        </div>
-
-        <div class="mini-card card-amber">
-          <h4>🎛️ 上实车核心只盯这 5 组旋钮</h4>
-          <ol style="font-size:13.5px;margin-top:8px;padding-left:18px">
-            <li><strong>速度与弯度</strong>：<span class="param">target_speed</span>（<code>0.42</code>）与过弯向心限制 <span class="param">bev_max_lat_accel_mps2</span>（Run1 <code>0.26</code> / Run2 <code>0.38</code>）</li>
-            <li><strong>居中与软净空</strong>：<span class="param">bev_centerline_bias</span>（<code>0.60</code>）、<span class="param">border_margin_m</span> / <span class="param">cone_margin_m</span> / <span class="param">no_entry_margin_m</span></li>
-            <li><strong>盲区记忆寿命</strong>：<span class="param">bev_memory_ttl_sec</span>（默认 <code>1.50 s</code>，范围 <code>0.30..3.00</code>）</li>
-            <li><strong>黄线刹停留白</strong>：<span class="param">yellow_bumper_margin_m</span>（<code>0.10</code>）+ <span class="param">brake_min_cmd_mps</span>（<code>0.20</code>）</li>
-            <li><strong>IMU 内环与光源</strong>：<span class="param">bev_imu_yaw_kp</span>（<code>0.35</code>）+ 相对分割/HSV 阈值</li>
-          </ol>
-        </div>
-      </div>
-
-      <h3>工作区到实车一帧（33ms）的 7 站全景链路</h3>
-      <p>点击任意卡片直达对应章节；从仓储结构到控制闭环一图串联：</p>
-      <div class="pipeline-strip">
-        <a class="pipe-step" href="#s-arch"><div class="step-tag">第 1 站 | 工作区图</div><div class="step-name">仓库 4 层架构</div><div class="step-desc">纯 C++17 核心、ROS2 节点、BPU YOLO v4、两栏面板与同源仿真</div></a>
-        <a class="pipe-step" href="#s1"><div class="step-tag">第 2 站 | 造地图</div><div class="step-name">BevMapper + 盲区</div><div class="step-desc">先清理 live 再融合 1.50s 盲区局部图，数字框免抠蓝边</div></a>
-        <a class="pipe-step" href="#s2"><div class="step-tag">第 3 站 | 防迷路</div><div class="step-name">拓扑指南针</div><div class="step-desc">IMU 航向+直道归零，抗随机黄线、T 字口锁右转、环岛不逆行</div></a>
-        <a class="pipe-step" href="#s3"><div class="step-tag">第 4 站 | 大一统</div><div class="step-name">两段式栅格</div><div class="step-desc">Dijkstra 测地场 + (κ1, κ2, s_split) + 物理三圆盾 + 有界居中</div></a>
-        <a class="pipe-step" href="#s4"><div class="step-tag">第 5 站 | 真执行</div><div class="step-name">速度与变向限速</div><div class="step-desc">向心加速度 + 大反打降速 + Smith 延迟补偿 + IMU 陀螺仪闭环</div></a>
-        <a class="pipe-step" href="#s5"><div class="step-tag">第 6 站 | 稳停保底</div><div class="step-name">刹停与双分支兜底</div><div class="step-desc">越死区定值反刹、自检、以及出界回退 vs 窄弯前探回退</div></a>
-        <a class="pipe-step" href="#s6"><div class="step-tag">第 7 站 | 上实车</div><div class="step-name">5 旋钮与仿真验证</div><div class="step-desc">两栏面板调参、9 场景闭环仿真、68 项单测与急救检索</div></a>
-      </div>
-    </section>
-
-    <!-- ==================== 01 当前工作区全景架构 ==================== -->
-    <section class="chapter" id="s-arch">
-      <div class="chapter-eyebrow">第 1 站 | 仓库全貌与模块职责 <span class="file-pill">分支 feat/finals-modular-refactor</span></div>
-      <h2>当前工作区全景架构：每个目录与节点分别干什么？</h2>
-
-      <div class="callout blue">
-        <div class="callout-title">🧭 一句话看懂仓库设计原则：纯 C++17 核心一套代码两处跑，外围各司其职</div>
-        <p>
-          整个项目严格遵循 <strong>“核心规划算法零 ROS2 / 零 OpenCV 依赖”</strong>：中间纯 C++17 源码既直接编进小车上的 ROS2 节点 <code>line_follower_node</code>，也直接通过 <code>build_brain_dll.py</code> 编成 Windows <code>sim_brain.dll</code> 驱动 <code>bev_fulltrack_sim.py</code> 跑闭环全赛道仿真——保证你在电脑仿真里验证过的逻辑，上到 RDK X5 实车是一模一样的二进制计算逻辑。
-        </p>
-      </div>
-
-      <h3>一、运行时 ROS2 节点与话题数据流（实车开机跑什么？）</h3>
-      <div class="ros-bus">
-        <div class="ros-node sensor">
-          <strong>camera_publisher_node</strong><br>
-          <code>src/camera/camera.py</code><br>
-          <span style="font-size:12px">Start 锁曝光/白平衡，停稳解锁</span>
-        </div>
-        <span class="ros-arrow">── <code>/image_raw</code> ──▶</span>
-        <div class="ros-node sensor">
-          <strong>bpu_yolov8_digit_node</strong><br>
-          <code>src/yolov8/bpu_yolov8_node.py</code><br>
-          <span style="font-size:12px">v4 INT8 8类数字 (裁顶160px)</span>
-        </div>
-        <span class="ros-arrow">── <code>/hobot_dnn_detection</code> (QoS=1) ──▶</span>
-        <div class="ros-node">
-          <strong>line_follower_node</strong><br>
-          <code>BevMapper + BevDwaPlanner + FinishGuard</code><br>
-          <span style="font-size:12px">融合 <code>/odom_combined</code> <code>/odom</code> <code>/PowerVoltage</code></span>
-        </div>
-        <span class="ros-arrow">── <code>/cmd_vel_follower</code> &amp; <code>/cmd_vel_stop</code> ──▶</span>
-        <div class="ros-node mux">
-          <strong>cmd_mux_node</strong><br>
-          <code>stop_timeout=0.15s</code><br>
-          <span style="font-size:12px">急停优先，低优先级超时归零</span>
-        </div>
-        <span class="ros-arrow">── <code>/cmd_vel</code> ──▶</span>
-        <div class="ros-node hw">
-          <strong>Wheeltec 底盘</strong><br>
-          <code>src/car_ws/turn_on_wheeltec_robot</code><br>
-          <span style="font-size:12px">STM32 串口执行 + EKF 里程计</span>
-        </div>
-      </div>
-
-      <h3>二、工作区 4 层代码目录全景地图</h3>
-      <div class="arch-grid">
-        <div class="arch-card">
-          <div class="arch-head">
-            <span class="arch-title">1. 核心算法与控制节点</span>
-            <span class="arch-badge">src/line_follow_ws/src/line_follower/</span>
-          </div>
-          <ul class="file-list">
-            <li><strong>纯 C++17 核心（零 ROS/CV，-Werror 零告警）：</strong><br><code>bev_dwa_planner.*</code>（BEV 盲区融合 + Dijkstra + 两段式栅格）、<code>ground_projector.*</code>、<code>finish_guard.*</code>、<code>track_state_machine.*</code>、<code>motion_controller.*</code>、<code>finals_types.hpp</code></li>
-            <li><strong>感知与图像映射：</strong><br><code>bev_mapper.*</code>（LUT 投影 + 相对分割 + 数字框免蓝边）、<code>image_processor.*</code>、<code>lane_geometry.*</code>、<code>debug_renderer.*</code></li>
-            <li><strong>ROS2 节点与入口：</strong><br><code>line_follower_node.*</code>、<code>cmd_mux_node.cpp</code>、<code>start_toggle_node.cpp</code>、<code>main.cpp</code></li>
-            <li><strong>配置与 C++ 单测：</strong><br><code>launch/line_follower_with_detection.launch.py</code>、<code>config/line_follower_params.yaml</code>、<code>test/test_finals_modules.cpp</code>、<code>test/test_line_follower_refactoring.cpp</code></li>
-          </ul>
-        </div>
-
-        <div class="arch-card green">
-          <div class="arch-head">
-            <span class="arch-title">2. 相机、BPU 视觉与底盘驱动</span>
-            <span class="arch-badge">src/camera/ + yolov8/ + car_ws/</span>
-          </div>
-          <ul class="file-list">
-            <li><strong>相机采集：</strong><code>src/camera/camera.py</code>（<code>lock_on_start</code> 锁定曝光与 AWB，抗场地反光）</li>
-            <li><strong>端侧 BPU 检测：</strong><code>src/yolov8/bpu_yolov8_node.py</code> + <code>mod1/best_modified_yolov8.bin</code>（v4 8 类数字，<code>out.list</code>；<code>out_finals11.list</code> 预留 11 类）</li>
-            <li><strong>底盘与里程计：</strong><code>src/car_ws/src/turn_on_wheeltec_robot</code> + <code>serial_ros2</code> + <code>wheeltec_robot_msg</code> + <code>wheeltec_robot_urdf</code>（输出 <code>/odom_combined</code>、<code>/PowerVoltage</code>）</li>
-          </ul>
-        </div>
-
-        <div class="arch-card amber">
-          <div class="arch-head">
-            <span class="arch-title">3. 比赛参数、两栏面板与实车运维</span>
-            <span class="arch-badge">tools/panel/ + config/ + *.py|sh</span>
-          </div>
-          <ul class="file-list">
-            <li><strong>双赛道专用配置：</strong><code>tools/config/finals_fork.yaml</code>（岔路 S 图）、<code>tools/config/finals_roundabout.yaml</code>（双环岛图）</li>
-            <li><strong>两栏 Web 调参面板：</strong><code>tools/panel/params_schema.py</code>（只含 <code>bev_core</code> + <code>calibration</code> 两栏）、<code>server.py</code>（预设 <code>run1_safe</code> / <code>run2_fast</code> + 校验读写 + 日志打包）、<code>index.html</code></li>
-            <li><strong>启动与硬件探针：</strong><code>tools/start.sh</code>、<code>safety_node.py</code>、<code>dec_collector.py</code>、<code>steer_probe.py</code>、<code>brake_probe.py</code>、<code>speed_step.py</code></li>
-          </ul>
-        </div>
-
-        <div class="arch-card purple">
-          <div class="arch-head">
-            <span class="arch-title">4. 同源仿真、训练标定与回归单测</span>
-            <span class="arch-badge">tools/sim/ + finals/ + tests/</span>
-          </div>
-          <ul class="file-list">
-            <li><strong>同源 C++ 仿真：</strong><code>tools/sim/build_brain_dll.py</code> + <code>cpp_brain_bridge.cpp</code>（编译 6 个纯 C++ TUs 为 <code>sim_brain.dll</code>）、<code>bev_fulltrack_sim.py</code>（9 场景闭环全赛道 + 障碍物压测）</li>
-            <li><strong>标定与模型链路：</strong><code>tools/finals/calibrate_homography.py</code>、<code>calibrate_crc.py</code>、<code>train_digits8_yolo.py</code>、<code>export_x5_bpu.py</code>、<code>build_v4_dataset.py</code></li>
-            <li><strong>Python 自动化测试：</strong><code>tools/tests/test_tools_sim_panel.py</code> + <code>test_perception_safety.py</code>（68 项单测护航面板、YAML 与 BEV 投影）</li>
-          </ul>
-        </div>
-      </div>
-
-      <h3>三、已退役清除模块 vs 仓库红线约定</h3>
-      <table class="clean-tbl">
-        <thead>
-          <tr>
-            <th>类别</th>
-            <th>涉及文件 / 分支</th>
-            <th>当前状态与原因说明</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr>
-            <td><strong>已物理删除的 Legacy 规划栈</strong></td>
-            <td><code>corridor_planner.hpp/.cpp</code><br><code>obstacle_memory.hpp/.cpp</code><br><code>ackermann_cbf_shield.hpp/.cpp</code></td>
-            <td>已从 <code>CMakeLists.txt</code>、<code>line_follower_node</code>、<code>cpp_brain_bridge.cpp</code>、<code>build_brain_dll.py</code> 及调参面板彻底移除，不再维护近远带转向 <code>kp</code> 或单步 CBF 补丁。</td>
-          </tr>
-          <tr>
-            <td><strong>已淘汰的面板旧栏位与死参数</strong></td>
-            <td><code>legacy_core</code> 标签页<br><code>bev_planner_mode</code>、<code>enable_cbf_shield</code>、<br><code>enable_obstacle_memory</code>、<code>active_decel_kp</code>、<br><code>clear_preview_dist_m</code>、<code>B5 避障旧参数</code></td>
-            <td>调参面板只保留 <code>bev_core</code>（上车核心调参）与 <code>calibration</code>（物理尺寸 / 颜色 / 标定）两栏，所有参数在 C++ 规划器内 100% 实打实生效。</td>
-          </tr>
-          <tr>
-            <td><strong>分支与本地未暂存文件红线</strong></td>
-            <td>工作分支：<code>feat/finals-modular-refactor</code><br>只读基线：<code>main</code>（严禁修改）</td>
-            <td>所有改动提交只在工作分支；工作区自留 BPU 模型 <code>best_modified_yolov8.bin</code>、视频素材 <code>dataset_capture/raw_videos/*.mp4</code> 与 <code>debug/</code> 现场调试包均保持原样不动。</td>
-          </tr>
-        </tbody>
-      </table>
-    </section>
-
-    <!-- ==================== 02 BEV 鸟瞰地图与盲区记忆 ==================== -->
-    <section class="chapter" id="s1">
-      <div class="chapter-eyebrow">第 2 站 | 从“单帧瞎后轮”升级为“全车盲区滚动局部图” <span class="file-pill">bev_mapper.cpp + bev_dwa_planner.cpp</span></div>
-      <h2>造一张真实的地面鸟瞰与盲区记忆图：<code>160×160</code> 栅格（1 cm/格）</h2>
-
-      <div class="callout green">
-        <div class="callout-title">💡 一句话直觉：车头看得到、车底后轮看不到的地方怎么保护？</div>
-        <p>
-          摄像头斜向前看，车头两侧与后轮脚下是一片<strong>镜头视野盲区</strong>。如果规划器没有跨帧记忆，就会“只顾头不顾尾”，车头刚过弯心或锥桶，后轮直接切弯压线。现在我们用 <code>160×160</code>（<code>d ∈ [-0.35, +1.25] m</code>）栅格 + <code>1.50 s</code> 盲区滚动记忆，<strong>在实时视野先清噪、后融合车底历史记忆</strong>，既保后轮又绝不留鬼墙！
-        </p>
-      </div>
-
-      <h3>1. 这张鸟瞰地图覆盖多大？每个格子里存什么？</h3>
-      <ul>
-        <li><strong>坐标系（以车头前保险杠中心为原点）</strong>：前后覆盖 <code>d ∈ [-0.35 m, +1.25 m]</code>（含车尾后方 35 cm，完整覆盖三圆盾全部身体），左右覆盖 <code>y ∈ [-0.80 m, +0.80 m]</code>（<code>+y</code> 为左，<code>-y</code> 为右），分辨率 <code>0.01 m/格</code>，一共 <code>160 × 160 = 25,600</code> 字节。</li>
-        <li><strong>极速查表（Static LUT）+ 相对边界抗光照</strong>：<code>BevMapper</code> 完整保留基于相对蓝白边界（<code>relative_border</code>）的分割与发车锁曝光，启动只算一次地面查表，每帧不到 1 毫秒。</li>
-        <li><strong>每格 5 种语义标签</strong>：<code>0=UNKNOWN</code>、<code>1=BEV_FREE(白道/黄线)</code>、<code>2=BEV_WALL_BLUE(蓝墙+黑外边线)</code>、<code>3=BEV_OBS_CONE(+10s红锥)</code>、<code>4=BEV_OBS_NO_ENTRY(+30s红禁行区)</code>。</li>
-        <li><strong>全域带符号距离场（SDF）+ 测地进展场</strong>：算清每个格子到最近蓝墙/红锥/红禁区的厘米距离，并在连通白道上用 Dijkstra 计算沿着道路走多远的 <code>road_progress_m_</code>（邻域扩张放宽至 <code>nd_m ≥ -0.12 m</code>）。</li>
-      </ul>
-
-      <h3>2. 根治 4 个真实赛道感知与记忆大坑</h3>
-      <ol>
-        <li><strong>3D 红锥触地投影 + 平面红禁区收紧涂刷半径</strong>：立体红锥只投影底边触地点（防止透视长拖影）；地面平面红禁区（<code>+30s</code>）在 <code>bev_mapper.cpp</code> 的落格半径从 <code>0.016 m</code> 收紧到 <code>0.010 m</code>，不人为挤占 <code>240 mm</code> 窄缝。</li>
-        <li><strong>先清当前单帧 <code>clean_live_grid()</code>，再融合记忆（根治“车底鬼蓝墙”！）</strong>：以前把连通滤波放在记忆融合<em>之后</em>，导致前一帧随里程计滚到 <code>d &lt; +0.02 m</code>（车底盲区）的孤立白道碎片，被误杀刷成了实体 <code>BEV_WALL_BLUE</code>，把车自己卡死在车底鬼墙里！现在明确顺序：<strong>先只对当前单帧 <code>live_grid</code>（<code>d ≥ 0.02 m</code>）做连通清理</strong>，再调用 <code>warp_and_fuse_bev()</code>，彻底消灭车底鬼墙。</li>
-        <li><strong>YOLO 数字框蓝边豁免（<code>digit_exempt_rects</code>）</strong>：蓝色数字贴纸边缘容易在 <code>blue_mask</code> 里闪出蓝色噪点。现在 <code>BevMapper::build_live_grid()</code> 直接接收已校验的 <code>BONUS_DIGIT</code> 框，将其内部像素从 <code>blue_mask</code> 豁免，再配合小蓝斑自愈，数字牌绝不再被当成“蓝色障碍”。</li>
-        <li><strong><code>1.50 秒</code> 全车身盲区滚动局部地图（<code>d ∈ [-0.32, +0.55] m</code>）</strong>：随着车向前运动，把上一帧在盲区范围内（不再是老版的短时间/局部记忆）的<strong>所有已知栅格（蓝墙 + 红锥 + 红禁区 + 白道）</strong>随相对位姿增量滚向车身侧后方，寿命为 <span class="param">bev_memory_ttl_sec: 1.50</span>（面板可调 <code>0.30..3.00 s</code>）；同时只要当前实时视野重新看到某个位置（例如车轮转向后镜头扫回），<strong>立刻用实时观测无条件覆盖擦除旧记忆</strong>，保证记忆精准且不留残影。</li>
-      </ol>
-
-      <!-- 交互实验 ①：老近远带 vs 新 BEV 地图 -->
-      <div class="widget">
-        <div class="widget-head">
-          <div class="widget-title">👁️ 交互对比：为什么“近带/远带”在这些弯里会糊涂，而 BEV 一眼看穿？</div>
-          <span class="widget-badge">交互体验 ①</span>
-        </div>
-        <p class="widget-intro">点击切换 4 个决赛最容易翻车的场景，对比左侧“老算法只在两条横带里看世界”和右侧“新算法 160×160 鸟瞰地面地图”看到的区别：</p>
-        <div class="btn-row" id="sc1Btns">
-          <button class="pill-btn active" data-sc="t_junc">顶部 T 字口（右转进 S 弯）</button>
-          <button class="pill-btn" data-sc="rb_island">环岛蓝中岛 + 3D 红锥</button>
-          <button class="pill-btn" data-sc="stagger">前后错位双红障（S 缝）</button>
-          <button class="pill-btn" data-sc="s_bend">急 S 弯大斜角</button>
-        </div>
-        <div class="canvas-frame"><canvas id="cvCmp" width="760" height="300"></canvas></div>
-        <div class="readout-strip">
-          <div class="readout bad" id="cmpOldBox"><div class="rk">老算法（近/远双带）看到的</div><div class="rv" id="cmpOldTxt" style="font-size:13.5px;font-family:var(--sans)">近带正常、远带突然炸宽</div></div>
-          <div class="readout good" id="cmpNewBox"><div class="rk">新算法（BEV 鸟瞰 + 盲区记忆）</div><div class="rv" id="cmpNewTxt" style="font-size:13.5px;font-family:var(--sans)">完整还原 2D T 字几何 + 提前右拐</div></div>
-        </div>
-      </div>
-
-      <details class="code-drawer">
-        <summary>查看第 2 站源码落点（点我展开）</summary>
-        <div class="drawer-body">
-          <ul>
-            <li>LUT 建表、相对边界分割、<code>digit_exempt_rects</code> 蓝边豁免、红禁区 <code>0.010 m</code> 涂刷：<span class="code-ref">src/bev_mapper.cpp</span>（<code>build_live_grid</code>, <code>validate_yolo_digit</code>）。</li>
-            <li>先清 live 后融合、<code>1.50s</code> 盲区滚动、两遍 Chamfer 距离变换 + Dijkstra 进展场：<span class="code-ref">src/bev_dwa_planner.cpp</span>（<code>clean_live_grid</code>, <code>warp_and_fuse_bev</code>, <code>compute_distance_fields</code>, <code>compute_geodesic_progress_field</code>）。</li>
-          </ul>
-        </div>
-      </details>
-    </section>
-
-    <!-- ==================== 03 拓扑指南针 ==================== -->
-    <section class="chapter" id="s2">
-      <div class="chapter-eyebrow">第 3 站 | 为什么纯颜色权重会在 T 字口走反？ <span class="file-pill">bev_dwa_planner.cpp + line_follower_node.cpp</span></div>
-      <h2>零黄线计数的“拓扑指南针”：抗随机黄线、抗 ±20% 里程飘移</h2>
-
-      <div class="callout amber">
-        <div class="callout-title">⚠️ 两个真实赛道痛点 + 1 个已根治的 YOLO 队列滞后陷阱</div>
-        <ul>
-          <li><strong>裁判会随机加黄线</strong>：一旦多贴一条黄线，靠“第 3 条黄线 = 终点”就会在半路提前永久停死！</li>
-          <li><strong>实车里程计误差高达 ±20%</strong>：同一段路真车里程计存在明显漂移，绝不能用“走到固定米数切弯”这种死距离判断。</li>
-          <li><strong>低延迟 YOLO 订阅防旧帧误投</strong>：<code>line_follower_node.cpp</code> 对 <code>/hobot_dnn_detection</code> 使用深度 1 最新帧覆盖 + 真实帧时间戳校验，确保黄线停车期间看到的永远是当前静止帧清晰数字，不再拿 0.5 秒前的糊帧投票！</li>
-        </ul>
-      </div>
-
-      <h3>1. 指南针怎么做到跑一整圈不飘？（双重自归零）</h3>
-      <ol>
-        <li><strong>发车前 2 秒静置校准零偏</strong>：车停在起点没按 Start 前，系统自动采集陀螺仪静止输出求均值 <code>gyro_bias_rps</code>，发车后每帧减掉它，消除陀螺仪先天温漂。</li>
-        <li><strong>直道 &amp; 黄线停车时“视觉把指南针拉回正北”</strong>：每当鸟瞰图测出当前是一段干净直道（宽度 <code>0.34~0.52 m</code>、无急弯）或正在黄线前静止，就用白道左右边缘拟合出真实道路倾角，把相对航向角 <code>rel_yaw_rad</code> 轻轻拉向最近的物理坐标轴（<code>0° / ±90° / 180°</code>），把陀螺仪累积漂移死死按在 <strong><code>&lt; 2°</code></strong> 以内！</li>
-      </ol>
-
-      <h3>2. 指南针只管 3 件“纯颜色分不清的事”</h3>
-      <p>以起点车头朝西为 <code>0°</code>（逆时针为正：南 <code>+90°</code>、东 <code>±180°</code>、北 <code>-90°</code>）：</p>
-
-      <div class="phase-flow">
-        <span style="font-size:13px;font-weight:700;color:var(--ink-soft)">岔路 S 图（走右捷径时）：</span>
-        <span class="phase-pill">CRUISE_START (0°)</span>
-        <span class="phase-arrow">→</span>
-        <span class="phase-pill">FORK_RIGHT_ENTER (-90°)</span>
-        <span class="phase-arrow">→</span>
-        <span class="phase-pill">FORK_RIGHT_STEM (朝北)</span>
-        <span class="phase-arrow">→</span>
-        <span class="phase-pill key">FORK_T_RIGHT_TURN (强制右转东 ±180°!)</span>
-        <span class="phase-arrow">→</span>
-        <span class="phase-pill ok">FORK_S_CURVE → 终点</span>
-      </div>
-
-      <ul>
-        <li><strong>岔路 S 图顶部 T 字口绝不走反</strong>：当车走右侧数字大捷径朝北（<code>-90°</code>）冲到顶边时，左右白道一样宽。指南针检测到 <code>FORK_RIGHT_STEM</code> 前方封顶且右侧开口，立刻切到 <code>FORK_T_RIGHT_TURN</code>：<strong>给朝东（右转进 S 弯）加高分，给朝西（左转倒回外圈）施加 <code>-4.5</code> 巨额逆行惩罚</strong>！</li>
-        <li><strong>环岛 1 / 环岛 2 绝不倒转</strong>：进入环岛后禁止朝反方向（<code>reverse_yaw</code>）绕回入口，顺着选定分支绕完半圈自然切出。</li>
-        <li><strong>终点判定绝不数黄线</strong>：只要同时满足 <strong>① 鸟瞰图看到黄线前面没白道了（视觉死胡同）</strong> 且 <strong>② 累计绝对转角 <code>cum_abs_yaw_rad ≥ 2.2 rad</code>（约 126°，确认已绕过半场）</strong>，直接判定终点永久停稳！哪怕途中多出 5 条随机黄线也完全不受影响。</li>
-        <li><strong>分岔净值投票</strong>：停黄线 2 秒期间，综合左右两边 YOLO 认出的数字面值，按比赛真实时间账比较：<code>净收益 = 5 × (外道数字 − 内道数字) − 外道多花时间(3.0s)</code>；如果一侧数字被遮挡没看到，用期望值 <code>4.5</code> 自动兜底决策。</li>
-      </ul>
-    </section>
-
-    <!-- ==================== 04 大一统两段式阿克曼规划 + 物理三圆盾 ==================== -->
-    <section class="chapter" id="s3">
-      <div class="chapter-eyebrow">第 4 站 | 物理三圆盾 vs 软偏好解耦 <span class="file-pill">bev_dwa_planner.cpp:2170-2910</span></div>
-      <h2>Dijkstra 测地场 + 两段式阿克曼状态栅格 <code>(κ1, κ2, s_split)</code>：既过窄缝又走中线</h2>
-
-      <div class="callout green">
-        <div class="callout-title">💡 从“29 条单弧”升级到“两段式 S 弯栅格”，并把硬碰撞和调参软距离彻底分开！</div>
-        <p>
-          老版 29 条等曲率单弧面对“弯道里摆锥桶”只有一条死弯度，绕得开锥就回不到弯道里；现在升级为 <strong>两段式曲率轨迹 <code>(κ1, κ2, s_split)</code></strong>（先按 <code>κ1</code> 切避让角，走过切换点 <code>s_split</code> 再切 <code>κ2</code> 顺回弯心，共评估 ~250–380 条真实可拐轨迹）。
-          更关键的是我们解决了你担心的<strong>“三圆盾撑大导致窄缝无解”</strong>问题：<strong>硬可行性只认实车 <code>191×280 mm</code> 物理尺寸，绝不用面板参数撑大底座；面板边距旋钮全部作用在分级软排斥和有界居中偏好上！</strong>
-        </p>
-      </div>
-
-      <h3>1. 物理三圆盾 &amp; 软硬边界双层设计（彻底不打架）</h3>
-      <ul>
-        <li><strong>全车无盲区三圆盾</strong>：圆心固定在贴合 280 mm 实车车身的 <code>kBodyOffsets = {-0.04, -0.12, -0.20} m</code>，半径 <code>r_car = 0.0955 m</code>。<strong>3 个圆盘在 <code>bx ≥ -0.28 m</code> 内全部同时检查蓝墙、红锥与红禁区</strong>（彻底去掉此前中/后圆盘忽略蓝墙的盲区漏洞）。</li>
-        <li><strong>硬边界只留物理毫米级防擦容差</strong>：前圆盾（壁 <code>3 mm</code> / 锥 <code>4 mm</code> / 禁区 <code>8 mm</code>）、中后圆盾（壁 <code>-6 mm</code> / 锥 <code>0 mm</code> / 禁区 <code>4 mm</code>）。哪怕你在面板把 <code>border_margin_m</code> 调到 <code>0.035 m</code>，面对左 <code>+30s</code> 红禁区与右蓝墙构成的 <strong>240 mm 窄缝（物理余量 49 mm）</strong>，依然存在大量硬可行轨迹，绝不报 <code>feas = 0</code> 卡死！</li>
-        <li><strong>三层分级软排斥（严格对齐比赛罚时权重）</strong>：<code>+30s 红禁区 (max ~50, 内层 24) &gt; 蓝边墙 (max ~28.5, 内层 18) &gt; +10s 红锥 (max ~23, 外垫 9 / 内层 8)</code>。开阔路遇到红锥会主动优雅划出 S 弯绕过；真被左右夹进极窄死角，自动按轻重权衡护住高罚时一侧。</li>
-        <li><strong>有界居中偏好 <span class="param">bev_centerline_bias</span>（默认 <code>0.60</code>）</strong>：按沿途净空加权奖励 <code>center_reward = c_bias · c_scale · 2.2 · mean(min_clr / 0.115)</code>，让开阔直道与弯道主动往中线走，而窄缝无余量时自动让位于通畅逃生；当有直道锁定数字时，<code>c_scale = 0.35</code> 统一作用于所有候选轨迹（绝不触发躲数字的跳变）。</li>
-      </ul>
-
-      <div class="formula-box">
-        <div class="formula-eq">Score(κ1, κ2) = 20 + 6.5·progress_m + 2.2·L_safe + center_reward − (soft_NE &gt; soft_wall &gt; soft_cone) − heading − branch + digit − smooth</div>
-        <div class="formula-glossary">
-          <div><mark class="hl-green">6.5·progress_m + 2.2·L_safe</mark>：在连通白道 Dijkstra 测地场（<code>nd_m ≥ -0.12</code>）上走得最远，天然顺弯道切入而不掉入死胡同（且绝不在 Dijkstra 步长里污染墙边距）。</div>
-          <div><mark class="hl-blue">center_reward（居中偏好）</mark>：由 <span class="param">bev_centerline_bias</span> 控制，开阔弯道主动向 430 mm 白道中线收拢。</div>
-          <div><mark class="hl-red">soft_NE &gt; soft_wall &gt; soft_cone</mark>：由面板 <span class="param">no_entry_margin_m</span> / <span class="param">border_margin_m</span> / <span class="param">cone_margin_m</span> 驱动软缓冲区深度。</div>
-          <div><mark class="hl-green">锁定直道吃大数字</mark>：<code>filter_and_lock_straight_digits</code> 连续 3 帧锁定最大数字吸引、同行小数字排斥，黄线前 0.95 m 自动关闭。</div>
-          <div><mark class="hl-amber">Smith 延迟前推</mark>：起点按 <span class="param">bev_control_latency_s: 0.15 s</span> 先沿当前实测角速度 <code>(x0, y0, θ0)</code> 推出 <code>s_lag</code>，再从该点起分两段 <code>κ1 → κ2</code> 撒弧。</div>
-          <div><mark class="hl-purple">平滑惩罚</mark>：轻度惩罚 <code>|κ1 − κ_prev|</code> 与两段变向幅度 <code>|κ2 − κ1|</code>，抑制对称路面摇头。</div>
-        </div>
-      </div>
-
-      <!-- 交互实验 ②：两段式 (κ1, κ2) + 物理三圆盾模拟器 -->
-      <div class="widget">
-        <div class="widget-head">
-          <div class="widget-title">🎮 动手玩一下新版大脑：两段式 <code>(κ1 → κ2)</code> 栅格 + 物理三圆盾 + 居中偏好</div>
-          <span class="widget-badge">交互体验 ② | 当前算法核</span>
-        </div>
-        <p class="widget-intro">这里直接用物理 <code>[-0.04, -0.12, -0.20]</code> 三圆盾和两段式 S 弯打分公式实时计算！试着在 <code>240 mm</code> 窄缝里把 <span class="param">border_margin_m</span> 拉到最大，观察为什么依然“硬可行”且优先护住左侧 <code>+30s</code> 红禁区：</p>
-
-        <div class="btn-row" id="dwaScBtns">
-          <button class="pill-btn active" data-dwa="squeeze_240">240mm 窄缝夹击 (+30s NE vs 蓝墙)</button>
-          <button class="pill-btn" data-dwa="curve_cone">左弯内侧红锥 (S 弯绕锥)</button>
-          <button class="pill-btn" data-dwa="t_right">Fork S 顶部 T 字口</button>
-          <button class="pill-btn" data-dwa="digits">直道双数字 (8 vs 3 防双压)</button>
-        </div>
-
-        <div class="controls-grid">
-          <div class="ctrl">
-            <div class="ctrl-label"><span>障碍 / 目标横向偏移</span><span class="ctrl-val" id="dwaObsYV">+0.02 m</span></div>
-            <input type="range" id="dwaObsY" min="-0.14" max="0.14" step="0.01" value="0.02">
-          </div>
-          <div class="ctrl">
-            <div class="ctrl-label"><span>蓝边软偏好 <code>border_margin_m</code></span><span class="ctrl-val" id="dwaBorderMV">0.020 m</span></div>
-            <input type="range" id="dwaBorderM" min="0.005" max="0.060" step="0.005" value="0.020">
-          </div>
-          <div class="ctrl">
-            <div class="ctrl-label"><span>中线偏好 <code>bev_centerline_bias</code></span><span class="ctrl-val" id="dwaCenterBV">0.60</span></div>
-            <input type="range" id="dwaCenterB" min="0.00" max="1.50" step="0.05" value="0.60">
-          </div>
-          <div class="ctrl">
-            <div class="ctrl-label"><span>实车左转上限 <code>κ_max_L</code></span><span class="ctrl-val" id="dwaKapLV">2.38 (18.0°)</span></div>
-            <input type="range" id="dwaKapL" min="1.80" max="2.80" step="0.02" value="2.38">
-          </div>
-        </div>
-
-        <div class="canvas-frame"><canvas id="cvDwa" width="760" height="360"></canvas></div>
-
-        <div class="readout-strip">
-          <div class="readout good"><div class="rk">选中两段曲率 (κ1 → κ2)</div><div class="rv" id="dwaOutK">+0.00 → +0.00</div></div>
-          <div class="readout"><div class="rk">安全前瞻 L_safe</div><div class="rv" id="dwaOutL">0.85 m</div></div>
-          <div class="readout"><div class="rk">硬可行 (κ1,κ2) 组合</div><div class="rv" id="dwaOutFeas">--</div></div>
-          <div class="readout"><div class="rk">最小壁 / 障物理净距</div><div class="rv" id="dwaOutClr">+20 mm</div></div>
-        </div>
-      </div>
-
-      <details class="code-drawer">
-        <summary>查看第 4 站源码落点与硬/软安全边距（点我展开）</summary>
-        <div class="drawer-body">
-          <ul>
-            <li>三圆物理偏移 <code>kBodyOffsets = {-0.04, -0.12, -0.20} m</code>、全车身 <code>bx ≥ -0.28 m</code> 无盲区碰撞查表：<span class="code-ref">bev_dwa_planner.cpp:2204-2325</span>。</li>
-            <li>硬边界阈值（前 <code>3/4/8 mm</code>，中后 <code>-6/0/4 mm</code>）与面板软偏好三层分级代价（<code>+30s NE &gt; 蓝墙 &gt; +10s 锥</code>）：<span class="code-ref">bev_dwa_planner.hpp:130-135</span>、<span class="code-ref">bev_dwa_planner.cpp:2420-2474</span>。</li>
-          </ul>
-        </div>
-      </details>
-    </section>
-
-    <!-- ==================== 05 速度包络 + 实车执行层 ==================== -->
-    <section class="chapter" id="s4">
-      <div class="chapter-eyebrow">第 5 站 | 决策算对了，车轮真能执行到位吗？ <span class="file-pill">bev_dwa_planner.cpp:3045-3150</span></div>
-      <h2>单一物理速度包络 + 大反打急变向限速 + IMU 闭环执行</h2>
-
+    <!-- ============================================================ -->
+    <!-- 第 0 站 -->
+    <!-- ============================================================ -->
+    <section class="chapter" id="sec-0">
+      <div class="chapter-eyebrow">第 0 站 <span class="file-pill">架构总览 / 33ms 单帧链路</span></div>
+      <h2>为什么从早期 DWA 栅格演化成今天的 Edge-Arc？一帧 33ms 究竟经历了什么？</h2>
       <p>
-        基于 <code>steer_probe.py</code> 与 STM32 <code>Smooth_control</code>（约 <code>0.16~0.25 s</code> 执行滞后）的实车体检数据，执行层采用<strong>物理包络 + 急变向降速 + 陀螺仪内环</strong>三重机制：
+        早期的 160x160 BEV 局部代价地图方案有两个现实痛点: 一是在强反光地砖或车尾盲区容易把局部栅格画花, 导致两段弧线突然跳变; 二是大堆权重 (<code>sa/so/hd/br/di/cl/sm</code>) 互相耦合, 现场根本没法凭直觉微调。现在的现役链路保留了最宝贵的 <mark class="hl-green">拓扑指南针 + 盲区航位推算 + 期望值数字决策 + FinishGuard 闭环刹停</mark>, 而把视觉和路径生成彻底切换到了 <mark class="hl-blue">原图两遍 Edge-Arc 双边爬线 + Frenet 相对绕障 + 连续两段式 Pure Pursuit</mark>, 让面板只剩下直觉清晰的物理旋钮。
       </p>
 
-      <table class="clean-tbl">
-        <thead>
-          <tr>
-            <th>你实测到的底盘真相</th>
-            <th>老算法为什么吃亏</th>
-            <th>当前执行层怎么物理化解</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr>
-            <td><strong>线速度极准（99%）</strong>，但老版 <code>active_decel_kp</code> 会抽搐</td>
-            <td>把里程计误差叠回 <code>last_speed</code> 造成双重积分抖动</td>
-            <td><strong>单一物理速度包络</strong> + 单一非对称斜坡限幅，<code>active_decel_kp</code> 已彻底删除</td>
-          </tr>
-          <tr>
-            <td><strong>机械满舵不对称</strong>：左限死 <code>+18.0°</code> (R=0.42m)，右限死 <code>-21.4°</code> (R=0.36m)</td>
-            <td>算法以为车能拐更大角度，进急弯晚打方向冲出蓝线</td>
-            <td>两段式 <code>(κ1, κ2)</code> 栅格直接按真实不对称上限生成，<strong>规划阶段绝不画出拐不出的线</strong></td>
-          </tr>
-          <tr>
-            <td><strong>STM32 滞后下的 S 弯 / 双环岛急反打</strong>（<code>|κ* − κ_init| &gt; 1.5</code>）</td>
-            <td>保持高速猛把方向从左满打切到右满打，前轮过零期间车盲冲 8–9 cm</td>
-            <td><strong>大反打急变向限速</strong>：当转向反转超过 <code>1.5</code> 时自动将速度钳位压低至最低 <code>0.22 m/s</code>，等车头吃住舵角再放速</td>
-          </tr>
-          <tr>
-            <td><strong>大角度欠转向 ~20% + 静止起步</strong> <code>v=0</code> 不预打角</td>
-            <td>纯开环弯道发飘、停黄线发车前 15 cm 先直冲再猛拐</td>
-            <td><strong>非线性大角增益（最高 +18%）+ IMU 内环 + 起步预转向底速</strong> <span class="param">bev_steer_launch_v_floor: 0.16</span></td>
-          </tr>
-        </tbody>
-      </table>
-
-      <h3>执行层的 2 条核心公式（大白话拆解）</h3>
-      <div class="formula-box">
-        <div class="formula-eq">
-          ① 速度包络：v_target = min(巡航速度, √(a_lat / (k_speed+0.15)), 急变向限速v_rev, 近壁衰减v_clr, 视野限速, 障碍/黄线包络)<br>
-          ② 转向执行：ω_cmd = max(v_cmd, 0.16) · κ* · Boost(κ*) + bev_imu_yaw_kp · (v_cmd·κ* − ω_imu)
-        </div>
-        <div class="formula-glossary">
-          <div><mark class="hl-amber">a_lat = bev_max_lat_accel_mps2（Run1 默认 0.26）</mark>：其中 <code>k_speed = max(|κ1|, 0.95|κ2|, 0.85|κ_road|, 0.65|κ_init|)</code>，直道不拖慢、急弯与 <code>κ2</code> 提前稳住。</div>
-          <div><mark class="hl-blue">大反打主动降速 v_rev</mark>：当 <code>|κ* − κ_init| &gt; 1.5</code> 时线性压速最低至 <code>0.22 m/s</code>，专治双环岛切换和窄 S 弯过冲。</div>
-          <div><mark class="hl-amber">bev_imu_yaw_kp (0.35)</mark>：底盘角速度内环纠偏；超过 94% 满舵自动停止叠加防积分饱和。</div>
-        </div>
-      </div>
-
-      <!-- 交互实验 ③：物理速度包络 & IMU 执行闭环体验 -->
-      <div class="widget">
-        <div class="widget-head">
-          <div class="widget-title">⚙️ 交互实验：拖一下 <code>target_speed</code> 和 <code>a_lat</code>，看车在直道和急弯自动配速</div>
-          <span class="widget-badge">交互体验 ③ | 执行层</span>
-        </div>
-        <p class="widget-intro">看看你只调巡航速度与最大向心加速度（默认 Run1 稳健值 <code>0.26 m/s²</code>），系统如何自动算出“直道跑多快、急弯自动降到多少”，以及 IMU 闭环怎么抵消 20% 欠转向：</p>
-        <div class="controls-grid">
-          <div class="ctrl">
-            <div class="ctrl-label"><span>巡航速度 <code>target_speed</code></span><span class="ctrl-val" id="exV0V">0.42 m/s</span></div>
-            <input type="range" id="exV0" min="0.25" max="0.70" step="0.01" value="0.42">
-          </div>
-          <div class="ctrl">
-            <div class="ctrl-label"><span>过弯稳度 <code>bev_max_lat_accel_mps2</code></span><span class="ctrl-val" id="exAlatV">0.26 m/s²</span></div>
-            <input type="range" id="exAlat" min="0.18" max="0.75" step="0.02" value="0.26">
-          </div>
-          <div class="ctrl">
-            <div class="ctrl-label"><span>当前弯道曲率 <code>k_speed</code></span><span class="ctrl-val" id="exKapV">1.80 m⁻¹ (R=0.56m)</span></div>
-            <input type="range" id="exKap" min="0.00" max="2.38" step="0.02" value="1.80">
-          </div>
-          <div class="ctrl">
-            <div class="ctrl-label"><span>IMU 纠偏 <code>bev_imu_yaw_kp</code></span><span class="ctrl-val" id="exImuV">0.35</span></div>
-            <input type="range" id="exImu" min="0.00" max="0.80" step="0.05" value="0.35">
-          </div>
-        </div>
-        <div class="canvas-frame light"><canvas id="cvExec" width="760" height="235"></canvas></div>
-        <div class="readout-strip">
-          <div class="readout"><div class="rk">直道速度 (κ=0)</div><div class="rv" id="exOutStr">0.42 m/s</div></div>
-          <div class="readout good"><div class="rk">当前弯道自动限速</div><div class="rv" id="exOutCur">0.37 m/s</div></div>
-          <div class="readout"><div class="rk">理论目标角速度 ω*</div><div class="rv" id="exOutW">0.66 rad/s</div></div>
-          <div class="readout good"><div class="rk">欠转 20% 时实际达成率</div><div class="rv" id="exOutTrack">96%</div></div>
-        </div>
-      </div>
-    </section>
-
-    <!-- ==================== 06 黄线刹停 + 双分支兜底 + 起跑自检 ==================== -->
-    <section class="chapter" id="s5">
-      <div class="chapter-eyebrow">第 6 站 | 零压线停稳 &amp; 防止现场翻车的 3 道保险 <span class="file-pill">finish_guard.cpp + bev_dwa_planner.cpp + line_follower_node.cpp</span></div>
-      <h2>黄线刹车修掉电机死区、起跑前 2 秒标定自检、双分支安全兜底</h2>
-
-      <div class="two-col">
-        <div class="mini-card card-amber">
-          <h4>🛑 1. 黄线“越死区”定值反拖刹车</h4>
-          <p style="font-size:14px">
-            之前反刹太轻时，指令降到 <code>-0.06 m/s</code> 落在 Wheeltec 电机 <code>~0.09 m/s</code> 死区里，车就靠惯性滑压黄线；现在新增 <span class="param">brake_min_cmd_mps: 0.20</span>（预减速 dist <code>0.85 m</code> 到 <code>0.18 m/s</code> 后接管反拖），一旦里程计测到速度掉到 <span class="param">brake_zero_cutoff_mps: 0.04</span>，瞬间撤刹锁零，干脆停在黄线前 <span class="param">yellow_bumper_margin_m: 0.10</span> m 处不后溜。
-          </p>
-          <p style="font-size:13.5px;color:var(--ink-soft)">
-            <strong>防同一条黄线连停两次</strong>：停完发车后，必须<strong>走出 0.25 m</strong> 且<strong>视觉连续 3 帧看不到黄线</strong>才会重新武装，彻底免疫反光连触。
-          </p>
-        </div>
-
-        <div class="mini-card card-green">
-          <h4>🩺 2. 起跑前 2 秒静止自检（专防镜头歪！）</h4>
-          <p style="font-size:14px">
-            按 Start 发车前站在起点，系统会自动完成两项体检：
-          </p>
-          <ul style="font-size:13.5px;padding-left:18px;margin-top:6px">
-            <li>用鸟瞰图量脚下白道宽度，不是 <code>0.43 ± 0.045 m</code> 就直接在 debug 画面顶部拉红字警报 <code>CAM_TILT / HOMOGRAPHY</code>！</li>
-            <li>同步录完陀螺仪静止零偏 <code>gyro_bias</code>，日志打印 <code>[DEC] preflight ok=1 width=0.43m</code>。</li>
-          </ul>
-        </div>
-      </div>
-
-      <h3>3. 万一高滞后急弯或死角出现 <code>feas=0</code> 怎么办？（候选无关双分支兜底 + Level 3 脱困）</h3>
-      <ul>
-        <li><strong>Level 0（正常行驶）</strong>：两段式栅格里挑最高分硬可行轨迹执行。</li>
-        <li><strong>Level 1a（<code>curr_eff_clr &lt; 5 mm</code>，已蹭边/出界急挽回）</strong>：由当前车辆位姿的候选无关净距 <code>curr_eff_clr</code> 判定——强追近场净空增长（<code>16·clr_near_end + 10·rec_delta</code>），稳稳回到白道，绝不锁死满舵。</li>
-        <li><strong>Level 1b（<code>curr_eff_clr ≥ 5 mm</code>，仍在白道中间但远端过弯擦界）</strong>：切入 <code>bev_tight_creep (0.14 m/s)</code>，严格按 <code>10·safe_len + 6·eff_prog + 28·min_eff_clr − 3.5·cost_heading</code> 选择无碰撞延伸最长且不偏航的弧线切过弯心，绝不为了追局部近场空隙而松方向冲向外墙！</li>
-        <li><strong>Level 3（防顶墙卡死脱困）</strong>：如果离开黄线后，持续前进但实测车速 <code>&lt; 0.02 m/s</code> 超过 <code>1.5 s</code>，自动执行 <code>0.50 s</code> 微速反打倒车（<code>bev_escape_rev</code>），最多重试 2 次。</li>
-      </ul>
-    </section>
-
-    <!-- ==================== 07 上实车指南与急救检索 ==================== -->
-    <section class="chapter" id="s6">
-      <div class="chapter-eyebrow">第 7 站 | 上实车实操手册</div>
-      <h2>实车只盯 5 组核心旋钮（两栏面板）：上车部署、仿真验证与急救检索</h2>
-
-      <h3>第一步：PC 本地同源仿真验证 &amp; RDK X5 实车编译启动</h3>
-      <pre class="cmd"><span class="c"># A. 在本地 Windows 先验证同源 C++ 核心 + 9 场景全赛道闭环仿真 + 两栏面板单测</span>
-python tools/sim/build_brain_dll.py --force
-python tools/sim/bev_fulltrack_sim.py
-python -m unittest tools/tests/test_tools_sim_panel.py tools/tests/test_perception_safety.py
-
-<span class="c"># B. 在 RDK X5 上拉取最新 feat/finals-modular-refactor 并编译</span>
-cd ~/ws_rdkx5_1
-git fetch origin
-git checkout feat/finals-modular-refactor
-git pull --ff-only origin feat/finals-modular-refactor
-source /opt/tros/humble/setup.bash
-colcon build --packages-select line_follower
-
-<span class="c"># C. 启动（岔路 S 图用 finals_fork；环岛图换成 finals_roundabout）</span>
-./tools/start.sh --params finals_fork</pre>
-
-      <div class="callout blue">
-        <div class="callout-title">🔍 发车前必看 3 秒的“鸟瞰小窗体检清单”（Debug 画面右上角 210×210 方框）</div>
-        <ol style="font-size:14.5px">
-          <li><strong>无红色 <code>CAM_TILT</code> 警报</strong>，且测出白道宽约 <code>0.43 m</code>（如果偏到 0.36 或 0.50，说明相机俯仰角歪了，微调镜头或重标 Homography）。</li>
-          <li><strong>车头脚下白道干干净净</strong>，没有一堆蓝色碎斑点（如果有，稍微调大一点 <span class="param">blue_margin</span> 或调低 <span class="param">lab_blue_b_max</span>）。</li>
-          <li><strong>摆一个红锥 / 红禁区在前面看小窗</strong>：红锥应是触地橙点，红禁区是紫红多边形，且 YOLO 数字框位置不泛蓝。</li>
-        </ol>
-      </div>
-
-      <h3>第二步：跑完一趟有微调需求？按现象直接搜旋钮</h3>
-      <div class="search-bar">
-        <input class="search-input" id="faqSearch" type="text" placeholder="输入你看到的实车现象，例如：压黄线 / 弯道外冲 / 后轮压线 / 中线 / 记忆 / 窄缝 / 提速...">
-      </div>
-
-      <div class="faq-list" id="faqList">
-        <div class="faq-card" data-kw="黄线 压线 刹不住 滑过 停太早 留白 距离">
-          <div class="faq-head"><span class="faq-q">1. 黄线刹不住压线了，或者停得离黄线太远</span><span class="faq-tab">黄线停位</span></div>
-          <p class="faq-body">
-            先看日志里的 <code>[DEC] yellow brake_end dur=... v=... why=...</code>：<br>
-            - <strong>车头压线了</strong>：把 <span class="param">yellow_bumper_margin_m</span> 从 <code>0.10</code> 调大到 <code>0.12~0.14</code>；若发现车还在滑，把 <span class="param">brake_min_cmd_mps</span> 从 <code>0.20</code> 调到 <code>0.24</code>。<br>
-            - <strong>停得太远（离黄线 20 cm 就停了）</strong>：把 <span class="param">yellow_bumper_margin_m</span> 调小到 <code>0.07~0.08</code>；若是倒退了一小步，把 <span class="param">brake_zero_cutoff_mps</span> 从 <code>0.04</code> 调大到 <code>0.06</code>。
-          </p>
-        </div>
-
-        <div class="faq-card" data-kw="弯道 外冲 压蓝线 S弯 拐不过去 速度太快 中线 后轮 记忆">
-          <div class="faq-head"><span class="faq-q">2. 急弯略外冲、不够走中线，或后轮在弯心擦边</span><span class="faq-tab">弯道 / 中线 / 记忆</span></div>
-          <p class="faq-body">
-            - <strong>入弯速度略快外冲</strong>：降 <span class="param">bev_max_lat_accel_mps2</span>（当前 Run1 默认 <code>0.26</code>，可微降到 <code>0.22~0.24</code>）；<br>
-            - <strong>直道/开阔弯不够走中线</strong>：适当上调 <span class="param">bev_centerline_bias</span>（默认 <code>0.60</code>，可升至 <code>0.85~1.10</code>），窄缝会自动让位；<br>
-            - <strong>慢弯车尾/后轮记忆消太快擦边</strong>：将 <span class="param">bev_memory_ttl_sec</span> 从 <code>1.50</code> 上调到 <code>2.00~2.40 s</code>。
-          </p>
-        </div>
-
-        <div class="faq-card" data-kw="转向 发抖 摇头 震荡 画龙 偏软 拐不动 IMU kp">
-          <div class="faq-head"><span class="faq-q">3. 转向觉得有点“发抖/画龙”，或者感觉“偏软拐不够”</span><span class="faq-tab">IMU 内环</span></div>
-          <p class="faq-body">
-            调 <span class="param">bev_imu_yaw_kp</span>（当前默认 <code>0.35</code>）：<br>
-            - <strong>觉得直道或弯道舵机频繁左右抖动</strong>：降到 <code>0.15~0.20</code>（甚至设 <code>0.0</code> 纯前馈对比）；<br>
-            - <strong>觉得每次转弯都差一口气、欠转向明显</strong>：升到 <code>0.45~0.55</code>。
-          </p>
-        </div>
-
-        <div class="faq-card" data-kw="红锥 红禁区 漏检 没看到 灯光 反光 HSV 蓝斑">
-          <div class="faq-head"><span class="faq-q">4. 右上角鸟瞰小窗里红锥/红禁区没亮，或者白道里有很多碎蓝点</span><span class="faq-tab">灯光颜色</span></div>
-          <p class="faq-body">
-            - <strong>强光下红锥泛白漏检</strong>：适当调低 <span class="param">red_s_min</span>（如从 <code>90</code> 降到 <code>65~75</code>）或放宽 <span class="param">red_h_high_1</span> 到 <code>12</code>。<br>
-            - <strong>白道里出现碎蓝点导致误减速</strong>：调高 <span class="param">blue_margin</span>（如 <code>22 → 28</code>）或调低 <span class="param">lab_blue_b_max</span>（<code>116 → 110</code>）。
-          </p>
-        </div>
-
-        <div class="faq-card" data-kw="提速 Run2 Run3 跑更快 冲刺 直道加速 预设">
-          <div class="faq-head"><span class="faq-q">5. Run 1 稳妥完赛后，Run 2 / Run 3 怎么安全提速？</span><span class="faq-tab">面板预设 / 提速</span></div>
-          <p class="faq-body">
-            在两栏 Web 面板直接先切到 <code>run2_fast</code> 预设作为基准，或分两步加：<br>
-            - 第一步：打开 <span class="param">enable_clear_path_speed: true</span>，只让无障碍纯直道提速到 <span class="param">clear_straight_speed: 0.58~0.68</span>，弯道和避障维持低速；<br>
-            - 第二步：逐步提升 <span class="param">target_speed</span>（<code>0.42 → 0.48</code>）并把 <span class="param">bev_max_lat_accel_mps2</span> 从 <code>0.26</code> 微升至 <code>0.34~0.38</code>。
-          </p>
-        </div>
-
-        <div class="faq-card" data-kw="窄缝 边距 无解 三圆盾 卡死 调大 margin border">
-          <div class="faq-head"><span class="faq-q">6. 担心调大 <code>border_margin_m</code> 或 <code>bev_centerline_bias</code> 会把 240mm 窄缝调成无解？</span><span class="faq-tab">硬软解耦保障</span></div>
-          <p class="faq-body">
-            不会！新版已将<strong>物理硬三圆盾（<code>191 mm</code> 车宽 + <code>3/4/8 mm</code> 固定物理容差）与面板软边距完全解耦</strong>。调大 <span class="param">border_margin_m</span> / <span class="param">cone_margin_m</span> / <span class="param">no_entry_margin_m</span> 只改变“哪一侧尽量多让点”；在极窄缝中，规划器依然有硬可行解并严格保大舍小（<code>+30s NE &gt; 蓝墙 &gt; +10s Cone</code>）。
-          </p>
-        </div>
-      </div>
-
-      <div class="callout purple" style="margin-top:34px">
-        <div class="callout-title">📦 跑完一趟怎么最快复盘迭代？</div>
-        <p>在两栏 Web 面板（<code>bev_core</code> / <code>calibration</code>）下载该趟的 <code>debug.zip</code>，直接放到仓库 <code>debug/</code> 目录下即可（已被 <code>.gitignore</code> 忽略）。画面右上角自带 <strong>210×210 实时鸟瞰局部地图 + 两段式绿线</strong>，配合日志里的 <code>[DEC] ctrl</code> 与 <code>[DEC] bev summary cost=[...]</code> 几帧即可定位问题。</p>
-      </div>
-    </section>
-
-    <!-- ==================== 08 排雷总对照表：调参 vs 算法逻辑 ==================== -->
-    <section class="chapter" id="s7">
-      <div class="chapter-eyebrow">第 8 站 | 以后出问题怎么 3 分钟一刀切定性 <span class="file-pill">SOP 排查树 + 15 项问题对照总表</span></div>
-      <h2>实车问题定性总对照表：哪些该调参、哪些必须改逻辑？</h2>
-
-      <div class="callout red">
-        <div class="callout-title">🧭 防止再次陷入“盲调参 / 打补丁循环”的唯一铁律</div>
-        <p>
-          <strong>定量偏差</strong>（停早了 5 cm、弯道略快外飘 3 cm、转向略微发抖、换灯光颜色漏抠）→ <strong>调参解决</strong>。<br>
-          <strong>定性反常</strong>（方向拐反了、状态提前跳级、压边原地画圈死锁、60ms 左右抽搐、车底出现鬼蓝墙、窄缝无解卡停）→ <strong>100% 是算法或系统逻辑问题！严禁拧参数硬糊</strong>，必须先跑 <code>bev_fulltrack_sim.py</code> 与查日志 <code>cost=[...]</code>，从逻辑上解耦并补进 <code>test_finals_modules.cpp</code> 回归单测锁死。
-        </p>
-      </div>
-
-      <h3>一、3 分钟四步排查树（严格从底层往顶层查，禁止跳步）</h3>
       <div class="pipeline-strip">
-        <div class="pipe-step">
-          <div class="step-tag">第 1 步 | 看鸟瞰小窗</div>
-          <div class="step-name">判「标定 / 感知」</div>
-          <div class="step-desc">白道宽是不是 ~0.43m？红块亮不亮？数字框有没有变蓝？不对就动镜头或 HSV，<strong>别碰规划</strong>。</div>
-        </div>
-        <div class="pipe-step">
-          <div class="step-tag">第 2 步 | 看 phase / mode</div>
-          <div class="step-name">判「状态机 / 防抖」</div>
-          <div class="step-desc"><code>phase</code> 是否提前跳级？<code>mode</code> 是否 100ms 内横跳？只要出现，<strong>直接改逻辑</strong>，不调参。</div>
-        </div>
-        <div class="pipe-step">
-          <div class="step-tag">第 3 步 | 看绿线 vs 实车</div>
-          <div class="step-name">判「大脑 vs 执行」</div>
-          <div class="step-desc"><strong>绿线画错了</strong> → 看 <code>cost=[...]</code> 查规划；<strong>绿线对了但车没走到</strong> → 调 <code>a_lat / center_bias / IMU / 刹车</code>。</div>
-        </div>
-        <div class="pipe-step">
-          <div class="step-tag">第 4 步 | 跑仿真锁单测</div>
-          <div class="step-name">写进 C++ &amp; 9 场景压测</div>
-          <div class="step-desc">每次修完逻辑 Bug，补进 <code>test_finals_modules.cpp</code> 与 <code>bev_fulltrack_sim.py</code> 跑通再上车。</div>
-        </div>
+        <a class="pipe-step" href="#sec-1">
+          <div class="step-tag">STEP 1</div>
+          <div class="step-name">原图爬线与黄线</div>
+          <div class="step-desc">两遍爬线 + 3 道抗反光护盾 + 细黄线 3x3/3x1 抗阴影检出</div>
+        </a>
+        <a class="pipe-step" href="#sec-2">
+          <div class="step-tag">STEP 2</div>
+          <div class="step-name">红障盲区与绕行</div>
+          <div class="step-desc">B10 CV 融合 + 后轴推算盲区队列 + Frenet 平滑绕锥</div>
+        </a>
+        <a class="pipe-step" href="#sec-3">
+          <div class="step-tag">STEP 3</div>
+          <div class="step-name">指南针与吃数字</div>
+          <div class="step-desc">IMU 零漂闭环 + 期望值风险选边 + 环岛延迟 Stage-1 释放</div>
+        </a>
+        <a class="pipe-step" href="#sec-4">
+          <div class="step-tag">STEP 4</div>
+          <div class="step-name">转向与两级倒车</div>
+          <div class="step-desc">两段连续前馈 (大弯居中不贴内线) + 盲区短倒车 + 丢线脱困</div>
+        </a>
+        <a class="pipe-step" href="#sec-5">
+          <div class="step-tag">STEP 5</div>
+          <div class="step-name">速度包络与刹停</div>
+          <div class="step-desc">8 路限速帽取 min + 直道红障放速 + 闭环阻尼零压线停车</div>
+        </a>
+        <a class="pipe-step" href="#sec-7">
+          <div class="step-tag">STEP 6</div>
+          <div class="step-name">赛马与现场应变</div>
+          <div class="step-desc">4 档秒切 + 10 类可穷举恶心布场应对卡</div>
+        </a>
       </div>
 
-      <h3>二、白盒日志 <code>cost=[sa, so, hd, br, di, cl, sm]</code> 速查词典</h3>
-      <p>打开 <code>follow_slice.log</code> 搜索事故时间点附近的 <code>[DEC] bev summary</code>，一眼看清各项得分：</p>
-      <div class="formula-box">
-        <div class="formula-eq">score = 20 + 6.5·progress_m + sa(2.2·L_safe) + center_reward − so(soft_NE &gt; wall &gt; cone) − hd − br + di − sm</div>
-        <div class="formula-glossary">
-          <div><code>sa / progress</code>：沿连通白道测地推进距离 + 无碰撞前瞻长度</div>
-          <div><code>so</code>：分级软排斥负分！+30s 红禁区最高约 50 &gt; 蓝墙约 28.5 &gt; +10s 红锥约 23</div>
-          <div><code>hd / br</code>：拓扑指南针航向（T 字口/环岛生效）与分岔偏置</div>
-          <div><code>di</code>：直道吃大数字得分（锁定帧）；黄线前 0.95 m 自动关闭</div>
-          <div><code>cl / sm</code>：<code>bev_centerline_bias</code> 居中奖励与两段变向平滑扣分</div>
-        </div>
-      </div>
-
-      <h3>三、15 类实车问题详细对照总表（可按定性筛选或关键词检索）</h3>
-      <div class="btn-row" id="diagFilterBtns">
-        <button class="pill-btn active" data-cat="all">全部显示 (15)</button>
-        <button class="pill-btn" data-cat="logic">🧠 算法 / 系统逻辑 (7)</button>
-        <button class="pill-btn" data-cat="param">🎛️ 调参可解 (5)</button>
-        <button class="pill-btn" data-cat="hw">📷 标定 / 机械硬件 (3)</button>
-      </div>
-      <div class="search-bar" style="margin-top:8px">
-        <input class="search-input" id="diagSearch" type="text" placeholder="按现象/日志关键字过滤总表，例如：后轮 / 鬼蓝墙 / 窄缝 / 抽搐 / 0.5秒 / 外冲 / 黑边...">
-      </div>
-
+      <h3>一、现役工作区代码与进程地图</h3>
       <div class="tbl-wrap">
-        <table class="diag-tbl" id="diagTable">
+        <table class="clean-tbl">
           <thead>
             <tr>
-              <th style="width:17%">实车现象</th>
-              <th style="width:20%">小窗 &amp; 日志铁证</th>
-              <th style="width:11%">定性归类</th>
-              <th style="width:32%">正确 How to do（与禁止踩的坑）</th>
-              <th style="width:20%">对应参数 / 源码</th>
+              <th>模块 / 文件</th>
+              <th>所在路径</th>
+              <th>真实职责</th>
             </tr>
           </thead>
           <tbody>
-            <!-- 1. 标定偏心/歪斜 -->
-            <tr data-cat="hw">
-              <td><strong>1. 车在直道中间，但总往一侧贴边或报红字</strong></td>
-              <td>画面顶红条 <span class="ev-code">BEV center=-0.063m</span> 或 <span class="ev-code">CAM_TILT</span>；日志 <span class="ev-code">w_bev</span> 偏离 <code>0.43m</code></td>
-              <td><span class="tag-badge tag-hw">标定 / 机械</span></td>
-              <td>
-                <span class="do-line">✓ 检查摄像头支架是否松动偏斜；重标 Homography 地面矩阵，或把起跑摆正。</span>
-                <span class="dont-line">✗ 禁止去改规划权重或强加转向偏置去凑歪镜头！</span>
-              </td>
-              <td><code>homography_matrix</code><br><span class="code-ref">tools/finals/calibrate_homography.py</span></td>
+            <tr>
+              <td>主节点调度</td>
+              <td><code>src/line_follow_ws/src/line_follower/src/line_follower_node.cpp</code></td>
+              <td>ROS2 节点收发相机, /odom_combined, /imu/data_raw, YOLO 框, 执行 2 遍 Edge-Arc 调度与发布 /cmd_vel_follower</td>
             </tr>
-
-            <!-- 2. 舵机机械不对称 -->
-            <tr data-cat="hw">
-              <td><strong>2. 左急弯总比右急弯更容易外冲</strong></td>
-              <td><code>steer_probe.py</code> 实测左满舵 <code>+18.0°</code> vs 右满舵 <code>-21.4°</code>，存在 <code>1.7°</code> 右偏心</td>
-              <td><span class="tag-badge tag-hw">机械硬件</span></td>
-              <td>
-                <span class="do-line">✓ 机械上把舵机臂/拉杆向左归中 1 齿（左右对称到 ~19.7°，最小半径从 0.42m 缩到 0.39m），再重跑一次 <code>steer_probe.py</code> 更新上限。</span>
-                <span class="dont-line">✗ 不要把 <code>bev_kappa_max_left</code> 虚标大于物理极限（画得出拐不出）。</span>
-              </td>
-              <td><code>bev_kappa_max_left</code><br><code>bev_kappa_max_right</code><br><span class="code-ref">tools/steer_probe.py</span></td>
+            <tr>
+              <td>原图双边爬线</td>
+              <td><code>src/line_follow_ws/src/line_follower/src/edge_lane_tracker.cpp</code></td>
+              <td>抗反光边界爬取, IPM 投影, 终点死胡同截断, 双区干净曲率拟合, Frenet 红障绕行</td>
             </tr>
-
-            <!-- 3. 强光反光红障漏检 / 蓝噪点 -->
-            <tr data-cat="param">
-              <td><strong>3. 换灯光后红锥不亮，或白道里冒出碎蓝斑</strong></td>
-              <td>右上角小窗缺橙/紫红块，或白道里出现蓝色小点导致突然降速 <span class="ev-code">bev_tight_creep</span></td>
-              <td><span class="tag-badge tag-param">灯光调参</span></td>
-              <td>
-                <span class="do-line">✓ 漏红障：降 <code>red_s_min</code>（90→70）、放宽 <code>red_h_high_1</code>（10→12）；<br>✓ 碎蓝斑：升 <code>blue_margin</code>（22→28）或降 <code>lab_blue_b_max</code>（116→110）。</span>
-                <span class="dont-line">✗ 还没看小窗颜色准不准就去改规划边距。</span>
-              </td>
-              <td><span class="param">red_s_min</span> <span class="param">blue_margin</span> <span class="param">lab_blue_b_max</span></td>
+            <tr>
+              <td>规划与状态机</td>
+              <td><code>src/line_follow_ws/src/line_follower/src/bev_dwa_planner.cpp</code></td>
+              <td>ego_obstacles_ 盲区队列, 拓扑指南针, 期望值数字投票/锁定, 环岛两段式接力, Pure Pursuit, 两级倒车, 物理速度包络</td>
             </tr>
-
-            <!-- 4. 压边后死锁满舵画圈 / 急弯回退跳变 -->
-            <tr data-cat="logic">
-              <td><strong>4. 一蹭蓝边就锁死满舵画圈，或高滞后急弯突然回直撞外墙</strong></td>
-              <td>日志 <span class="ev-code">feas=0 bev_tight_creep</span> 时在 <code>k=0</code> 与满舵间横跳或锁死</td>
-              <td><span class="tag-badge tag-logic">算法逻辑 (已修)</span></td>
-              <td>
-                <span class="do-line">✓ 已改为候选无关 <code>curr_eff_clr &lt; 0.005</code> 双分支回退（出界强拉回 vs 在道内保长切弯不松舵），配合全域 SDF 渐变场。</span>
-                <span class="dont-line">✗ 禁止靠扩大硬三圆盾边距掩盖问题！</span>
-              </td>
-              <td><span class="code-ref">bev_dwa_planner.cpp</span><br><code>evaluate_two_stage_candidate</code></td>
+            <tr>
+              <td>黄线与红障</td>
+              <td><code>image_processor.cpp</code> + <code>bev_mapper.cpp</code></td>
+              <td>B1 独立黄线抗阴影通道 (3x3 + 3x1), B10 白道内 CV 红障与立体红锥/平面禁行区切分</td>
             </tr>
-
-            <!-- 5. 直道 60ms 左右抽搐 & YOLO 滞后 -->
-            <tr data-cat="logic">
-              <td><strong>5. 直道高频左右抽搐画龙，或黄线停车拿 0.5 秒前旧数字投票</strong></td>
-              <td>日志在 <span class="ev-code">bev_digit</span> 与 <span class="ev-code">bev_cruise</span> 间横跳，或发车后才弹出静止帧数字框</td>
-              <td><span class="tag-badge tag-logic">算法 / 队列逻辑 (已修)</span></td>
-              <td>
-                <span class="do-line">✓ 已修复 <code>/hobot_dnn_detection</code> QoS 深度 1 零积压、3 帧锁（<code>filter_and_lock_straight_digits</code>）、<code>c_scale=0.35</code> 统一缩放；极抖可设 <code>max_digit_lateral_shift_m: 0.0</code> 先关吃分。</span>
-                <span class="dont-line">✗ 禁止靠把 <code>bev_imu_yaw_kp</code> 调死来硬按画龙！</span>
-              </td>
-              <td><span class="code-ref">bev_dwa_planner.cpp</span><br><span class="code-ref">line_follower_node.cpp</span><br><span class="param">max_digit_lateral_shift_m</span></td>
+            <tr>
+              <td>刹车与终点门</td>
+              <td><code>finish_guard.cpp</code> + <code>track_state_machine.cpp</code></td>
+              <td>平方根减速包络, 闭环比例阻尼反拖, EMA 摩擦自适应, 里程+偏航+视觉死胡同终点门控</td>
             </tr>
-
-            <!-- 6. 喊右拐左 -->
-            <tr data-cat="logic">
-              <td><strong>6. 岔口决策走右，实际方向盘却拐进了左道</strong></td>
-              <td>日志 <span class="ev-code">mode=bev_fork_R branch=1</span> 但 <code>k1 &gt; 0</code></td>
-              <td><span class="tag-badge tag-logic">权重尺度 / 逻辑 (已修)</span></td>
-              <td>
-                <span class="do-line">✓ 非选定分支已在拓扑指南针与遮罩中按同量级约束；若仍偏，说明停黄线时车身歪超 25°。</span>
-                <span class="dont-line">✗ 别盲目把 <code>target_speed</code> 降到爬行，歪着进岔口慢走照样选错。</span>
-              </td>
-              <td><span class="code-ref">bev_dwa_planner.hpp</span><br><code>branch_bias_weight</code></td>
-            </tr>
-
-            <!-- 7. 岔口刚走 33cm 误跳级 T 字口 -->
-            <tr data-cat="logic">
-              <td><strong>7. 刚出岔口还没进直道，突然强制掉头 180° 扎蓝海</strong></td>
-              <td>日志 <span class="ev-code">s</code> 仅走 <code>0.35m</code> 就切 <span class="ev-code">phase=fork_T_right goal=+180d</span></td>
-              <td><span class="tag-badge tag-logic">状态机逻辑 (已修)</span></td>
-              <td>
-                <span class="do-line">✓ 已给 <code>FORK_RIGHT_ENTER→STEM→T_RIGHT</code> 加上最小距离门限（0.40m / 0.25m）并禁止 <code>L=0</code> 假触发；以后任何 <code>phase</code> 提前/延迟跳变，都必须查 <code>update_heading_and_topology</code> 的触发条件。</span>
-                <span class="dont-line">✗ 绝不靠改速度/转角参数去“碰巧躲过”状态机跳级。</span>
-              </td>
-              <td><span class="code-ref">bev_dwa_planner.cpp</span><br><code>update_heading_and_topology</code></td>
-            </tr>
-
-            <!-- 8. 起步硬卡 0.5 秒后猛窜 -->
-            <tr data-cat="logic">
-              <td><strong>8. 发车或黄线停完后原地愣半秒，然后猛踹出去</strong></td>
-              <td>日志 <span class="ev-code">yellow stop_end</span> 后整整 <code>+0.50s</code> 才出现 <span class="ev-code">mux change active=follower</span></td>
-              <td><span class="tag-badge tag-logic">系统管道逻辑 (已修)</span></td>
-              <td>
-                <span class="do-line">✓ 已改待命与临时黄线停稳只发 <code>/cmd_vel_follower=0</code>（不占 <code>/cmd_vel_stop</code>）并降 <code>stop_timeout: 0.15</code>；若再现起步发愣，检查 <code>safety_node</code> 是否误发了 <code>/cmd_vel_stop</code>。</span>
-                <span class="dont-line">✗ 不是加速斜坡 <code>max_accel_mps2</code> 太小！</span>
-              </td>
-              <td><span class="code-ref">line_follower_node.cpp</span><br><span class="code-ref">cmd_mux_node.cpp</span><br><code>stop_timeout</code></td>
-            </tr>
-
-            <!-- 9. 黄线刹不住压线 / 停太远 -->
-            <tr data-cat="param">
-              <td><strong>9. 黄线压线 (+15s) 滑过头，或离黄线 20cm 就停了</strong></td>
-              <td>日志 <span class="ev-code">yellow brake_end dur=0.31 v=0.38 why=timeout</span>，且触发前仍高速 <code>0.42m/s</code></td>
-              <td><span class="tag-badge tag-param">刹车调参</span></td>
-              <td>
-                <span class="do-line">✓ 压线：调大 <code>yellow_bumper_margin_m</code>（0.10→0.12）、确保 <code>yellow_creep_speed_mps ≤ 0.18</code> 慢进场、<code>yellow_brake_max_time_s ≥ 0.45</code>；<br>✓ 停太远/倒溜：调小 <code>yellow_bumper_margin_m</code>（→0.07）、升 <code>brake_zero_cutoff_mps</code>（0.04→0.06）。</span>
-                <span class="dont-line">✗ 别把 <code>yellow_brake_decel_mps2</code> 降太小（会吃掉预减速段导致满速撞触发线）。</span>
-              </td>
-              <td><span class="param">yellow_bumper_margin_m</span><br><span class="param">yellow_creep_speed_mps</span><br><span class="param">yellow_brake_max_time_s</span></td>
-            </tr>
-
-            <!-- 10. 同一黄线连停两次 -->
-            <tr data-cat="param">
-              <td><strong>10. 刚在黄线停满发车，走几厘米又停一次</strong></td>
-              <td>日志两次 <span class="ev-code">yellow stop_begin</span> 间隔 <code>Δs &lt; 0.30m</code></td>
-              <td><span class="tag-badge tag-param">重武装调参</span></td>
-              <td>
-                <span class="do-line">✓ 调大 <code>yellow_rearm_dist_m</code>（0.25→0.35 m），确保车尾完全驶离黄线再重新武装；同时检查地面黄反光是否拉长了黄线块。</span>
-              </td>
-              <td><span class="param">yellow_rearm_dist_m</span><br><span class="code-ref">bev_dwa_planner.cpp</span></td>
-            </tr>
-
-            <!-- 11. 过弯外冲压蓝线 / 不走中线 -->
-            <tr data-cat="param">
-              <td><strong>11. 绿线对了但实车进急弯偏外，或直道/弯道不够走中线</strong></td>
-              <td>小窗绿线贴弯正常，实车在 <code>a_lat</code> 偏高或 <code>bev_centerline_bias</code> 偏小时靠边</td>
-              <td><span class="tag-badge tag-param">执行速度 / 居中调参</span></td>
-              <td>
-                <span class="do-line">✓ 降 <code>bev_max_lat_accel_mps2</code>（0.26→0.22，过弯自动减速）；想更走中线升 <code>bev_centerline_bias</code>（0.60→0.90），已含大反打限速护航。</span>
-                <span class="dont-line">✗ 老版 <code>corridor_kp_y</code> 已彻底删除！</span>
-              </td>
-              <td><span class="param">bev_max_lat_accel_mps2</span><br><span class="param">bev_centerline_bias</span></td>
-            </tr>
-
-            <!-- 12. 转向微抖或偏软 -->
-            <tr data-cat="param">
-              <td><strong>12. 绿弧很平滑，但实车轮子高频微抖，或过弯总差一口气</strong></td>
-              <td>日志 <span class="ev-code">k</span> 稳定不变，但输出的 <span class="ev-code">yaw</span> 上下毛刺明显或实际转弯半径偏大</td>
-              <td><span class="tag-badge tag-param">IMU 内环调参</span></td>
-              <td>
-                <span class="do-line">✓ 发抖：降 <code>bev_imu_yaw_kp</code>（0.35 → 0.15~0.20，甚至设 0.0 A/B 对比）；<br>✓ 偏软欠转：升 <code>bev_imu_yaw_kp</code>（0.35 → 0.45~0.55）。</span>
-              </td>
-              <td><span class="param">bev_imu_yaw_kp</span></td>
-            </tr>
-
-            <!-- 13. 极限挤弯蹭外侧黑边线 -->
-            <tr data-cat="logic">
-              <td><strong>13. 贴弯时车轮轻微擦到黑边线或蓝线边缘</strong></td>
-              <td>小窗边缘余量不足但未主动拉回（或想在不卡死窄缝的前提下留更大余量）</td>
-              <td><span class="tag-badge tag-logic">软偏好 / 记忆调整</span></td>
-              <td>
-                <span class="do-line">✓ 调大面板软偏好 <code>border_margin_m</code>（0.020→0.028）或升 <code>bev_memory_ttl_sec</code>（1.50→2.00）加强盲区记忆。</span>
-                <span class="dont-line">✗ 禁止去撑大物理三圆盾硬碰撞余量（会误杀 240mm 窄缝）！</span>
-              </td>
-              <td><span class="param">border_margin_m</span><br><span class="param">bev_memory_ttl_sec</span></td>
-            </tr>
-
-            <!-- 14. 终点提前停或冲过终点不永久停 -->
-            <tr data-cat="hw">
-              <td><strong>14. 途中黄线误判终点永久停，或终点只停 2 秒又开走</strong></td>
-              <td>日志 <span class="ev-code">yellow stop_begin finish=1/0 dead_end=1/0 cum_yaw=...</span></td>
-              <td><span class="tag-badge tag-hw">终点门槛 / 视觉封口</span></td>
-              <td>
-                <span class="do-line">✓ <strong>途中误停</strong>：适当提高 <code>finish_min_cum_yaw_rad</code>（2.2→2.8）；<br>✓ <strong>终点未永停</strong>：检查终点前方背景反光或调低 <code>finish_force_dist_m</code> 兜底。</span>
-              </td>
-              <td><span class="param">finish_min_cum_yaw_rad</span><br><span class="param">finish_force_dist_m</span><br><span class="code-ref">line_follower_node.cpp</span></td>
-            </tr>
-
-            <!-- 15. 后轮切弯压线 & 车底鬼墙 -->
-            <tr data-cat="logic">
-              <td><strong>15. 车头过去了但后轮切内弯压蓝线，或车底盲区莫名卡停</strong></td>
-              <td>小窗显示车底（<code>d &lt; 0.02 m</code>）冒出假蓝斑，或后圆盾经过弯心时未检查到已出视野的蓝墙</td>
-              <td><span class="tag-badge tag-logic">盲区记忆架构 (已修)</span></td>
-              <td>
-                <span class="do-line">✓ 已修复为 <code>clean_live_grid()</code> 先清再 <code>warp_and_fuse_bev()</code>，<code>1.50 s</code> 全车身 <code>d ∈ [-0.32, +0.55] m</code> 滚动记忆 + 3 圆盾全查蓝墙 + <code>digit_exempt_rects</code> 数字盒免抠蓝边。</span>
-              </td>
-              <td><span class="code-ref">bev_dwa_planner.cpp</span><br><span class="code-ref">bev_mapper.cpp</span><br><span class="param">bev_memory_ttl_sec</span></td>
+            <tr>
+              <td>4 档参数与面板</td>
+              <td><code>tools/config/finals_*.yaml</code> + <code>tools/panel/</code></td>
+              <td>岔路稳/快 + 环岛稳/快 4 份档案, Web 面板表单精简只留真实生效旋钮</td>
             </tr>
           </tbody>
         </table>
       </div>
+
+      <div class="callout purple">
+        <div class="callout-title">已彻底退役的旧逻辑 (在面板与调参时可直接忽略)</div>
+        <p>
+          旧版 DWA 记忆与前推 (<span class="param-retired">bev_control_latency_s</span> <span class="param-retired">bev_rollout_horizon_m</span> <span class="param-retired">bev_centerline_bias</span> <span class="param-retired">bev_memory_ttl_sec</span> <span class="param-retired">forward_memory_ttl_sec</span>), 旧版双段安全盾 (<span class="param-retired">enable_cbf_shield</span>), 以及分段数黄线 (<span class="param-retired">seg1_target_speed</span> <span class="param-retired">yellow_permanent_count</span>) 均已从主调参面板与实时决策中清除。
+        </p>
+      </div>
+    </section>
+
+    <!-- ============================================================ -->
+    <!-- 第 1 站 -->
+    <!-- ============================================================ -->
+    <section class="chapter" id="sec-1">
+      <div class="chapter-eyebrow">第 1 站 <span class="file-pill">edge_lane_tracker.cpp + image_processor.cpp</span></div>
+      <h2>视觉感知: 原图两遍爬线, 三道抗反光护盾与细黄线保护</h2>
+
+      <h3>1. 两遍式 Edge-Arc 爬线流程</h3>
+      <p>
+        为什么同一帧要调用两次爬线相关函数? 在 <code>line_follower_node.cpp</code> 里设计了一个非常干净的解耦顺序:
+      </p>
+      <ol>
+        <li><strong>第一遍 <code>edge_lane_tracker_.track(..., finalize_obstacles=false)</code></strong>: 先不考虑红障, 纯从白道下沿往上按行爬取左右黑边 (遇到 YOLO 识别的彩色数字区域直接豁免放行), 算出纯净白道掩膜 <code>row_u_min / row_u_max</code> 与未被锥体绕行污染的干净道路曲率 <mark class="hl-blue">kappa_near (0.04~0.40m) / kappa_far (0.30~0.90m)</mark>;</li>
+        <li><strong>中间校验</strong>: 拿着这张纯净白道掩膜去校准黄线 (<mark class="hl-green">in_road_ratio &gt;= 50%</mark>) 并从白道内抽取 B10 红障, 从物理几何上直接免疫场地外面的黄色地砖与蓝区红锥;</li>
+        <li><strong>第二遍 <code>apply_red_obstacles()</code></strong>: 用第一遍留下的干净中心线和刚更新的盲区障碍队列 <code>active_ego_obstacles()</code>, 再按 Frenet 相对坐标系叠出最终绕障绿线! 这样红锥绕行永远不会把白道曲率算歪。</li>
+      </ol>
+
+      <h3>2. 现场强光下不穿墙的三道抗反光护盾</h3>
+      <ul>
+        <li><strong>护盾 1 (弱蓝冷色差停扫)</strong>: 反光地板或亮区蓝垫发白后普通蓝阈会失效, 爬线器在遇到连续 &gt;= 4 像素满足 <code>B - R &gt;= edge_glare_blue_b_minus_r</code> 且 <code>B - G &gt;= 5</code> (且不在数字框内) 时立即停扫。</li>
+        <li><strong>护盾 2 (图像 5-tap 平滑)</strong>: 对爬出来的像素边做 5 点平滑后再投 IPM 单应矩阵, 消除远处 1px 阶梯被透视放大引起的曲率剧烈抖动。</li>
+        <li><strong>护盾 3 (非分叉单侧炸宽抛弃)</strong>: 非分叉/非 T 口状态下, 若某行一侧边线突然水平跳变超过 45px 且行宽超出 <span class="param">nominal_lane_width_m</span> + <span class="param">edge_glare_max_width_excess_m</span>, 直接将该反光击穿侧标记为无效, 改用对侧单边内缩生成中心线。</li>
+      </ul>
+
+      <h3>3. 独立 B1 细黄线与终点视觉封口</h3>
+      <p>
+        在 <code>image_processor.cpp</code> 中, 独立黄线通道开启 <span class="param">yellow_roi_bottom_ratio</span> = <code>0.0</code> 直扫画面底行, 并且只做轻量 <mark class="hl-green">3x3 高斯 + 3x1 纯水平开运算</mark>——保留远处 0.5~0.8m 仅 2~4px 高的细黄线不断裂。同时保留色度差抗阴影门控 (<span class="param">yellow_s_min</span> = <code>38</code>, <span class="param">yellow_v_min</span> = <code>48</code>), 即使车体阴影盖住黄胶带也能稳检; 当 <code>evaluate_and_truncate_dead_end_yellow()</code> 确认黄线上方被蓝垫+黑边封口时, 自动置位 <code>edge_dead_end_ahead</code> 并把绿线截断在黄线前, 防止终点冲线或往旁侧斜飘。
+      </p>
+    </section>
+
+    <!-- ============================================================ -->
+    <!-- 第 2 站 -->
+    <!-- ============================================================ -->
+    <section class="chapter" id="sec-2">
+      <div class="chapter-eyebrow">第 2 站 <span class="file-pill">bev_dwa_planner.cpp:1355-1633 + edge_lane_tracker.cpp:2130-2360</span></div>
+      <h2>红障 Blind-Zone 盲区队列与 Frenet 弯道绕行</h2>
+
+      <h3>1. 车体盲区队列 <code>ego_obstacles_</code> (彻底告别瞎后轮)</h3>
+      <div class="two-col">
+        <div class="mini-card card-blue">
+          <h4>进盲区靠里程计/IMU 接着算</h4>
+          <ul>
+            <li>每帧先用后轴刚体运动 <code>(frame_ds, frame_dlat, frame_dyaw)</code> 推算障碍相对前杠的新位置;</li>
+            <li>新红障需连续 <mark class="hl-blue">2 帧确认 (confirmed)</mark>, 防单帧反光噪点吓停;</li>
+            <li>当距离 <code>d_mid &lt; 0.22 m</code> 或贴到画面底/侧边裁剪时, <mark class="hl-green">冻结视觉位置更新</mark>, 纯靠推算防裁剪变形;</li>
+            <li>障碍进入盲区后在队列保留最多 <strong>45 帧 (1.5 s)</strong> 直至彻底过车尾, 保护后轮不挂锥。</li>
+          </ul>
+        </div>
+        <div class="mini-card card-amber">
+          <h4>弯道绕锥为什么不容易撞外墙?</h4>
+          <ul>
+            <li>引入 0.8s 短期弯道记忆 <code>curve_mem_k_</code>: 即使近锥挡住半边黑线, 依然知道自己在往哪边拐;</li>
+            <li>急弯对弯道内侧加 <span class="param">cone_curve_inside_bias_m</span> (<code>0.08m</code>) 权重并带 10cm 滞回锁边: 外弯红锥稳走弯道内侧, 绝不反打顶向另一侧墙;</li>
+            <li>若红锥侵入黑线内不足 <span class="param">cone_min_intrusion_m</span> (<code>0.03m</code>), 直接判定为场外边缘锥忽略, 减少无效摆头。</li>
+          </ul>
+        </div>
+      </div>
+
+      <h3>2. 立体红锥 vs 平面禁行区: 为什么现在过锥更顺滑?</h3>
+      <p>
+        在 <code>apply_red_obstacles()</code> 中, 对 <mark class="hl-red">+30s 平面红禁行区</mark> 依然偏向剩余白道安全中点 <code>y_mid_gap</code>; 而对 <mark class="hl-green">+10s 常规红锥</mark> 已改为平滑折中 <code>0.70 * y_req + 0.30 * y_mid_gap</code>, 从障碍前 <span class="param">cone_bypass_lead_in_m</span> (<code>0.42m</code>) 余弦平顺切入 (远距外弯锥压短到 <code>0.22m</code> 防提前顶外墙), 越过后延持 <span class="param">cone_bypass_hold_after_m</span> (<code>0.18m</code>) 再柔和回中; 全程目标横移硬钳位在留足 <span class="param">cone_bypass_wall_margin_m</span> (<code>0.03m</code>) 的走廊内, 不会为了躲锥把另一侧轮子挤上黑线。
+      </p>
+    </section>
+
+    <!-- ============================================================ -->
+    <!-- 第 3 站 -->
+    <!-- ============================================================ -->
+    <section class="chapter" id="sec-3">
+      <div class="chapter-eyebrow">第 3 站 <span class="file-pill">bev_dwa_planner.cpp:400-1280 &amp; 2240-2565</span></div>
+      <h2>零黄线计数的拓扑指南针, 期望值数字决策与环岛两段式入弯</h2>
+
+      <h3>1. 两张图的无黄线计数状态机</h3>
+      <div class="phase-flow">
+        <span class="phase-pill">岔路图</span>
+        <span class="phase-pill ok">CRUISE_START</span>
+        <span class="phase-arrow">→</span>
+        <span class="phase-pill">FORK_RIGHT_ENTER / LEFT_UTURN</span>
+        <span class="phase-arrow">→</span>
+        <span class="phase-pill">RIGHT_STEM → T_RIGHT_TURN</span>
+        <span class="phase-arrow">→</span>
+        <span class="phase-pill key">FORK_S_CURVE</span>
+      </div>
+      <div class="phase-flow">
+        <span class="phase-pill">环岛图</span>
+        <span class="phase-pill ok">RB1_APPROACH</span>
+        <span class="phase-arrow">→</span>
+        <span class="phase-pill">RB1_ACTIVE</span>
+        <span class="phase-arrow">→</span>
+        <span class="phase-pill">RB_UTURN</span>
+        <span class="phase-arrow">→</span>
+        <span class="phase-pill">RB2_APPROACH → RB2_ACTIVE</span>
+        <span class="phase-arrow">→</span>
+        <span class="phase-pill key">RB2_EXIT</span>
+      </div>
+      <p>
+        陀螺仪 Z 轴静止校偏 + 干净直道/停黄线时按 <code>0.08</code> 权重自归零对齐物理坐标轴 (<code>0°/±90°/180°</code>), 全程相对航向误差 &lt; 2°。遇到反方向偏差时, <code>forbid_reverse_yaw</code> 直接把车头拉回目标方向, 绝不掉头逆行。
+      </p>
+
+      <h3>2. 期望值与障碍风险融合决策 (防贪小分撞红障)</h3>
+      <div class="formula-box">
+        <div class="formula-eq">NetScore(分支) = 5 * E[Digit] - 外道时间惩罚 - 障碍风险惩罚(红锥=12s / 禁行区=30s)</div>
+        <div class="formula-glossary">
+          <div><b>后验期望 E[D]</b>: 识别胶着时按各数字投票置信度求期望, 缺失侧保底 4.5, 不被单帧跳变带偏。</div>
+          <div><b>盲区同样算风险</b>: <code>digit_obstacle_risk_s()</code> 对 <code>d &lt; 0.28m</code> 盲区障碍也保留 <code>miss_frames &lt;= 14</code> 风险封锁。</div>
+          <div><b>直道吃数字锁定与放手</b>: <code>digit_commit_dist_m (0.44m)</code> 内确认 3 帧后切入; 过车头后按实际 <span class="param">digit_pass_hold_m</span> 推算保持不再硬卡 0.16m 下限。</div>
+        </div>
+      </div>
+
+      <h3>3. 环岛/岔路两段式先吃数字再入弯 (最新实车修正)</h3>
+      <p>
+        针对此前「进环岛太早, 既没吃满数字又切内侧黑角」的问题, 对 <code>RB1_ACTIVE / RB2_ACTIVE</code> 下的 Stage-1 抓数字阶段做了 4 处精细衔接:
+      </p>
+      <ul>
+        <li>起坡斜坡不再从贴前杠 <code>0.02m</code> 突跃, 改为 <code>d_in_start = clamp(d_digit - 0.20, 0.04, 0.14)</code>, 让车平滑斜滑出直道喇叭口;</li>
+        <li>前瞻距离不再硬压 <code>0.20m</code>, 改为随数字距离自适应 <code>Ld = clamp(fork_digit_d_m_, 0.22, 0.30)</code>;</li>
+        <li>数字还在前杠前方 (<code>d &gt; 0.04m</code>) 时, 入口曲率上限柔和锁在 <code>±1.35 m⁻¹</code>; 直到前杠压上数字 (<code>d &lt;= -0.04m</code>) 才混入外摆 <code>nom_rb_kappa</code>;</li>
+        <li>两份环岛配置把 <span class="param">fork_digit_overshoot_m</span> 从 <code>0.06m</code> 调到 <code>0.13m</code> (<span class="param">fork_digit_max_dist_m</span> = <code>0.58m</code>), 确保车身中段完整覆盖数字后才切入 Stage-2 转弯。</li>
+      </ul>
+    </section>
+
+    <!-- ============================================================ -->
+    <!-- 第 4 站 -->
+    <!-- ============================================================ -->
+    <section class="chapter" id="sec-4">
+      <div class="chapter-eyebrow">第 4 站 <span class="file-pill">bev_dwa_planner.cpp:1831-2647</span></div>
+      <h2>连续两段转向律, 大弯居中修复与两级倒车救场</h2>
+
+      <h3>1. 三项合成转向公式 (为什么中大弯不再死贴内黑线?)</h3>
+      <div class="formula-box">
+        <div class="formula-eq">kappa_cmd = k_pp(Ld, eff_offset) + k_far_lead(pp_curv_ff_gain, inside_drift) + k_psi(e_psi)</div>
+        <div class="formula-glossary">
+          <div><b>k_pp</b>: 带 <code>0.65 * L_r</code> 后轴偏置的纯跟踪; 急弯会自动压短前瞻 (|k|&gt;1.55 压到 0.22m) 防甩尾。</div>
+          <div><b>k_far_lead 连续两段前馈 (刚修复)</b>: 旧代码强行对缓弯保底 0.55~0.85, 导致大弯死贴内黑线! 现改为 <code>|k| &lt;= 1.50</code> 严格按 <span class="param">pp_curv_ff_gain</span> (默认 <code>0.35</code>) 线性响应; 仅在 <code>|k| &gt; 1.50</code> 极限发卡弯平滑补足防推头。</div>
+          <div><b>内偏自动切断</b>: 当车体向内弯黑线偏入超过 <code>2.5 cm</code> 时 <code>lead_scale -&gt; 0</code> 且切断 <code>k_psi</code>, 防止推车踩内线; 并扣除同向 <code>k_psi</code> 防叠加超曲率。</div>
+        </div>
+      </div>
+
+      <!-- 交互实验室 1: 大弯居中与前馈实时实验室 -->
+      <div class="widget" id="labCurve">
+        <div class="widget-head">
+          <div class="widget-title">🎮 交互实验室 1: 大弯居中与曲率前馈实时实验室</div>
+          <span class="widget-badge">实车转向算法同源计算</span>
+        </div>
+        <p class="widget-intro">
+          拖动滑块观察: 当你把 <span class="param">pp_curv_ff_gain</span> 往 <code>0.15~0.35</code> 降时, 大弯中 <code>k_far_lead</code> 变柔和, 车会多往前走并保持在白道中心附近, 不再提前扎向内侧黑线; 遇到 <code>R=0.45m</code> 极限急弯时系统会自动补足防外甩兜底。
+        </p>
+        <div class="controls-grid">
+          <div class="ctrl">
+            <div class="ctrl-label"><span>弯道曲率前馈 pp_curv_ff_gain</span><span class="ctrl-val" id="valFf">0.35</span></div>
+            <input type="range" id="inFf" min="0.00" max="0.90" step="0.05" value="0.35">
+          </div>
+          <div class="ctrl">
+            <div class="ctrl-label"><span>基础前瞻 pp_lookahead_base_m (m)</span><span class="ctrl-val" id="valLd">0.22</span></div>
+            <input type="range" id="inLd" min="0.14" max="0.36" step="0.01" value="0.22">
+          </div>
+          <div class="ctrl">
+            <div class="ctrl-label"><span>弯道中心半径 R (m)</span><span class="ctrl-val" id="valR">0.80</span></div>
+            <input type="range" id="inR" min="0.45" max="1.20" step="0.05" value="0.80">
+          </div>
+          <div class="ctrl">
+            <div class="ctrl-label"><span>当前向弯道内偏 inside_drift (cm)</span><span class="ctrl-val" id="valDrift">0.0</span></div>
+            <input type="range" id="inDrift" min="-4.0" max="4.0" step="0.5" value="0.0">
+          </div>
+        </div>
+        <div class="btn-row">
+          <button type="button" class="pill-btn" data-cpre="big_center">大弯居中推荐 (R=0.85, ff=0.25)</button>
+          <button type="button" class="pill-btn" data-cpre="default_big">当前默认 (R=0.80, ff=0.35)</button>
+          <button type="button" class="pill-btn" data-cpre="old_bug">旧版硬编码对比 (R=0.80, ff=0.85)</button>
+          <button type="button" class="pill-btn" data-cpre="hairpin">发卡急弯兜底 (R=0.45, ff=0.35)</button>
+        </div>
+        <div class="canvas-frame"><canvas id="cvsCurve" width="780" height="320"></canvas></div>
+        <div class="readout-strip">
+          <div class="readout"><div class="rk">道路曲率 k_ref (1/m)</div><div class="rv" id="outKref">--</div></div>
+          <div class="readout"><div class="rk">生效前馈系数 ff_gain</div><div class="rv" id="outEffFf">--</div></div>
+          <div class="readout"><div class="rk">纯跟踪 k_pp / 前馈 k_far</div><div class="rv" id="outKparts">--</div></div>
+          <div class="readout" id="boxKtotal"><div class="rk">合成指令曲率 kappa_cmd</div><div class="rv" id="outKtotal">--</div></div>
+        </div>
+      </div>
+
+      <h3>2. 两级倒车救场 (Level 1 防撞短倒车 vs Level 2 丢线脱困)</h3>
+      <div class="two-col">
+        <div class="mini-card card-green">
+          <h4>一级: 防撞短倒车 <code>edge_obs_rev</code> (刚修盲区漏洞)</h4>
+          <ul>
+            <li><strong>盲区不漏触发</strong>: <code>d_center &lt; 0.28 m</code> 的已确认障碍允许 <mark class="hl-green">miss_frames &lt;= 14</mark> (约 0.45s), 纵向检查放宽到 <code>d_min &gt;= -0.02 m</code>;</li>
+            <li><strong>弯道前角保护</strong>: 仅在急弯 (<code>|k| &gt; 0.85</code>) 给触发距自动加 <code>+2.5 cm</code>, 侧向余量加 <code>+0.8 cm</code>; 直道继续保持激进少退;</li>
+            <li><strong>单步退距</strong>: 最多退 <code>0.14 m</code> 或 <code>0.85 s</code>, 同时反打舵摆头向可通侧, 避开后秒切前行。</li>
+          </ul>
+        </div>
+        <div class="mini-card card-amber">
+          <h4>二级: 丢线/堵转大脱困 <code>edge_escape_rev</code></h4>
+          <ul>
+            <li><strong>触发门控</strong>: 连续丢线超 <span class="param">lost_escape_sec</span> (<code>0.85s</code>) 或发前进命令轮子不动超 <span class="param">stall_detect_sec</span> (<code>1.0s</code>);</li>
+            <li><strong>锁方向防乱晃</strong>: 倒车期间锁定转向曲率 <span class="param">escape_reverse_kappa</span> (<code>1.85</code>), 靠指南针朝目标出口摆头;</li>
+            <li><strong>提前收车条件</strong>: 退满 <span class="param">escape_min_dur_sec</span> (<code>0.95s</code>) 且前方 0.30m 无挡路红障, 连续 3 帧恢复清晰白道立刻重新发车。</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================================================ -->
+    <!-- 第 5 站 -->
+    <!-- ============================================================ -->
+    <section class="chapter" id="sec-5">
+      <div class="chapter-eyebrow">第 5 站 <span class="file-pill">bev_dwa_planner.cpp:2649-2721 + finish_guard.cpp</span></div>
+      <h2>单一物理速度包络, 直道红障放速与黄线零压线刹停</h2>
+
+      <h3>1. 8 路限速帽取最小值 <code>v_target = min(...)</code></h3>
+      <ul>
+        <li><strong>畅通直道</strong>: 无障无黄线且净直行 <code>&gt;= 0.72m</code> 时放行到 <span class="param">clear_straight_speed</span>;</li>
+        <li><strong>弯道向心公式</strong>: <code>v_curve = sqrt(bev_max_lat_accel_mps2 / (k_speed + 0.15))</code>, 取近/远曲率与指令曲率最大值提前减速;</li>
+        <li><strong>直道红障独立放速</strong>: 满足 <code>|k_near| &lt; 0.45 && |k_cmd| &lt; 0.65 && d_obs &gt; 0.14m</code> 时自动放宽至 <span class="param">straight_obstacle_speed_mps</span>, 解决直道看红慢如爬的问题; 弯道红锥与禁行区仍由 <span class="param">obstacle_speed_mps</span> 与 <span class="param">no_entry_speed_mps</span> 严格看管;</li>
+        <li><strong>弯道收口与防反打</strong>: <code>straight_free_len_m &lt; 0.78m</code> 时平滑压回 <code>v_bend</code> 防出弯冲线; S 弯急反打 <code>|k_cmd - k_init| &gt; 1.5</code> 自动按比例收速。</li>
+      </ul>
+
+      <!-- 交互实验室 2: 4 档速度包络与刹停实验室 -->
+      <div class="widget" id="labSpeed">
+        <div class="widget-head">
+          <div class="widget-title">⚙️ 交互实验室 2: 四档速度包络与黄线刹停实验室</div>
+          <span class="widget-badge">6 段工况即时可视化</span>
+        </div>
+        <p class="widget-intro">
+          点一键档位或手动拖动滑块, 立即查看车在长直道, 中大弯, 发卡急弯, 直道红禁行, 弯道红锥 5 类场景的实际速度帽, 以及 0.70/0.80 m/s 进黄线所需的提前触发距离。
+        </p>
+        <div class="btn-row">
+          <button type="button" class="pill-btn active" data-spre="fork_safe">岔路稳 (0.70 / 0.34)</button>
+          <button type="button" class="pill-btn" data-spre="fork_fast">岔路快 (0.80 / 0.44)</button>
+          <button type="button" class="pill-btn" data-spre="rb_safe">环岛稳 (0.70 / 0.36)</button>
+          <button type="button" class="pill-btn" data-spre="rb_fast">环岛快 (0.78 / 0.46)</button>
+        </div>
+        <div class="controls-grid">
+          <div class="ctrl">
+            <div class="ctrl-label"><span>巡航 target_speed (m/s)</span><span class="ctrl-val" id="valVt">0.70</span></div>
+            <input type="range" id="inVt" min="0.30" max="0.90" step="0.02" value="0.70">
+          </div>
+          <div class="ctrl">
+            <div class="ctrl-label"><span>向心上限 bev_max_lat_accel_mps2</span><span class="ctrl-val" id="valAlat">0.34</span></div>
+            <input type="range" id="inAlat" min="0.20" max="0.60" step="0.02" value="0.34">
+          </div>
+          <div class="ctrl">
+            <div class="ctrl-label"><span>直道红障 straight_obstacle_speed_mps</span><span class="ctrl-val" id="valStObs">0.42</span></div>
+            <input type="range" id="inStObs" min="0.25" max="0.75" step="0.02" value="0.42">
+          </div>
+          <div class="ctrl">
+            <div class="ctrl-label"><span>弯道红锥 obstacle_speed_mps</span><span class="ctrl-val" id="valObs">0.28</span></div>
+            <input type="range" id="inObs" min="0.16" max="0.45" step="0.01" value="0.28">
+          </div>
+          <div class="ctrl">
+            <div class="ctrl-label"><span>黄线留白 yellow_bumper_margin_m</span><span class="ctrl-val" id="valYmargin">0.10</span></div>
+            <input type="range" id="inYmargin" min="0.04" max="0.20" step="0.01" value="0.10">
+          </div>
+        </div>
+        <div class="canvas-frame light"><canvas id="cvsSpeed" width="780" height="250"></canvas></div>
+        <div class="readout-strip">
+          <div class="readout good"><div class="rk">大弯上限 (R=0.80m)</div><div class="rv" id="outVbig">--</div></div>
+          <div class="readout warn"><div class="rk">急弯上限 (R=0.45m)</div><div class="rv" id="outVtight">--</div></div>
+          <div class="readout"><div class="rk">直道红障通过速</div><div class="rv" id="outVstobs">--</div></div>
+          <div class="readout warn"><div class="rk">爬行(0.18)黄线触发距</div><div class="rv" id="outDtrig">--</div></div>
+        </div>
+      </div>
+
+      <h3>2. 黄线闭环零倒车刹停与终点门控</h3>
+      <div class="formula-box">
+        <div class="formula-eq">d_stop_trigger = v² / (2 * a_eff) + v * yellow_control_latency_s + yellow_bumper_margin_m</div>
+        <div class="formula-glossary">
+          <div><b>平方根减速进线</b>: 在 <span class="param">yellow_pre_brake_dist_m</span> (<code>0.95m</code>) 内按 <code>sqrt(2*a_eff*Δd)</code> 收至 <span class="param">yellow_creep_speed_mps</span> (<code>0.18 m/s</code>)。</div>
+          <div><b>闭环反拖断零</b>: 实测速度高于 <code>0.04 m/s</code> 给反拖 (底限 <code>0.20 m/s</code> 越死区), 一旦低于阈值秒切 <code>0.0</code>, 零倒溜。</div>
+          <div><b>终点安全门控</b>: 累计里程 &gt;= <code>6.5m</code> 且偏航 &gt;= <code>2.2 rad</code> 后, 见「黄线+死胡同」或超强判里程 <code>11.5~12.0m</code> 才永久停车。</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================================================ -->
+    <!-- 第 6 站 -->
+    <!-- ============================================================ -->
+    <section class="chapter" id="sec-6">
+      <div class="chapter-eyebrow">第 6 站 <span class="file-pill">tools/config/finals_*.yaml + tools/panel/params_schema.py</span></div>
+      <h2>四档赛马档案精确对照与核心参数全检索表</h2>
+
+      <h3>一、顶部 4 档一键切换参数基线对比</h3>
+      <div class="tbl-wrap">
+        <table class="clean-tbl">
+          <thead>
+            <tr>
+              <th>参数</th>
+              <th>岔路稳 finals_fork</th>
+              <th>岔路快 finals_fork_fast</th>
+              <th>环岛稳 finals_roundabout</th>
+              <th>环岛快 finals_roundabout_fast</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><span class="param">target_speed</span> / <span class="param">clear_straight_speed</span></td>
+              <td><code>0.70 / 0.72</code></td>
+              <td><code>0.80 / 0.84</code></td>
+              <td><code>0.70 / 0.72</code></td>
+              <td><code>0.78 / 0.82</code></td>
+            </tr>
+            <tr>
+              <td><span class="param">bev_max_lat_accel_mps2</span> (弯道快慢)</td>
+              <td><code>0.34</code></td>
+              <td><code>0.44</code></td>
+              <td><code>0.36</code></td>
+              <td><code>0.46</code></td>
+            </tr>
+            <tr>
+              <td><span class="param">pp_curv_ff_gain</span> / <span class="param">pp_lookahead_base_m</span></td>
+              <td><code>0.35 / 0.22</code></td>
+              <td><code>0.35 / 0.22</code></td>
+              <td><code>0.35 / 0.22</code></td>
+              <td><code>0.35 / 0.22</code></td>
+            </tr>
+            <tr>
+              <td><span class="param">obstacle_speed_mps</span> / <span class="param">no_entry_speed_mps</span></td>
+              <td><code>0.28 / 0.26</code></td>
+              <td><code>0.36 / 0.34</code></td>
+              <td><code>0.28 / 0.26</code></td>
+              <td><code>0.36 / 0.34</code></td>
+            </tr>
+            <tr>
+              <td><span class="param">straight_obstacle_speed_mps</span> (直道红障)</td>
+              <td><code>0.42</code></td>
+              <td><code>0.56</code></td>
+              <td><code>0.44</code></td>
+              <td><code>0.54</code></td>
+            </tr>
+            <tr>
+              <td><span class="param">cone_margin_m</span> (红锥侧向留白)</td>
+              <td><code>0.030</code></td>
+              <td><code>0.024</code></td>
+              <td><code>0.030</code></td>
+              <td><code>0.024</code></td>
+            </tr>
+            <tr>
+              <td><span class="param">obs_realign_trigger_dist_m</span> / <span class="param">lat_margin</span></td>
+              <td><code>0.14 / 0.010</code></td>
+              <td><code>0.12 / 0.006</code></td>
+              <td><code>0.14 / 0.010</code></td>
+              <td><code>0.12 / 0.006</code></td>
+            </tr>
+            <tr>
+              <td><span class="param">fork_digit_overshoot_m</span> / <span class="param">max_dist_m</span></td>
+              <td><code>0.06 / 0.45</code></td>
+              <td><code>0.06 / 0.45</code></td>
+              <td><code>0.13 / 0.58</code></td>
+              <td><code>0.13 / 0.58</code></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>二、面板第一页「★ 实车核心调参」全检索速查表</h3>
+      <div class="search-bar">
+        <input type="text" class="search-input" id="paramSearchBox" placeholder="搜索任意参数名或场景关键词 (如 pp_curv_ff_gain, 环岛, 红锥, 压线, 倒车)…">
+      </div>
+      <div class="tbl-wrap">
+        <table class="diag-tbl" id="paramRefTbl">
+          <thead>
+            <tr>
+              <th>分组与参数名</th>
+              <th>稳健基线</th>
+              <th>调大效果</th>
+              <th>调小效果与边界注意</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr data-k="target_speed 速度 直道"><td><span class="param">target_speed</span></td><td><code>0.70</code></td><td>直道和缓弯基准速更快</td><td>留给识别与刹车的时间增加; 太高过弯仍受 a_lat 限制</td></tr>
+            <tr data-k="clear_straight_speed 直道 提速"><td><span class="param">clear_straight_speed</span></td><td><code>0.72~0.84</code></td><td>长直道冲刺更狠</td><td>直道尽头如是急弯会推头或拉大刹车触发距</td></tr>
+            <tr data-k="bev_max_lat_accel_mps2 弯道 速度 向心"><td><span class="param">bev_max_lat_accel_mps2</span></td><td><code>0.34~0.46</code></td><td>所有弯道过弯显著变快更丝滑</td><td>过大在 150ms 延迟下会出弯贴外黑线甚至甩出</td></tr>
+            <tr data-k="pp_curv_ff_gain 大弯 居中 内线 前馈"><td><span class="param">pp_curv_ff_gain</span></td><td><code>0.35</code></td><td>大弯更早打舵防外甩</td><td><strong>往下调 (0.15~0.25) 大弯能多往前走并靠白道居中</strong>, 不贴内黑线</td></tr>
+            <tr data-k="pp_lookahead_base_m 前瞻 入弯 内角"><td><span class="param">pp_lookahead_base_m</span></td><td><code>0.22</code></td><td>直道稳不画龙但急弯易提前切内角</td><td>调小贴弯心更紧实, 过小直道微晃</td></tr>
+            <tr data-k="pp_lookahead_speed_gain 速度 前瞻"><td><span class="param">pp_lookahead_speed_gain</span></td><td><code>0.22</code></td><td>高速直道更稳</td><td>太大导致高速入弯过早扎向内黑角</td></tr>
+            <tr data-k="edge_max_dk_rate S弯 反打 速率"><td><span class="param">edge_max_dk_rate</span></td><td><code>16.0</code></td><td>S 弯变向与避让反打更跟手</td><td>太大时地面小噪点会引起舵机微抖</td></tr>
+            <tr data-k="obstacle_speed_mps 红锥 弯道 限速"><td><span class="param">obstacle_speed_mps</span></td><td><code>0.28 / 0.36</code></td><td>弯道过红锥更少卡顿</td><td>过快留给转向和短倒车余量变小</td></tr>
+            <tr data-k="no_entry_speed_mps 禁行区 弯道 限速"><td><span class="param">no_entry_speed_mps</span></td><td><code>0.26 / 0.34</code></td><td>弯道绕 +30s 红禁行区更快</td><td>太快可能擦边踩进禁行区</td></tr>
+            <tr data-k="straight_obstacle_speed_mps 直道 红障 禁行区"><td><span class="param">straight_obstacle_speed_mps</span></td><td><code>0.42~0.56</code></td><td>直道过边缘红禁行区/红锥几乎不减速直冲</td><td>不要设超过 target_speed, 留足微调余量</td></tr>
+            <tr data-k="cone_margin_m 红锥 留白 压线"><td><span class="param">cone_margin_m</span></td><td><code>0.030 / 0.024</code></td><td>离红锥更远但更容易挤向对侧黑线</td><td>调小顺弧直过空间更大, 过小可能擦锥 (+10s)</td></tr>
+            <tr data-k="cone_bypass_wall_margin_m 对侧 黑线 外墙"><td><span class="param">cone_bypass_wall_margin_m</span></td><td><code>0.030</code></td><td>强制为对面黑线侧留出更宽底线, 防躲锥压线</td><td>挤占绕锥侧可用走廊, 极窄处容易触发短倒车</td></tr>
+            <tr data-k="cone_curve_inside_bias_m 弯道 内侧 偏好"><td><span class="param">cone_curve_inside_bias_m</span></td><td><code>0.08</code></td><td>弯道遇锥更坚定偏向内侧走</td><td>过大在红锥意外贴内侧时仍想切内</td></tr>
+            <tr data-k="cone_bypass_lead_in_m 提前 切入"><td><span class="param">cone_bypass_lead_in_m</span></td><td><code>0.42</code></td><td>更早平顺拉出变道弧线</td><td>太小临近才急打容易擦锥或触发短倒车</td></tr>
+            <tr data-k="cone_bypass_hold_after_m 后轮 回正 S弯"><td><span class="param">cone_bypass_hold_after_m</span></td><td><code>0.18</code></td><td>越过红锥后更护后轮不挂尾</td><td>太大在 S 弯紧接下一个反向弯时回正偏慢</td></tr>
+            <tr data-k="cone_min_intrusion_m 场外 边缘锥 忽略"><td><span class="param">cone_min_intrusion_m</span></td><td><code>0.03</code></td><td>忽略更多贴黑边的边缘锥</td><td>设太大会漏避真正伸入白道的红锥</td></tr>
+            <tr data-k="enable_obs_realign_reverse 短倒车 防撞 S弯"><td><span class="param">enable_obs_realign_reverse</span></td><td><code>true</code></td><td>保留最后保命后撤机会 (+10s 防护)</td><td>关闭后绝不倒车, 弯末避不开会直接蹭锥</td></tr>
+            <tr data-k="obs_realign_trigger_dist_m 触发距 短倒车"><td><span class="param">obs_realign_trigger_dist_m</span></td><td><code>0.14 / 0.12</code></td><td>更早后撤摆正 (急弯会自动再加 2.5cm)</td><td>太小可能来不及退而蹭上锥角</td></tr>
+            <tr data-k="obs_realign_lat_margin_m 横向余量 短倒车"><td><span class="param">obs_realign_lat_margin_m</span></td><td><code>0.010 / 0.006</code></td><td>连同擦边轨迹一起保护后撤</td><td>降小后只有真正挡车正前方才退, 更丝滑</td></tr>
+            <tr data-k="fork_digit_overshoot_m 环岛 入口 数字 吃满"><td><span class="param">fork_digit_overshoot_m</span></td><td><code>0.13 (环岛)</code></td><td>前杠过数字后再多直行吃满才切入环岛, 防压黑角</td><td>超过 0.17 小心车头离中心蓝岛太近</td></tr>
+            <tr data-k="fork_digit_max_dist_m 环岛 直行 上限"><td><span class="param">fork_digit_max_dist_m</span></td><td><code>0.58 (环岛)</code></td><td>给 Stage-1 留出足够延迟行程</td><td>过小会过早强切入弯</td></tr>
+            <tr data-k="max_digit_lateral_shift_m 直道 数字 横移"><td><span class="param">max_digit_lateral_shift_m</span></td><td><code>0.10</code></td><td>直道能吃更靠边的数字</td><td>紧邻红障或急弯入口时偏太狠会增风险</td></tr>
+            <tr data-k="digit_pass_hold_m 盲区 保持 数字"><td><span class="param">digit_pass_hold_m</span></td><td><code>0.16</code></td><td>进盲区后保持直行压满更久 (现已支持调小)</td><td>过大会延迟回中</td></tr>
+            <tr data-k="fork_outer_time_penalty_s 外道 罚时"><td><span class="param">fork_outer_time_penalty_s</span></td><td><code>3.0 (岔路)</code></td><td>要求外道数字比内道大更多才值得绕外道</td><td>调小 (如 2.0) 会更积极去吃外道高分数字</td></tr>
+            <tr data-k="yellow_bumper_margin_m 黄线 留白 防压线"><td><span class="param">yellow_bumper_margin_m</span></td><td><code>0.10</code></td><td>停在黄线前更远, 杜绝滑过压线 (+15s)</td><td>调小停得更贴线, 地面打滑时不建议低于 0.08</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- ============================================================ -->
+    <!-- 第 7 站 -->
+    <!-- ============================================================ -->
+    <section class="chapter" id="sec-7">
+      <div class="chapter-eyebrow">第 7 站 <span class="file-pill">决赛赛马打法 + 现场可穷举布场应对卡</span></div>
+      <h2>决赛赛马制 3 轮策略, 可穷举恶心布场应对卡与 RDK X5 部署</h2>
+
+      <div class="callout red">
+        <div class="callout-title">决赛计分第一铁律: 总分 = 用时 + 罚时 - 5 * Bonus (越低越好)</div>
+        <p>
+          黄线未停稳/压线 <strong>+15s</strong> (抵消 3 个数字); 撞红锥 <strong>+10s</strong>; 闯红禁行区 <strong>+30s</strong>; 压黑线 <strong>+15s/s</strong>。所以 <strong>Run 1 稳拿有效分, Run 2/3 上快档微调冲榜</strong> 是唯一科学打法。
+        </p>
+      </div>
+
+      <div class="three-col">
+        <div class="mini-card card-green">
+          <h4>Run 1: 稳健保底</h4>
+          <p>直接选 <code>岔路稳</code> 或 <code>环岛稳</code>。重点看地面摩擦 (黄线停点), 光照反光和弯道红锥贴紧度, 先拿下零罚分成绩。</p>
+        </div>
+        <div class="mini-card card-blue">
+          <h4>Run 2: 快档加速</h4>
+          <p>Run 1 稳过后直接点顶部切换 <code>岔路快</code> / <code>环岛快</code>; 如某处局部微擦, 只针对性微调下表 1~2 个旋钮。</p>
+        </div>
+        <div class="mini-card card-amber">
+          <h4>Run 3: 冲极限或兜底</h4>
+          <p>前两轮有分 -> 把 <code>a_lat</code>, <code>straight_obstacle_speed_mps</code> 再推高冲极限; 前两轮失误 -> 果断切回稳健档保名次。</p>
+        </div>
+      </div>
+
+      <!-- 交互实验室 3: 10 类可穷举恶心布场应对卡 -->
+      <div class="widget" id="labPlaybook">
+        <div class="widget-head">
+          <div class="widget-title">🛠️ 交互实验室 3: 决赛可穷举「恶心布场」现场应对卡 (点击标签筛选)</div>
+          <span class="widget-badge" id="faqCountBadge">10 类实战布场</span>
+        </div>
+        <div class="btn-row" id="faqFilterRow">
+          <button type="button" class="pill-btn active" data-fcat="all">全部场景</button>
+          <button type="button" class="pill-btn" data-fcat="curve">弯道与 S 弯红锥</button>
+          <button type="button" class="pill-btn" data-fcat="rb">环岛与岔路</button>
+          <button type="button" class="pill-btn" data-fcat="straight">直道红障与数字陷阱</button>
+          <button type="button" class="pill-btn" data-fcat="env">光照反光与黄线</button>
+        </div>
+        <div class="search-bar">
+          <input type="text" class="search-input" id="faqSearch" placeholder="按现场看到的症状检索: 例如 S弯末端 / 环岛早进 / 贴内线 / 钓鱼数字 / 反光…">
+        </div>
+        <div class="faq-list" id="faqList"></div>
+      </div>
+
+      <h3>车端代码同步, 编译与发车前 60 秒自检</h3>
+      <pre class="cmd"><span class="c"># 1. RDK X5 小车端拉取最新分支并编译 line_follower 包</span>
+git pull &amp;&amp; colcon build --base-paths src/line_follow_ws/src --packages-select line_follower
+<span class="c"># 2. 启动一站式面板与巡线守护 (面板右上角可在线切换 4 档档案)</span>
+./tools/start.sh --params finals_fork</pre>
+      <ul>
+        <li><strong>自检 1 (电压)</strong>: 右上角电压最好 &gt;= <code>11.9 V</code> (&lt; <code>11.6 V</code> 必换满电电池);</li>
+        <li><strong>自检 2 (起跑线调试图)</strong>: 放上起跑线看实测道宽是否在 <code>0.41~0.46 m</code>, 左右边线稳贴黑边且无红/黄误框;</li>
+        <li><strong>自检 3 (数字检测)</strong>: 拿数字板在前方晃一下确认 YOLO 框和置信度流畅刷新, 随后即可空格发车。</li>
+      </ul>
     </section>
   </main>
 </div>
 
 <script>
-// ===================== 顶部进度条 & 目录高亮 =====================
-(function() {
-  const bar = document.getElementById('progressBar');
-  const links = Array.from(document.querySelectorAll('#toc a'));
-  const secs = links.map(a => document.querySelector(a.getAttribute('href'))).filter(Boolean);
+"use strict";
 
+// 1) 顶部阅读进度条与左侧目录联动
+(function initNav() {
+  const bar = document.getElementById("progressBar");
+  const links = Array.from(document.querySelectorAll(".toc a"));
+  const sections = links.map(a => document.querySelector(a.getAttribute("href"))).filter(Boolean);
   function onScroll() {
     const h = document.documentElement;
-    const pct = (h.scrollTop / Math.max(1, h.scrollHeight - h.clientHeight)) * 100;
-    bar.style.width = pct.toFixed(1) + '%';
-    let cur = secs[0];
-    for (const s of secs) {
-      if (s.getBoundingClientRect().top <= 140) cur = s;
+    const max = Math.max(1, h.scrollHeight - h.clientHeight);
+    bar.style.width = ((h.scrollTop / max) * 100).toFixed(1) + "%";
+    let cur = sections[0];
+    for (const s of sections) {
+      if (s.getBoundingClientRect().top <= 130) cur = s;
     }
-    links.forEach(a => a.classList.toggle('active', cur && a.getAttribute('href') === '#' + cur.id));
+    links.forEach(a => a.classList.toggle("active", cur && a.getAttribute("href") === "#" + cur.id));
   }
-  window.addEventListener('scroll', onScroll, { passive: true });
+  window.addEventListener("scroll", onScroll, { passive: true });
   onScroll();
 })();
 
-// ===================== 交互 ①：老近远带 vs 新 BEV 对比 =====================
-(function() {
-  const cv = document.getElementById('cvCmp');
-  const ctx = cv.getContext('2d');
-  const oldTxt = document.getElementById('cmpOldTxt');
-  const newTxt = document.getElementById('cmpNewTxt');
-  let mode = 't_junc';
+// 2) 交互实验室 1: 大弯居中与曲率前馈实时模拟
+(function initCurveLab() {
+  const inFf = document.getElementById("inFf");
+  const inLd = document.getElementById("inLd");
+  const inR = document.getElementById("inR");
+  const inDrift = document.getElementById("inDrift");
+  const cvs = document.getElementById("cvsCurve");
+  const ctx = cvs.getContext("2d");
 
-  const info = {
-    t_junc: [
-      '远带撞上顶边蓝墙、宽度突然炸裂，根本分不清该左拐(走反)还是右拐(进S弯)',
-      '完整看到 T 字顶栏+右侧开口，拓扑指南针强制锁右转东(-180°)，提前画右弧入弯'
-    ],
-    rb_island: [
-      '远带把“蓝中岛对面的假白道”也算进来，拉歪中点；3D红锥透视拖影糊成一片红墙',
-      'BFS 从车头出发抹掉隔岛假白道；3D红锥只投底边触地小圆，平滑绕岛贴弯'
-    ],
-    stagger: [
-      '一左一右错位两个障碍压缩成一维区间后“看起来路被封死了”，误判停车或硬撞',
-      '在 2D 地面清楚看到前后错开 35cm 的 S 形空隙，三圆车身沿弯曲弧线丝滑穿缝'
-    ],
-    s_bend: [
-      '斜切弯道时水平扫描线宽度暴涨为 W/cosθ，且只顾车头中点导致后轮切内弯压蓝线',
-      '还原真实 0.43m 弯曲道路，3 个覆盖前后轮的圆盘一起查碰撞，天然保住后轮不压线'
-    ]
+  const presets = {
+    big_center:  { ff: 0.25, ld: 0.22, r: 0.85, drift: 0.0 },
+    default_big: { ff: 0.35, ld: 0.22, r: 0.80, drift: 0.0 },
+    old_bug:     { ff: 0.85, ld: 0.22, r: 0.80, drift: 0.0 },
+    hairpin:     { ff: 0.35, ld: 0.22, r: 0.45, drift: 0.0 },
   };
-
-  function draw() {
-    const W = cv.width, H = cv.height;
-    ctx.clearRect(0, 0, W, H);
-    ctx.fillStyle = '#1b1e24';
-    ctx.fillRect(0, 0, W, H);
-
-    // 分栏
-    const mid = W / 2;
-    ctx.strokeStyle = '#333844';
-    ctx.lineWidth = 2;
-    ctx.beginPath(); ctx.moveTo(mid, 0); ctx.lineTo(mid, H); ctx.stroke();
-
-    // 左：老算法相机透视图 + 近/远双带
-    ctx.save();
-    ctx.beginPath(); ctx.rect(0, 0, mid - 1, H); ctx.clip();
-    drawLegacyView(ctx, mid, H, mode);
-    ctx.restore();
-
-    // 右：新算法 BEV 俯视图
-    ctx.save();
-    ctx.translate(mid, 0);
-    ctx.beginPath(); ctx.rect(1, 0, mid - 1, H); ctx.clip();
-    drawBevView(ctx, mid, H, mode);
-    ctx.restore();
-
-    // 标题条
-    ctx.fillStyle = 'rgba(0,0,0,0.58)';
-    ctx.fillRect(10, 10, 215, 28);
-    ctx.fillRect(mid + 10, 10, 245, 28);
-    ctx.font = 'bold 13px "Microsoft YaHei", sans-serif';
-    ctx.fillStyle = '#fca5a5';
-    ctx.fillText('老算法：透视图只切近/远两条带', 18, 29);
-    ctx.fillStyle = '#86efac';
-    ctx.fillText('新算法：160×160 盲区+两段规划', mid + 18, 29);
-
-    oldTxt.textContent = info[mode][0];
-    newTxt.textContent = info[mode][1];
-  }
-
-  function drawLegacyView(c, w, h, m) {
-    // 蓝色地垫背景
-    c.fillStyle = '#1e3a6e';
-    c.fillRect(0, 0, w, h);
-    // 白色透视道路
-    c.fillStyle = '#e8eaed';
-    if (m === 't_junc') {
-      c.fillRect(20, 72, w - 40, 58);
-      c.beginPath();
-      c.moveTo(135, 128); c.lineTo(245, 128); c.lineTo(295, h); c.lineTo(85, h); c.closePath(); c.fill();
-    } else if (m === 'rb_island') {
-      // 外弧+对面白道
-      c.fillRect(30, 62, w - 60, 36);
-      c.beginPath();
-      c.moveTo(95, h); c.quadraticCurveTo(100, 130, 250, 95); c.lineTo(310, 145);
-      c.quadraticCurveTo(220, 185, 265, h); c.closePath(); c.fill();
-      // 3D红锥透视大拖影
-      c.fillStyle = 'rgba(239,68,68,0.85)';
-      c.beginPath(); c.moveTo(160, 125); c.lineTo(186, 125); c.lineTo(195, 210); c.lineTo(150, 210); c.closePath(); c.fill();
-      c.fillStyle = '#fecaca'; c.font = '11px sans-serif'; c.fillText('透视拖影!', 196, 175);
-    } else if (m === 'stagger') {
-      c.beginPath();
-      c.moveTo(135, 60); c.lineTo(245, 60); c.lineTo(320, h); c.lineTo(60, h); c.closePath(); c.fill();
-      // 左远红锥、右近红框，在1D投影上完全重叠
-      c.fillStyle = '#ef4444'; c.fillRect(128, 122, 46, 48);
-      c.fillStyle = '#ec4899'; c.fillRect(190, 198, 66, 38);
-      c.strokeStyle = '#fbbf24'; c.setLineDash([4,3]); c.lineWidth = 2;
-      c.strokeRect(126, 195, 132, 44); c.setLineDash([]);
-      c.fillStyle = '#fef08a'; c.font = '11px sans-serif'; c.fillText('1D投影重叠=误判堵死', 120, 255);
-    } else {
-      c.beginPath();
-      c.moveTo(220, 58); c.quadraticCurveTo(40, 145, 270, h);
-      c.lineTo(115, h); c.quadraticCurveTo(-20, 155, 145, 58); c.closePath(); c.fill();
-    }
-
-    // 近带 & 远带两条横条
-    c.fillStyle = 'rgba(59,130,246,0.22)';
-    c.strokeStyle = '#60a5fa'; c.lineWidth = 1.5;
-    c.fillRect(8, 105, w - 16, 38); c.strokeRect(8, 105, w - 16, 38);
-    c.fillStyle = 'rgba(16,185,129,0.22)';
-    c.strokeStyle = '#34d399';
-    c.fillRect(8, 195, w - 16, 45); c.strokeRect(8, 195, w - 16, 45);
-
-    c.font = '11px monospace';
-    c.fillStyle = '#93c5fd'; c.fillText('FAR BAND (远带)', 14, 120);
-    c.fillStyle = '#6ee7b7'; c.fillText('NEAR BAND (近带)', 14, 211);
-
-    // 画误导性的中点连线
-    c.strokeStyle = '#f87171'; c.lineWidth = 2.5;
-    c.beginPath();
-    if (m === 't_junc') { c.moveTo(190, 218); c.lineTo(190, 124); }
-    else if (m === 'rb_island') { c.moveTo(185, 218); c.lineTo(145, 124); }
-    else if (m === 'stagger') { c.moveTo(190, 218); c.lineTo(190, 124); }
-    else { c.moveTo(190, 218); c.lineTo(110, 124); }
-    c.stroke();
-    c.fillStyle = '#ef4444';
-    c.beginPath(); c.arc(m === 'rb_island' ? 145 : (m === 's_bend' ? 110 : 190), 124, 5, 0, Math.PI * 2); c.fill();
-  }
-
-  function drawBevView(c, w, h, m) {
-    c.fillStyle = '#1c3b72';
-    c.fillRect(0, 0, w, h);
-    // 网格底纹
-    c.strokeStyle = 'rgba(255,255,255,0.06)';
-    c.lineWidth = 1;
-    for (let x = 20; x < w; x += 25) { c.beginPath(); c.moveTo(x, 0); c.lineTo(x, h); c.stroke(); }
-    for (let y = 20; y < h; y += 25) { c.beginPath(); c.moveTo(0, y); c.lineTo(w, y); c.stroke(); }
-
-    const cx = w / 2, carY = h - 52;
-    c.fillStyle = '#e8eaed';
-
-    if (m === 't_junc') {
-      c.fillRect(28, 72, w - 56, 78);
-      c.fillRect(cx - 42, 120, 84, h - 120);
-      // 禁左标志
-      c.fillStyle = 'rgba(239,68,68,0.30)'; c.fillRect(35, 78, 95, 66);
-      c.fillStyle = '#fca5a5'; c.font = 'bold 12px sans-serif'; c.fillText('指南针禁左!', 48, 115);
-      // 绿弧向右
-      drawGreenArc(c, cx, carY - 12, 85, -Math.PI, -Math.PI * 0.45, true);
-    } else if (m === 'rb_island') {
-      // 孤立对面白道(灰暗表示被BFS清除)
-      c.fillStyle = 'rgba(255,255,255,0.14)';
-      c.fillRect(40, 48, w - 80, 32);
-      c.fillStyle = '#93c5fd'; c.font = '11px sans-serif'; c.fillText('BFS 已清除隔岛白道', 120, 68);
-      // 连通弯道
-      c.strokeStyle = '#e8eaed'; c.lineWidth = 82; c.lineCap = 'round';
-      c.beginPath(); c.arc(cx + 95, carY - 10, 95, Math.PI, Math.PI * 1.62); c.stroke();
-      // 红锥真实小触地圆
-      c.fillStyle = '#f97316';
-      c.beginPath(); c.arc(cx + 22, carY - 82, 12, 0, Math.PI * 2); c.fill();
-      c.fillStyle = '#fed7aa'; c.font = '11px sans-serif'; c.fillText('底边圆(无拖影)', cx + 38, carY - 78);
-      drawGreenArc(c, cx, carY - 12, 102, Math.PI, Math.PI * 1.58, false);
-    } else if (m === 'stagger') {
-      c.fillRect(cx - 52, 42, 104, h - 42);
-      // 错位红锥和红禁区
-      c.fillStyle = '#f97316'; c.beginPath(); c.arc(cx - 24, 115, 13, 0, Math.PI * 2); c.fill();
-      c.fillStyle = '#d946ef'; c.fillRect(cx + 8, 168, 34, 34);
-      // S形穿梭绿线
-      c.strokeStyle = '#22c55e'; c.lineWidth = 3.5;
-      c.beginPath();
-      c.moveTo(cx, carY - 12);
-      c.bezierCurveTo(cx - 28, carY - 55, cx - 22, 155, cx + 18, 95);
-      c.stroke();
-    } else {
-      c.strokeStyle = '#e8eaed'; c.lineWidth = 82; c.lineCap = 'round';
-      c.beginPath();
-      c.moveTo(cx, h + 10);
-      c.bezierCurveTo(cx, 195, cx - 95, 145, cx + 25, 65);
-      c.stroke();
-      c.strokeStyle = '#22c55e'; c.lineWidth = 3.5;
-      c.beginPath();
-      c.moveTo(cx, carY - 12);
-      c.bezierCurveTo(cx - 10, 190, cx - 78, 145, cx + 15, 72);
-      c.stroke();
-    }
-
-    // 3圆车身
-    c.strokeStyle = '#facc15'; c.lineWidth = 2;
-    c.strokeRect(cx - 19, carY - 14, 38, 52);
-    c.strokeStyle = 'rgba(250,204,21,0.55)';
-    for (const dy of [-4, 14, 32]) {
-      c.beginPath(); c.arc(cx, carY + dy, 18, 0, Math.PI * 2); c.stroke();
-    }
-  }
-
-  function drawGreenArc(c, x0, y0, R, a1, a2, rightTurn) {
-    c.strokeStyle = '#22c55e'; c.lineWidth = 3.5;
-    c.beginPath();
-    if (rightTurn) c.arc(x0 + R, y0, R, Math.PI, Math.PI * 1.48);
-    else c.arc(x0 + R, y0, R, Math.PI, Math.PI * 1.56);
-    c.stroke();
-  }
-
-  document.querySelectorAll('#sc1Btns .pill-btn').forEach(btn => {
-    btn.addEventListener('click', () => {
-      document.querySelectorAll('#sc1Btns .pill-btn').forEach(b => b.classList.remove('active'));
-      btn.classList.add('active');
-      mode = btn.dataset.sc;
-      draw();
+  document.querySelectorAll("[data-cpre]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const p = presets[btn.dataset.cpre];
+      if (!p) return;
+      inFf.value = p.ff; inLd.value = p.ld; inR.value = p.r; inDrift.value = p.drift;
+      render();
     });
   });
-  draw();
-})();
+  [inFf, inLd, inR, inDrift].forEach(el => el.addEventListener("input", render));
 
-// ===================== 交互 ②：两段式 (κ1, κ2) + 物理三圆盾模拟器 =====================
-(function() {
-  const cv = document.getElementById('cvDwa');
-  const ctx = cv.getContext('2d');
+  function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
 
-  const elObsY     = document.getElementById('dwaObsY');
-  const elBorderM  = document.getElementById('dwaBorderM');
-  const elCenterB  = document.getElementById('dwaCenterB');
-  const elKapL     = document.getElementById('dwaKapL');
+  function render() {
+    const ffParam = parseFloat(inFf.value);
+    const ldBase = parseFloat(inLd.value);
+    const R = parseFloat(inR.value);
+    const driftCm = parseFloat(inDrift.value);
 
-  let scene = 'squeeze_240';
-  const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+    document.getElementById("valFf").textContent = ffParam.toFixed(2);
+    document.getElementById("valLd").textContent = ldBase.toFixed(2);
+    document.getElementById("valR").textContent = R.toFixed(2);
+    document.getElementById("valDrift").textContent = (driftCm >= 0 ? "+" : "") + driftCm.toFixed(1);
 
-  function evalScenePoint(d, y, sc, obsY) {
-    let wallD = 1.0, coneD = 1.0, neD = 1.0;
-    const halfW = 0.215;
+    const kRef = 1.0 / R;
+    const ldEff = (kRef > 1.55) ? Math.min(ldBase, 0.22) : ((kRef > 0.85) ? Math.min(ldBase, 0.25) : ldBase);
+    const latOffset = -driftCm / 100.0;
+    const insideDrift = driftCm / 100.0;
 
-    if (sc === 'squeeze_240') {
-      wallD = halfW - Math.abs(y);
-      // 左侧 +30s 红禁区下探至 y = +0.025 + obsY*0.3 (默认 +0.025 -> 留给右蓝墙 [-0.215, +0.025] = 240mm 窄缝)
-      const neBottom = 0.025 + clamp(obsY * 0.35, -0.02, 0.04);
-      const dxN = Math.max(0.35 - d, 0, d - 0.60);
-      const dyN = Math.max(neBottom - y, 0, y - halfW);
-      neD = Math.hypot(dxN, dyN);
-    } else if (sc === 'curve_cone') {
-      const yc = (d > 0) ? 0.28 * d * d : 0.0;
-      wallD = halfW - Math.abs(y - yc);
-      // 左弯内侧红锥 (d=0.44, y=yc + 0.05 + obsY*0.4)
-      const ycCone = 0.28 * 0.44 * 0.44 + 0.05 + obsY * 0.4;
-      coneD = Math.hypot(d - 0.44, y - ycCone) - 0.065;
-    } else if (sc === 't_right') {
-      const inVert = (d <= 0.68) ? (halfW - Math.abs(y)) : -1;
-      const inHoriz = (d >= 0.26 && d <= 0.68) ? Math.min(d - 0.26, 0.68 - d) : -1;
-      wallD = Math.max(inVert, inHoriz);
-      if (d > 0.68) wallD = 0.68 - d;
-      const dxN = Math.max(0.50 - d, 0, d - 0.66);
-      const dyN = Math.max((-0.44 + obsY * 0.5) - y, 0, y - (-0.28 + obsY * 0.5));
-      neD = Math.hypot(dxN, dyN);
-    } else {
-      wallD = halfW - Math.abs(y);
-    }
-    return { wallD, coneD, neD };
-  }
+    // 绿线中心点 (圆弧 y(d) = latOffset + (R - sqrt(R^2 - d^2)))
+    const ty = latOffset + (R - Math.sqrt(Math.max(0, R * R - ldEff * ldEff)));
+    const effOff = 0.117; // 0.65 * 0.18
+    const xpp = ldEff + effOff;
+    const kPp = (2.0 * ty) / Math.max(0.015, xpp * xpp + ty * ty);
 
-  function runDwa() {
-    const obsY = parseFloat(elObsY.value);
-    const bm   = parseFloat(elBorderM.value);
-    const cb   = parseFloat(elCenterB.value);
-    const kapL = parseFloat(elKapL.value);
-    const kapR = 2.80;
+    // 与 bev_dwa_planner.cpp 完全同源的两段连续前馈
+    const baseFf = clamp(ffParam, 0.0, 0.90);
+    const tightT = clamp((kRef - 1.50) / 0.50, 0.0, 1.0);
+    const ffGain = Math.max(baseFf, 0.85 * tightT);
+    const leadScale = clamp(1.0 - Math.max(0, insideDrift) / 0.025, 0.0, 1.0);
+    const kExcess = Math.max(0.0, kRef - Math.max(0.0, kPp));
+    let kFar = leadScale * ffGain * kExcess;
+    if (kPp + kFar > kRef) kFar = Math.max(0.0, kRef - kPp);
+    const kCmd = clamp(kPp + kFar, -2.80, 2.38);
 
-    document.getElementById('dwaObsYV').textContent = (obsY >= 0 ? '+' : '') + obsY.toFixed(2) + ' m';
-    document.getElementById('dwaBorderMV').textContent = bm.toFixed(3) + ' m';
-    document.getElementById('dwaCenterBV').textContent = cb.toFixed(2);
-    const degL = Math.atan(0.1395 * kapL) * 180 / Math.PI;
-    document.getElementById('dwaKapLV').textContent = kapL.toFixed(2) + ' (' + degL.toFixed(1) + '°)';
+    document.getElementById("outKref").textContent = "+" + kRef.toFixed(2);
+    document.getElementById("outEffFf").textContent = (ffGain * leadScale).toFixed(2) + (tightT > 0 ? " (急弯补足)" : "");
+    document.getElementById("outKparts").textContent = `${kPp.toFixed(2)} / ${kFar.toFixed(2)}`;
+    document.getElementById("outKtotal").textContent = "+" + kCmd.toFixed(2);
+    const box = document.getElementById("boxKtotal");
+    const ratio = kCmd / kRef;
+    box.className = "readout " + (ratio > 0.98 ? "warn" : (ratio >= 0.72 ? "good" : "warn"));
 
-    const rCar = 0.0955;
-    const cm = 0.025, nm = 0.035;
-    const wallSoftLim = bm + 0.050, coneSoftLim = cm + 0.045, neSoftLim = nm + 0.050;
-    const bodyOff = [-0.04, -0.12, -0.20];
-    const k1Fracs = [-1.0, -0.75, -0.50, -0.25, 0.0, 0.25, 0.50, 0.75, 1.0];
-    const k2Fracs = [-1.0, -0.60, -0.25, 0.0, 0.25, 0.60, 1.0];
-    const splits = [0.24, 0.36];
-    const ds = 0.035, horizon = 0.85, maxSteps = Math.floor((horizon + 1e-6) / ds);
-    const Lr = 0.18;
+    // 绘制俯视弯曲走廊与预测轨迹
+    ctx.clearRect(0, 0, cvs.width, cvs.height);
+    const W = cvs.width, H = cvs.height;
+    const scale = 320; // 1m = 320px
+    const ox = 110, oy = H * 0.72;
+    function toPx(d, y) { return [ox + d * scale, oy - y * scale]; }
 
-    const cands = [];
-    const k1Best = new Map();
-    let bestCand = null, feasCount = 0;
-
-    for (const f1 of k1Fracs) {
-      const k1 = (f1 >= 0) ? f1 * kapL : f1 * kapR;
-      for (const f2 of k2Fracs) {
-        const k2 = (f2 >= 0) ? f2 * kapL : f2 * kapR;
-        for (const sSplit of splits) {
-          let rx = -Lr, ry = 0.0, th = 0.0;
-          let safeLen = 0.0, rolled = 0.0, hit = false;
-          let minW = 1.0, minC = 1.0, minNe = 1.0;
-          let softWallSum = 0.0, softConeSum = 0.0, softNeSum = 0.0, centerClrSum = 0.0, stepsN = 0;
-          const pts = [[0.0, 0.0]];
-
-          for (let st = 1; st <= maxSteps; st++) {
-            const s = st * ds;
-            const prevS = (st - 1) * ds;
-            const ks = (s <= sSplit) ? k1 : k2;
-            const dth = ks * ds;
-            rx += ds * Math.cos(th + 0.5 * dth);
-            ry += ds * Math.sin(th + 0.5 * dth);
-            th += dth;
-            const x = rx + Lr * Math.cos(th);
-            const y = ry + Lr * Math.sin(th);
-
-            let dwF = 1, dcF = 1, dneF = 1;
-            let dwR = 1, dcR = 1, dneR = 1;
-            for (let b = 0; b < 3; b++) {
-              const bx = x + bodyOff[b] * Math.cos(th);
-              const by = y + bodyOff[b] * Math.sin(th);
-              const r = evalScenePoint(bx, by, scene, obsY);
-              if (b === 0) {
-                dwF = Math.min(dwF, r.wallD); dcF = Math.min(dcF, r.coneD); dneF = Math.min(dneF, r.neD);
-              } else {
-                dwR = Math.min(dwR, r.wallD); dcR = Math.min(dcR, r.coneD); dneR = Math.min(dneR, r.neD);
-              }
-            }
-            rolled = s;
-            const stepEffF = Math.min((dwF - rCar) - 0.003, (dcF - rCar) - 0.004, (dneF - rCar) - 0.008);
-            const stepEffR = Math.min((dwR - rCar) - (-0.006), (dcR - rCar) - 0.0, (dneR - rCar) - 0.004);
-            const stepEff = Math.min(stepEffF, stepEffR);
-            if (stepEff < 0.0 && !hit) { hit = true; safeLen = prevS; break; }
-
-            safeLen = s;
-            pts.push([x, y]);
-            const wClr = Math.min(dwF, dwR) - rCar;
-            const cClr = Math.min(dcF, dcR) - rCar;
-            const neClr = Math.min(dneF, dneR) - rCar;
-            minW = Math.min(minW, wClr);
-            minC = Math.min(minC, cClr);
-            minNe = Math.min(minNe, neClr);
-
-            if (wClr < wallSoftLim) { const p = clamp((wallSoftLim - wClr) / wallSoftLim, 0, 1.3); softWallSum += p * p; }
-            if (cClr < coneSoftLim) { const p = clamp((coneSoftLim - cClr) / coneSoftLim, 0, 1.3); softConeSum += p * p; }
-            if (neClr < neSoftLim)  { const p = clamp((neSoftLim - neClr) / neSoftLim, 0, 1.3); softNeSum += p * p; }
-            centerClrSum += clamp(Math.min(wClr, cClr, neClr) / 0.115, 0, 1);
-            stepsN++;
-          }
-
-          const invN = 1.0 / Math.max(1, stepsN);
-          const pwOut = clamp((wallSoftLim - minW) / wallSoftLim, 0, 1.3);
-          const pwIn  = clamp((bm - minW) / bm, 0, 1.5);
-          const pcOut = clamp((coneSoftLim - minC) / coneSoftLim, 0, 1.3);
-          const pcIn  = clamp((cm - minC) / cm, 0, 1.5);
-          const pneOut = clamp((neSoftLim - minNe) / neSoftLim, 0, 1.3);
-          const pneIn  = clamp((nm - minNe) / nm, 0, 1.5);
-
-          const softNe = 12 * softNeSum * invN + 14 * pneOut * pneOut + 24 * pneIn * pneIn;
-          const softW  = 3.5 * softWallSum * invN + 7 * pwOut * pwOut + 18 * pwIn * pwIn;
-          const softC  = 6 * softConeSum * invN + 9 * pcOut * pcOut + 8 * pcIn * pcIn;
-
-          let headCost = 0, digBonus = 0;
-          if (scene === 't_right') {
-            headCost = 0.45 * Math.abs(th - (-Math.PI / 2));
-            if (Math.cos(th - (-Math.PI / 2)) < -0.2) headCost += 3.5;
-          } else if (scene === 'digits') {
-            const y8 = obsY, y3 = obsY >= 0 ? -0.10 : 0.10;
-            for (const pt of pts) {
-              if (pt[0] >= 0.20 && pt[0] <= 0.78) {
-                const d8 = Math.hypot(pt[0] - 0.52, pt[1] - y8);
-                if (d8 < 0.125) digBonus = Math.max(digBonus, 0.45 * (1 - d8 / 0.125));
-                const d3 = Math.hypot(pt[0] - 0.52, pt[1] - y3);
-                if (d3 < 0.13) digBonus -= 0.40;
-              }
-            }
-          }
-
-          const hardOk = (!hit && rolled >= 0.32);
-          if (hardOk) feasCount++;
-          const cScale = (scene === 'digits') ? 0.35 : 1.0;
-          const cReward = cb * cScale * 2.2 * (centerClrSum * invN);
-          const smoothPen = 0.03 * Math.abs(k2 - k1) + 0.025 * Math.abs(k1);
-          const score = hardOk
-            ? (20 + 8.7 * safeLen + cReward - (softNe + softW + softC) - headCost + digBonus - smoothPen)
-            : (5.0 * safeLen + 10.0 * Math.min(minW, minC, minNe));
-
-          const cand = { k1, k2, safeLen, score, hardOk, pts, minClr: Math.min(minW, minC, minNe) };
-          cands.push(cand);
-          if (!bestCand || cand.score > bestCand.score) bestCand = cand;
-          const bKey = k1.toFixed(2);
-          if (!k1Best.has(bKey) || cand.score > k1Best.get(bKey).score) k1Best.set(bKey, cand);
-        }
-      }
+    // 画背景网格
+    ctx.strokeStyle = "#2b303a";
+    ctx.lineWidth = 1;
+    for (let d = 0; d <= 1.8; d += 0.2) {
+      const [gx] = toPx(d, 0);
+      ctx.beginPath(); ctx.moveTo(gx, 10); ctx.lineTo(gx, H - 10); ctx.stroke();
     }
 
-    drawDwaCanvas(cands, bestCand, Array.from(k1Best.values()), obsY, kapL);
-
-    document.getElementById('dwaOutK').textContent =
-      (bestCand.k1 >= 0 ? '+' : '') + bestCand.k1.toFixed(2) + ' → ' + (bestCand.k2 >= 0 ? '+' : '') + bestCand.k2.toFixed(2);
-    document.getElementById('dwaOutL').textContent = bestCand.safeLen.toFixed(2) + ' m';
-    document.getElementById('dwaOutFeas').textContent = feasCount + ' / ' + cands.length;
-    const mm = Math.round(bestCand.minClr * 1000);
-    document.getElementById('dwaOutClr').textContent = (mm >= 0 ? '+' : '') + mm + ' mm';
-  }
-
-  function drawDwaCanvas(cands, best, k1Buckets, obsY, kapL) {
-    const W = cv.width, H = cv.height;
-    ctx.clearRect(0, 0, W, H);
-    const mapW = 410, scPx = 240, ox = mapW / 2, oy = H - 72;
-    const toX = y => ox - y * scPx;
-    const toY = d => oy - d * scPx;
-
-    ctx.fillStyle = '#1b386b';
-    ctx.fillRect(0, 0, mapW, H);
-
-    const step = 4;
-    for (let py = 0; py < H; py += step) {
-      for (let px = 0; px < mapW; px += step) {
-        const d = (oy - py) / scPx;
-        const y = (ox - px) / scPx;
-        const r = evalScenePoint(d, y, scene, obsY);
-        if (r.wallD >= 0) { ctx.fillStyle = '#e8eaed'; ctx.fillRect(px, py, step, step); }
-        if (r.coneD <= 0) { ctx.fillStyle = '#f97316'; ctx.fillRect(px, py, step, step); }
-        if (r.neD <= 0)   { ctx.fillStyle = '#d946ef'; ctx.fillRect(px, py, step, step); }
-      }
-    }
-
-    if (scene === 'digits') {
-      const y8 = obsY, y3 = obsY >= 0 ? -0.10 : 0.10;
-      ctx.fillStyle = '#1d4ed8'; ctx.beginPath(); ctx.arc(toX(y8), toY(0.52), 16, 0, Math.PI * 2); ctx.fill();
-      ctx.fillStyle = '#fff'; ctx.font = 'bold 16px monospace'; ctx.fillText('8', toX(y8) - 5, toY(0.52) + 6);
-      ctx.fillStyle = '#64748b'; ctx.beginPath(); ctx.arc(toX(y3), toY(0.52), 14, 0, Math.PI * 2); ctx.fill();
-      ctx.fillStyle = '#fff'; ctx.font = 'bold 14px monospace'; ctx.fillText('3', toX(y3) - 4, toY(0.52) + 5);
-    }
-
-    // 绘制代表性候选轨迹
-    for (let i = 0; i < cands.length; i += 2) {
-      const ca = cands[i];
-      if (ca === best) continue;
-      ctx.strokeStyle = ca.hardOk ? 'rgba(96,165,250,0.34)' : 'rgba(239,68,68,0.14)';
-      ctx.lineWidth = 1.0;
+    // 画出左右黑边 (通道半宽 0.215m)
+    function drawRoadEdge(off, color, lw, dash) {
+      ctx.save();
+      ctx.strokeStyle = color; ctx.lineWidth = lw;
+      if (dash) ctx.setLineDash(dash);
       ctx.beginPath();
-      ca.pts.forEach((p, idx) => { if (idx === 0) ctx.moveTo(toX(p[1]), toY(p[0])); else ctx.lineTo(toX(p[1]), toY(p[0])); });
+      let started = false;
+      for (let d = -0.05; d <= 1.15; d += 0.02) {
+        const yArc = latOffset + (R - Math.sqrt(Math.max(0, R * R - Math.max(0, d) * Math.max(0, d))));
+        const tangentSlope = (d > 0 && R * R > d * d) ? d / Math.sqrt(R * R - d * d) : 0;
+        const nx = -tangentSlope / Math.hypot(1, tangentSlope);
+        const ny = 1 / Math.hypot(1, tangentSlope);
+        const [px, py] = toPx(d + off * nx, yArc + off * ny);
+        if (!started) { ctx.moveTo(px, py); started = true; } else ctx.lineTo(px, py);
+      }
       ctx.stroke();
+      ctx.restore();
     }
+    drawRoadEdge(+0.215, "#f87171", 4, null); // 内黑线 (+y 左侧)
+    drawRoadEdge(-0.215, "#60a5fa", 4, null); // 外黑线 (-y 右侧)
+    drawRoadEdge(0, "#34d399", 2, [6, 6]);    // 目标绿线
 
-    // 高亮选中两段最优绿线
-    ctx.strokeStyle = '#22c55e';
+    // 画按 kCmd 走出来的圆弧轨迹
+    ctx.strokeStyle = "#fbbf24";
     ctx.lineWidth = 3.5;
     ctx.beginPath();
-    best.pts.forEach((p, idx) => { if (idx === 0) ctx.moveTo(toX(p[1]), toY(p[0])); else ctx.lineTo(toX(p[1]), toY(p[0])); });
-    ctx.stroke();
-
-    // 物理三圆盾 (-0.04, -0.12, -0.20)
-    ctx.strokeStyle = '#facc15'; ctx.lineWidth = 2;
-    ctx.strokeRect(toX(0.0955), toY(0.0), 0.191 * scPx, 0.280 * scPx);
-    ctx.strokeStyle = 'rgba(250,204,21,0.65)'; ctx.lineWidth = 1.4;
-    for (const off of [-0.04, -0.12, -0.20]) {
-      ctx.beginPath(); ctx.arc(toX(0), toY(off), 0.0955 * scPx, 0, Math.PI * 2); ctx.stroke();
-    }
-
-    ctx.fillStyle = 'rgba(15,23,42,0.75)';
-    ctx.fillRect(8, 8, 250, 26);
-    ctx.fillStyle = '#e2e8f0'; ctx.font = '12px sans-serif';
-    ctx.fillText('物理三圆[-4,-12,-20] | 绿=两段最优弧', 14, 25);
-
-    // 右侧：各 κ1 分桶最高得分柱状图
-    ctx.fillStyle = '#14171d';
-    ctx.fillRect(mapW, 0, W - mapW, H);
-    ctx.fillStyle = '#cbd5e1'; ctx.font = 'bold 13px "Microsoft YaHei", sans-serif';
-    ctx.fillText('各首段曲率 κ1 最优得分（右转 ← 0 → 左转）', mapW + 16, 28);
-
-    const chartX = mapW + 22, chartY = 48, chartW = W - mapW - 40, chartH = H - 86;
-    const minS = -10, maxS = 30;
-    const zeroY = chartY + chartH * (maxS / (maxS - minS));
-    ctx.strokeStyle = '#334155'; ctx.lineWidth = 1;
-    ctx.beginPath(); ctx.moveTo(chartX, zeroY); ctx.lineTo(chartX + chartW, zeroY); ctx.stroke();
-
-    k1Buckets.sort((a, b) => a.k1 - b.k1);
-    const bw = chartW / k1Buckets.length;
-    k1Buckets.forEach((ca, idx) => {
-      const clamped = clamp(ca.score, minS, maxS);
-      const yVal = chartY + chartH * ((maxS - clamped) / (maxS - minS));
-      ctx.fillStyle = (Math.abs(ca.k1 - best.k1) < 1e-3) ? '#22c55e' : (ca.hardOk ? '#60a5fa' : '#ef4444');
-      ctx.fillRect(chartX + idx * bw + 3, Math.min(yVal, zeroY), Math.max(8, bw - 6), Math.max(2, Math.abs(yVal - zeroY)));
-    });
-
-    ctx.fillStyle = '#94a3b8'; ctx.font = '11px monospace';
-    ctx.fillText('右满舵(-2.80)', chartX, H - 16);
-    ctx.fillText('直行(0)', chartX + chartW / 2 - 20, H - 16);
-    ctx.fillText('左满舵(+' + kapL.toFixed(2) + ')', chartX + chartW - 82, H - 16);
-  }
-
-  document.querySelectorAll('#dwaScBtns .pill-btn').forEach(btn => {
-    btn.addEventListener('click', () => {
-      document.querySelectorAll('#dwaScBtns .pill-btn').forEach(b => b.classList.remove('active'));
-      btn.classList.add('active');
-      scene = btn.dataset.dwa;
-      runDwa();
-    });
-  });
-  [elObsY, elBorderM, elCenterB, elKapL].forEach(el => el.addEventListener('input', runDwa));
-  runDwa();
-})();
-
-// ===================== 交互 ③：速度包络 & IMU 执行闭环 =====================
-(function() {
-  const cv = document.getElementById('cvExec');
-  const ctx = cv.getContext('2d');
-  const elV0   = document.getElementById('exV0');
-  const elAlat = document.getElementById('exAlat');
-  const elKap  = document.getElementById('exKap');
-  const elImu  = document.getElementById('exImu');
-
-  function update() {
-    const v0 = parseFloat(elV0.value);
-    const alat = parseFloat(elAlat.value);
-    const kap = parseFloat(elKap.value);
-    const kpImu = parseFloat(elImu.value);
-
-    document.getElementById('exV0V').textContent = v0.toFixed(2) + ' m/s';
-    document.getElementById('exAlatV').textContent = alat.toFixed(2) + ' m/s²';
-    document.getElementById('exKapV').textContent = kap.toFixed(2) + ' m⁻¹' + (kap > 0.05 ? ' (R=' + (1/kap).toFixed(2) + 'm)' : ' (直道)');
-    document.getElementById('exImuV').textContent = kpImu.toFixed(2);
-
-    const vAtK = k => Math.min(v0, Math.sqrt(alat / (k + 0.15)));
-    const vCur = vAtK(kap);
-    const wTar = vCur * kap;
-    // 模拟真车大角欠转向(η=0.80)下：前馈大角增益 + IMU 闭环稳态达成率
-    const kFrac = Math.min(1, kap / 2.38);
-    const nlBoost = 1 + 0.18 * Math.max(0, (kFrac - 0.35) / 0.65);
-    const eta = 0.80; // 实测大角开环效率 ~80%
-    // 稳态方程: w_real = eta * (nlBoost * wTar + kpImu * (wTar - w_real))
-    const ratio = (eta * (nlBoost + kpImu)) / (1 + eta * kpImu);
-    const pct = Math.min(100, Math.round(ratio * 100));
-
-    document.getElementById('exOutStr').textContent = v0.toFixed(2) + ' m/s';
-    document.getElementById('exOutCur').textContent = vCur.toFixed(2) + ' m/s';
-    document.getElementById('exOutW').textContent = wTar.toFixed(2) + ' rad/s';
-    document.getElementById('exOutTrack').textContent = pct + '%';
-
-    // 绘图
-    const W = cv.width, H = cv.height;
-    ctx.clearRect(0, 0, W, H);
-    const padL = 56, padR = 24, padT = 26, padB = 38;
-    const gw = W - padL - padR, gh = H - padT - padB;
-
-    // 坐标网格
-    ctx.strokeStyle = '#e7dfd1'; ctx.lineWidth = 1;
-    for (let i = 0; i <= 4; i++) {
-      const y = padT + gh * i / 4;
-      ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(W - padR, y); ctx.stroke();
-      const val = (0.75 * (1 - i / 4)).toFixed(2);
-      ctx.fillStyle = '#857c6f'; ctx.font = '11px monospace';
-      ctx.fillText(val, 14, y + 4);
-    }
-
-    // 画巡航水平线
-    const yV0 = padT + gh * (1 - v0 / 0.75);
-    ctx.strokeStyle = '#cbd5e1'; ctx.setLineDash([5, 4]); ctx.lineWidth = 1.5;
-    ctx.beginPath(); ctx.moveTo(padL, yV0); ctx.lineTo(W - padR, yV0); ctx.stroke();
-    ctx.setLineDash([]);
-
-    // 画实际物理限速曲线 v(κ)
-    ctx.strokeStyle = '#1d4ed8'; ctx.lineWidth = 3;
-    ctx.beginPath();
-    for (let i = 0; i <= 100; i++) {
-      const k = 2.4 * i / 100;
-      const v = vAtK(k);
-      const px = padL + gw * (k / 2.4);
-      const py = padT + gh * (1 - v / 0.75);
-      if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+    let s0 = false;
+    for (let s = 0; s <= 0.85; s += 0.02) {
+      let x = s, y = 0;
+      if (Math.abs(kCmd) > 1e-3) {
+        const rCmd = 1.0 / kCmd;
+        const ang = s * kCmd;
+        x = rCmd * Math.sin(ang);
+        y = rCmd * (1.0 - Math.cos(ang));
+      }
+      const [px, py] = toPx(x, y);
+      if (!s0) { ctx.moveTo(px, py); s0 = true; } else ctx.lineTo(px, py);
     }
     ctx.stroke();
 
-    // 标注当前点
-    const curX = padL + gw * (kap / 2.4);
-    const curY = padT + gh * (1 - vCur / 0.75);
-    ctx.fillStyle = '#047857';
-    ctx.beginPath(); ctx.arc(curX, curY, 6, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = '#047857'; ctx.font = 'bold 12px monospace';
-    ctx.fillText('当前: ' + vCur.toFixed(2) + ' m/s', Math.min(W - 140, curX + 10), Math.max(padT + 14, curY - 8));
+    // 画车体与瞄准点
+    const [cx, cy] = toPx(0, 0);
+    ctx.fillStyle = "#e2e8f0";
+    ctx.fillRect(cx - 26, cy - 16, 42, 32);
+    ctx.fillStyle = "#38bdf8";
+    ctx.fillRect(cx + 12, cy - 14, 6, 28);
 
-    ctx.fillStyle = '#534c43'; ctx.font = '12px sans-serif';
-    ctx.fillText('车速 (m/s)', 8, 16);
-    ctx.fillText('曲率 |κ| (0=直道 → 2.38=左满舵急弯)', padL + gw / 2 - 110, H - 10);
+    const [lx, ly] = toPx(ldEff, ty);
+    ctx.fillStyle = "#34d399";
+    ctx.beginPath(); ctx.arc(lx, ly, 6, 0, Math.PI * 2); ctx.fill();
+
+    ctx.fillStyle = "#cbd5e1";
+    ctx.font = "12px sans-serif";
+    ctx.fillText("红=弯内黑线  蓝=弯外黑线  虚绿=目标中线  黄=当前输出轨迹", 18, 24);
   }
-
-  [elV0, elAlat, elKap, elImu].forEach(el => el.addEventListener('input', update));
-  update();
+  render();
 })();
 
-// ===================== 急救卡实时搜索 =====================
-(function() {
-  const inp = document.getElementById('faqSearch');
-  const cards = Array.from(document.querySelectorAll('#faqList .faq-card'));
-  inp.addEventListener('input', () => {
-    const q = inp.value.trim().toLowerCase();
-    cards.forEach(card => {
-      const hay = (card.dataset.kw + ' ' + card.textContent).toLowerCase();
-      card.style.display = (!q || hay.includes(q)) ? '' : 'none';
+// 3) 交互实验室 2: 四档速度包络与黄线刹停实验室
+(function initSpeedLab() {
+  const inVt = document.getElementById("inVt");
+  const inAlat = document.getElementById("inAlat");
+  const inStObs = document.getElementById("inStObs");
+  const inObs = document.getElementById("inObs");
+  const inYmargin = document.getElementById("inYmargin");
+  const cvs = document.getElementById("cvsSpeed");
+  const ctx = cvs.getContext("2d");
+
+  const spPresets = {
+    fork_safe: { vt: 0.70, alat: 0.34, stobs: 0.42, obs: 0.28, ym: 0.10 },
+    fork_fast: { vt: 0.80, alat: 0.44, stobs: 0.56, obs: 0.36, ym: 0.10 },
+    rb_safe:   { vt: 0.70, alat: 0.36, stobs: 0.44, obs: 0.28, ym: 0.10 },
+    rb_fast:   { vt: 0.78, alat: 0.46, stobs: 0.54, obs: 0.36, ym: 0.10 },
+  };
+  document.querySelectorAll("[data-spre]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll("[data-spre]").forEach(b => b.classList.toggle("active", b === btn));
+      const p = spPresets[btn.dataset.spre];
+      if (!p) return;
+      inVt.value = p.vt; inAlat.value = p.alat; inStObs.value = p.stobs; inObs.value = p.obs; inYmargin.value = p.ym;
+      render();
     });
   });
+  [inVt, inAlat, inStObs, inObs, inYmargin].forEach(el => el.addEventListener("input", render));
+
+  function render() {
+    const vt = parseFloat(inVt.value);
+    const alat = parseFloat(inAlat.value);
+    const stobs = parseFloat(inStObs.value);
+    const obs = parseFloat(inObs.value);
+    const ym = parseFloat(inYmargin.value);
+
+    document.getElementById("valVt").textContent = vt.toFixed(2);
+    document.getElementById("valAlat").textContent = alat.toFixed(2);
+    document.getElementById("valStObs").textContent = stobs.toFixed(2);
+    document.getElementById("valObs").textContent = obs.toFixed(2);
+    document.getElementById("valYmargin").textContent = ym.toFixed(2);
+
+    const vClear = Math.min(0.90, vt + 0.04);
+    const vBig = Math.min(vt, Math.sqrt(alat / (1.25 + 0.15)));
+    const vTight = Math.min(vt, Math.sqrt(alat / (2.22 + 0.15)));
+    const vStObs = Math.min(vt, Math.max(obs, stobs));
+    const vCurveObs = Math.min(vBig, obs);
+    const dTrigCreep = (0.18 * 0.18) / (2 * 1.45) + 0.18 * 0.09 + ym;
+
+    document.getElementById("outVbig").textContent = vBig.toFixed(2) + " m/s";
+    document.getElementById("outVtight").textContent = vTight.toFixed(2) + " m/s";
+    document.getElementById("outVstobs").textContent = vStObs.toFixed(2) + " m/s";
+    document.getElementById("outDtrig").textContent = (dTrigCreep * 100).toFixed(1) + " cm";
+
+    const bars = [
+      { label: "畅通直道", v: vClear, c: "#10b981" },
+      { label: "直道红障", v: vStObs, c: "#3b82f6" },
+      { label: "大弯 R=0.8m", v: vBig, c: "#0ea5e9" },
+      { label: "急弯 R=0.45m", v: vTight, c: "#f59e0b" },
+      { label: "弯道红锥", v: vCurveObs, c: "#ef4444" },
+      { label: "黄线爬行", v: 0.18, c: "#eab308" },
+    ];
+    ctx.clearRect(0, 0, cvs.width, cvs.height);
+    const W = cvs.width, H = cvs.height;
+    const leftPad = 120, rightPad = 60, topPad = 24, rowH = 34;
+    const barW = W - leftPad - rightPad;
+
+    ctx.font = "13px sans-serif";
+    bars.forEach((b, i) => {
+      const y = topPad + i * rowH;
+      ctx.fillStyle = "#534c43";
+      ctx.textAlign = "right";
+      ctx.fillText(b.label, leftPad - 12, y + 17);
+
+      ctx.fillStyle = "#eee7da";
+      ctx.fillRect(leftPad, y + 3, barW, 19);
+
+      const w = Math.max(4, (b.v / 0.95) * barW);
+      ctx.fillStyle = b.c;
+      ctx.fillRect(leftPad, y + 3, w, 19);
+
+      ctx.fillStyle = "#24211d";
+      ctx.textAlign = "left";
+      ctx.font = "bold 12.5px monospace";
+      ctx.fillText(b.v.toFixed(2) + " m/s", leftPad + w + 8, y + 17);
+      ctx.font = "13px sans-serif";
+    });
+  }
+  render();
 })();
 
-// ===================== 第 7 站：问题对照总表分类 + 搜索 =====================
-(function() {
-  const btns = Array.from(document.querySelectorAll('#diagFilterBtns .pill-btn'));
-  const inp  = document.getElementById('diagSearch');
-  const rows = Array.from(document.querySelectorAll('#diagTable tbody tr'));
-  let activeCat = 'all';
+// 4) 交互实验室 3: 10 类可穷举恶心布场应对卡
+(function initPlaybook() {
+  const scenarios = [
+    { cat: "curve", title: "1. 岔路大弯或环岛大弯里贴着内线走, 外侧加红锥就连锁踩黑线",
+      badge: "大弯贴内线 + 避锥连锁",
+      body: "原因与调法: 旧代码硬编码保底前馈已解除。现场直接把 pp_curv_ff_gain 从 0.35 降到 0.15~0.25 让车多往前走靠白道正中间; 并把 cone_bypass_hold_after_m 略减到 0.13~0.15 早点回正。" },
+    { cat: "curve", title: "2. S 弯末端或弯心转折处摆红锥, 仅打舵擦锥不后撤",
+      badge: "盲区短倒车保护",
+      body: "已修复盲区 miss_frames<=14 且急弯自动加宽余量。现场必须开启 enable_obs_realign_reverse=true; 若还是偏险, 将 obstacle_speed_mps 降至 0.28~0.30, obs_realign_trigger_dist_m 放到 0.13~0.14。" },
+    { cat: "curve", title: "3. 左右两侧错位连续两锥, 躲完左侧被推向右侧黑线",
+      badge: "反推踩对侧线",
+      body: "减少 cone_margin_m 到 0.020~0.024 (别让出太多冗余宽度), 同时提高 cone_bypass_wall_margin_m 到 0.035~0.040 死守对侧黑线留白。" },
+    { cat: "rb", title: "4. 环岛入口两个数字偏外或贴黑线角, 进岛早没吃满还踩线",
+      badge: "环岛入口时机",
+      body: "新版已把环岛 fork_digit_overshoot_m 设为 0.13, 入口限曲率 +-1.35。若现场觉得还是早了 1~2cm, 把 fork_digit_overshoot_m 加到 0.15, fork_digit_max_dist_m 设为 0.60。" },
+    { cat: "rb", title: "5. 刚出环岛入口喇叭口立刻紧跟弯道红锥/禁行区",
+      badge: "环岛口贴障",
+      body: "把 fork_digit_overshoot_m 回调到 0.10 防压数字直冲太深, 并保持稳健档 obstacle_speed_mps=0.28 留给避让足够窗口。" },
+    { cat: "rb", title: "6. 岔路外道数字只大 1~2 分, 但外道摆满红障明显耗时多 5 秒",
+      badge: "岔路外道取舍",
+      body: "将 fork_outer_time_penalty_s 从默认 3.0 提高到 4.5~5.5, 只有左边期望比右边大 >=2 以上才肯冒险切外道。" },
+    { cat: "straight", title: "7. 直道边缘放了长条红禁行区或边缘红锥, 降速太狠发顿",
+      badge: "直道放速直冲",
+      body: "实车通道更宽裕时, 将 straight_obstacle_speed_mps 推高到 0.55~0.65, obs_realign_lat_margin_m 维持 0.004~0.006, 顺小弧线不顿挫直接划过去。" },
+    { cat: "straight", title: "8. 数字贴纸紧挨红锥或 +30s 红禁行区 (钓鱼陷阱)",
+      badge: "弃小保大防罚时",
+      body: "期望公式已对重叠红锥扣 12s, 禁行区扣 30s。如果仍嫌直道靠太近, 直接把 max_digit_lateral_shift_m 降到 0.06~0.08 甚至 0.0 放弃边缘高危数字。" },
+    { cat: "env", title: "9. 黄线后紧跟急弯或新 PVC 垫地面打滑, 刹停差点压黄线",
+      badge: "防 +15s 黄线罚时",
+      body: "直接把 yellow_bumper_margin_m 从 0.10 调到 0.12~0.14, 并将 yellow_creep_speed_mps 降至 0.15~0.16 m/s; 电压低于 11.8V 提前换满电电池。" },
+    { cat: "env", title: "10. 场馆强射灯反光穿墙, 或车底阴影下黄线漏检",
+      badge: "强反光与暗影场",
+      body: "反光穿墙: 标定页把 edge_glare_blue_b_minus_r 降至 8~10, edge_dark_ratio 提至 0.64, 相机切 lock_on_start; 暗影漏黄: yellow_v_min 降至 35, red_v_min 降至 50。" },
+  ];
 
-  function applyFilter() {
-    const q = inp ? inp.value.trim().toLowerCase() : '';
+  let activeCat = "all";
+  const listEl = document.getElementById("faqList");
+  const searchEl = document.getElementById("faqSearch");
+  const badgeEl = document.getElementById("faqCountBadge");
+
+  function renderFaq() {
+    const q = (searchEl.value || "").trim().toLowerCase();
+    const hits = scenarios.filter(s => {
+      if (activeCat !== "all" && s.cat !== activeCat) return false;
+      if (!q) return true;
+      return (s.title + " " + s.badge + " " + s.body).toLowerCase().includes(q);
+    });
+    badgeEl.textContent = hits.length + " / " + scenarios.length + " 条匹配";
+    listEl.innerHTML = hits.map(s =>
+      `<div class="faq-card"><div class="faq-head"><span class="faq-q">${s.title}</span><span class="faq-tab">${s.badge}</span></div><p class="faq-body">${s.body}</p></div>`
+    ).join("");
+  }
+
+  document.querySelectorAll("[data-fcat]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll("[data-fcat]").forEach(b => b.classList.toggle("active", b === btn));
+      activeCat = btn.dataset.fcat;
+      renderFaq();
+    });
+  });
+  searchEl.addEventListener("input", renderFaq);
+  renderFaq();
+})();
+
+// 5) 参数全检索表搜索
+(function initParamSearch() {
+  const inp = document.getElementById("paramSearchBox");
+  const rows = Array.from(document.querySelectorAll("#paramRefTbl tbody tr"));
+  inp.addEventListener("input", () => {
+    const q = (inp.value || "").trim().toLowerCase();
     rows.forEach(tr => {
-      const catOk = (activeCat === 'all') || (tr.dataset.cat === activeCat);
-      const txtOk = (!q) || tr.textContent.toLowerCase().includes(q);
-      tr.style.display = (catOk && txtOk) ? '' : 'none';
-    });
-  }
-
-  btns.forEach(btn => {
-    btn.addEventListener('click', () => {
-      btns.forEach(b => b.classList.remove('active'));
-      btn.classList.add('active');
-      activeCat = btn.dataset.cat;
-      applyFilter();
+      const txt = (tr.dataset.k + " " + tr.textContent).toLowerCase();
+      tr.style.display = (!q || txt.includes(q)) ? "" : "none";
     });
   });
-  if (inp) inp.addEventListener('input', applyFilter);
 })();
 </script>
 </body>
