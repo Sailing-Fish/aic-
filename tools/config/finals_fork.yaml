@@ -46,6 +46,7 @@ line_follower_node:
     pp_lookahead_max_m: 0.42
     pp_curv_ff_gain: 0.35
     edge_max_dk_rate: 16.0
+    enable_sharp_curve_agile_steer: false
     edge_grad_thresh: 28
     edge_dark_ratio: 0.58
     edge_glare_blue_b_minus_r: 12
@@ -58,6 +59,7 @@ line_follower_node:
     cone_bypass_hold_after_m: 0.18
     cone_bypass_decay_rate_mps: 0.45
     cone_min_intrusion_m: 0.03
+    enable_curve_cone_inner_guard: false
     cone_road_gate_pad_px: 16
     no_entry_max_length_m: 0.42
     target_speed: 0.70
@@ -225,6 +227,7 @@ line_follower_node:
     curve_cone_tactical_rev_dist_m: 0.06
     # 岔路 S 图：左侧为外道 (+3.0s 代价)，右为内道
     fork_outer_branch: -1
+    fork_manual_branch: 0
     fork_outer_time_penalty_s: 3.0
     fork_min_votes: 2
     digit_min_conf: 0.35

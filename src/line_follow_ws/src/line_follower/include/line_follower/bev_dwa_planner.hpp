@@ -159,6 +159,7 @@ struct BevDwaConfig
 
   // Fork & straight bonus digit strategy (debounced & non-twitchy)
   int fork_outer_branch{-1};
+  int fork_manual_branch{0};  // -1 force left, 0 auto (digits/cost), +1 force right
   double fork_outer_time_penalty_s{3.0};
   int fork_min_votes{2};
   double digit_min_conf{0.35};
@@ -191,6 +192,7 @@ struct BevDwaConfig
   double pp_lookahead_min_m{0.20};
   double pp_lookahead_max_m{0.42};
   double edge_max_dk_rate{16.0};
+  bool enable_sharp_curve_agile_steer{false};
   double fork_digit_max_shift_m{0.22};
   double digit_max_kappa{1.75};
 

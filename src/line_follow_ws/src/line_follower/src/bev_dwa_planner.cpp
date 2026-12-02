@@ -112,6 +112,8 @@ void BevDwaPlanner::set_config(const BevDwaConfig & config)
   config_.obs_realign_trigger_dist_m = std::clamp(config_.obs_realign_trigger_dist_m, 0.04, 0.30);
   config_.obs_realign_lat_margin_m = std::clamp(config_.obs_realign_lat_margin_m, 0.0, 0.06);
   config_.curve_cone_tactical_rev_dist_m = std::clamp(config_.curve_cone_tactical_rev_dist_m, 0.03, 0.14);
+  config_.fork_manual_branch =
+    (config_.fork_manual_branch < 0) ? -1 : ((config_.fork_manual_branch > 0) ? +1 : 0);
   config_.fork_digit_overshoot_m = std::clamp(config_.fork_digit_overshoot_m, 0.0, 0.25);
   config_.fork_digit_max_dist_m = std::clamp(config_.fork_digit_max_dist_m, 0.20, 0.90);
   config_.fork_digit_max_shift_m = std::clamp(config_.fork_digit_max_shift_m, 0.05, 0.35);
@@ -523,8 +525,17 @@ int BevDwaPlanner::finalize_fork_decision()
   const bool right_ok = (best_right_digit_ >= 1 && best_right_votes_ >= config_.fork_min_votes);
 
   if (!left_ok && !right_ok) {
-    // No fork digits observed at this stop (e.g. random straight yellow line!)
-    return 0;
+    // Allow manual branch override to commit at actual fork/RB entrance yellow stops
+    // even when zero digits are placed/detected (still skipping early straight yellow at s~0.77m).
+    const bool allow_manual_no_digit =
+      (config_.fork_manual_branch != 0) &&
+      ((config_.track_mode == "fork" && phase_ == TopologyPhase::CRUISE_START && total_arc_m_ >= 1.50) ||
+       (config_.track_mode == "roundabout" &&
+         (phase_ == TopologyPhase::RB1_APPROACH || phase_ == TopologyPhase::RB2_APPROACH ||
+          (phase_ == TopologyPhase::RB_UTURN && phase_abs_yaw_rad_ > 1.80 && total_arc_m_ > 4.0))));
+    if (!allow_manual_no_digit) {
+      return 0;
+    }
   }
 
   // Task7: ambiguous /胶着 fork votes decide by posterior expectation E[D] instead of a bare
@@ -550,7 +561,8 @@ int BevDwaPlanner::finalize_fork_decision()
   const double net_left = 5.0 * eff_left - left_pen - left_risk;
   const double net_right = 5.0 * eff_right - right_pen - right_risk;
 
-  const int chosen = (net_left > net_right + 1e-6) ? -1 : +1;
+  const int chosen = (config_.fork_manual_branch != 0) ?
+    config_.fork_manual_branch : ((net_left > net_right + 1e-6) ? -1 : +1);
   committed_branch_ = chosen;
 
   // Transition topology phase on fork commitment (zero yellow-count dependence!)
@@ -1700,7 +1712,8 @@ void BevDwaPlanner::update_topology_and_finish_state(
     if (split_open && votes_ready) {
       finalize_fork_decision();
     } else if (split_open) {
-      const int natural_br = (prev_kappa_ >= +0.20) ? -1 : +1;
+      const int natural_br = (config_.fork_manual_branch != 0) ?
+        config_.fork_manual_branch : ((prev_kappa_ >= +0.20) ? -1 : +1);
       if (config_.track_mode == "roundabout") {
         if (phase_ == TopologyPhase::RB1_APPROACH && total_arc_m_ > 0.35 && width_m > 0.60) {
           committed_branch_ = natural_br;
@@ -2455,6 +2468,8 @@ BevDwaPlanResult BevDwaPlanner::step_edge_arc(
     clamp_d(prev_kappa_, -k_right, k_left);
 
   const bool in_fork_s_curve = (phase_ == TopologyPhase::FORK_S_CURVE);
+  const bool sharp_curve_agile = config_.enable_sharp_curve_agile_steer &&
+    (std::max(std::abs(clean_k_near), std::abs(clean_k_far)) >= 1.05);
   double Ld = clamp_d(
     config_.pp_lookahead_base_m + config_.pp_lookahead_speed_gain * std::max(0.0, v_meas),
     config_.pp_lookahead_min_m, config_.pp_lookahead_max_m);
@@ -2462,6 +2477,9 @@ BevDwaPlanResult BevDwaPlanner::step_edge_arc(
     Ld = std::min(Ld, 0.22);
   } else if (std::abs(clean_k_near) > 0.85) {
     Ld = std::min(Ld, 0.25);
+  }
+  if (sharp_curve_agile && !fork_digit_capture_active_) {
+    Ld = std::max(config_.pp_lookahead_min_m, std::min(Ld, 0.205));
   }
   if (in_fork_s_curve && !res.has_near_obstacle) {
     const bool s_inflection = (clean_k_near * clean_k_far < -0.35);
@@ -2661,7 +2679,9 @@ BevDwaPlanResult BevDwaPlanner::step_edge_arc(
       const double k_excess = (k_ref >= 0.0) ?
         (k_ref - std::max(0.0, k_pp)) :
         (k_ref - std::min(0.0, k_pp));
-      const double base_ff = clamp_d(config_.pp_curv_ff_gain, 0.0, 0.90);
+      const double base_ff = sharp_curve_agile ?
+        clamp_d(config_.pp_curv_ff_gain + 0.10, 0.0, 0.65) :
+        clamp_d(config_.pp_curv_ff_gain, 0.0, 0.90);
       const double tight_t = clamp_d((std::abs(k_ref) - 1.50) / 0.50, 0.0, 1.0);
       const double ff_gain = std::max(base_ff, 0.85 * tight_t);
       k_far_lead = lead_scale * ff_gain * k_excess;
@@ -2719,7 +2739,10 @@ BevDwaPlanResult BevDwaPlanner::step_edge_arc(
   if (has_edge_kappa_) {
     const double base_rate = std::max(4.0, config_.edge_max_dk_rate);
     const bool s_curve_reversal = in_fork_s_curve && (kappa_star * prev_kappa_ < -0.15);
-    const double rate_mult = res.has_near_obstacle ? 1.4 : (s_curve_reversal ? 1.5 : 1.0);
+    double rate_mult = res.has_near_obstacle ? 1.4 : (s_curve_reversal ? 1.5 : 1.0);
+    if (sharp_curve_agile) {
+      rate_mult = std::max(rate_mult, 1.65);
+    }
     const double max_dk = rate_mult * base_rate * dt;
     kappa_star = clamp_d(kappa_star, prev_kappa_ - max_dk, prev_kappa_ + max_dk);
   }

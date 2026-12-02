@@ -408,8 +408,11 @@ struct BrainInstance
   double obs_realign_lat_margin_m{0.010};
   bool enable_curve_cone_tactical_reverse{false};
   double curve_cone_tactical_rev_dist_m{0.06};
+  bool enable_curve_cone_inner_guard{false};
+  bool enable_sharp_curve_agile_steer{false};
   double blocked_creep_speed_mps{0.12};
   int fork_outer_branch{-1};
+  int fork_manual_branch{0};
   double fork_outer_time_penalty_s{3.0};
   int fork_min_votes{3};
   double fork_commit_dist_m{1.10};
@@ -621,6 +624,7 @@ struct BrainInstance
     bev_cfg.pp_lookahead_max_m = pp_lookahead_max_m;
     bev_cfg.pp_curv_ff_gain = pp_curv_ff_gain;
     bev_cfg.edge_max_dk_rate = edge_max_dk_rate;
+    bev_cfg.enable_sharp_curve_agile_steer = enable_sharp_curve_agile_steer;
     bev_cfg.wheelbase_m = bev_wheelbase_m;
     bev_cfg.car_width_m = car_width_m;
     bev_cfg.car_length_m = car_length_m;
@@ -659,6 +663,7 @@ struct BrainInstance
     bev_cfg.rollout_horizon_m = bev_rollout_horizon_m;
     bev_cfg.forward_memory_ttl_sec = forward_memory_ttl_sec;
     bev_cfg.fork_outer_branch = fork_outer_branch;
+    bev_cfg.fork_manual_branch = fork_manual_branch;
     bev_cfg.fork_outer_time_penalty_s = fork_outer_time_penalty_s;
     bev_cfg.fork_min_votes = std::max(1, fork_min_votes);
     bev_cfg.digit_min_conf = digit_min_conf;
@@ -714,6 +719,7 @@ struct BrainInstance
     edge_cfg.cone_bypass_hold_after_m = cone_bypass_hold_after_m;
     edge_cfg.cone_bypass_decay_rate_mps = cone_bypass_decay_rate_mps;
     edge_cfg.cone_min_intrusion_m = cone_min_intrusion_m;
+    edge_cfg.enable_curve_cone_inner_guard = enable_curve_cone_inner_guard;
     edge_cfg.glare_blue_b_minus_r = edge_glare_blue_b_minus_r;
     edge_cfg.glare_blue_b_minus_g = edge_glare_blue_b_minus_g;
     edge_cfg.glare_max_width_excess_m = edge_glare_max_width_excess_m;
@@ -2279,6 +2285,8 @@ BRAIN_API int32_t brain_set_param_int(void * handle, const char * name, int32_t 
     inst->yellow_clear_frames_required = value;
   } else if (k == "fork_outer_branch") {
     inst->fork_outer_branch = value;
+  } else if (k == "fork_manual_branch") {
+    inst->fork_manual_branch = value;
   } else if (k == "fork_min_votes") {
     inst->fork_min_votes = value;
   } else if (k == "digit_min_frames") {
@@ -2371,6 +2379,10 @@ BRAIN_API int32_t brain_set_param_bool(void * handle, const char * name, int32_t
     inst->enable_obs_realign_reverse = b;
   } else if (k == "enable_curve_cone_tactical_reverse") {
     inst->enable_curve_cone_tactical_reverse = b;
+  } else if (k == "enable_curve_cone_inner_guard") {
+    inst->enable_curve_cone_inner_guard = b;
+  } else if (k == "enable_sharp_curve_agile_steer") {
+    inst->enable_sharp_curve_agile_steer = b;
   } else if (k == "enable_fork_digit_capture") {
     inst->enable_fork_digit_capture = b;
   } else {

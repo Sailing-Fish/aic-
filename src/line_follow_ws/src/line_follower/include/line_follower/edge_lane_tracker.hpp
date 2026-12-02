@@ -73,6 +73,7 @@ struct EdgeLaneConfig
   double cone_bypass_hold_after_m{0.18};
   double cone_bypass_decay_rate_mps{0.45};
   double cone_min_intrusion_m{0.03};
+  bool enable_curve_cone_inner_guard{false};
 
   // Anti-glare thresholds (exposed for live field tuning)
   int glare_blue_b_minus_r{12};

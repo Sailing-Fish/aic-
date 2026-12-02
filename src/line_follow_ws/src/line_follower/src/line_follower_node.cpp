@@ -318,6 +318,7 @@ void LineFollowerNode::declare_parameters()
   this->declare_parameter("enable_curve_cone_tactical_reverse", false);
   this->declare_parameter("curve_cone_tactical_rev_dist_m", 0.06);
   this->declare_parameter("fork_outer_branch", -1);
+  this->declare_parameter("fork_manual_branch", 0);
   this->declare_parameter("fork_outer_time_penalty_s", 3.0);
   this->declare_parameter("fork_min_votes", 2);
   this->declare_parameter("digit_min_conf", 0.35);
@@ -357,6 +358,7 @@ void LineFollowerNode::declare_parameters()
   this->declare_parameter("pp_lookahead_max_m", 0.42);
   this->declare_parameter("pp_curv_ff_gain", 0.35);
   this->declare_parameter("edge_max_dk_rate", 16.0);
+  this->declare_parameter("enable_sharp_curve_agile_steer", false);
   this->declare_parameter("edge_grad_thresh", 28);
   this->declare_parameter("edge_dark_ratio", 0.58);
   this->declare_parameter("edge_glare_blue_b_minus_r", 12);
@@ -369,6 +371,7 @@ void LineFollowerNode::declare_parameters()
   this->declare_parameter("cone_bypass_hold_after_m", 0.18);
   this->declare_parameter("cone_bypass_decay_rate_mps", 0.45);
   this->declare_parameter("cone_min_intrusion_m", 0.03);
+  this->declare_parameter("enable_curve_cone_inner_guard", false);
   this->declare_parameter("cone_road_gate_pad_px", 16);
   this->declare_parameter("no_entry_max_length_m", 0.42);
   this->declare_parameter("digit_commit_dist_m", 0.44);
@@ -740,6 +743,8 @@ void LineFollowerNode::sync_runtime_parameters()
   bev_cfg.pp_lookahead_max_m = this->get_parameter("pp_lookahead_max_m").as_double();
   bev_cfg.pp_curv_ff_gain = this->get_parameter("pp_curv_ff_gain").as_double();
   bev_cfg.edge_max_dk_rate = this->get_parameter("edge_max_dk_rate").as_double();
+  bev_cfg.enable_sharp_curve_agile_steer =
+    this->get_parameter("enable_sharp_curve_agile_steer").as_bool();
   bev_cfg.wheelbase_m = this->get_parameter("bev_wheelbase_m").as_double();
   bev_cfg.car_width_m = this->get_parameter("car_width_m").as_double();
   bev_cfg.car_length_m = this->get_parameter("car_length_m").as_double();
@@ -794,6 +799,7 @@ void LineFollowerNode::sync_runtime_parameters()
   bev_cfg.fork_digit_max_shift_m = this->get_parameter("fork_digit_max_shift_m").as_double();
   bev_cfg.yellow_digit_gate_dist_m = this->get_parameter("yellow_digit_gate_dist_m").as_double();
   bev_cfg.fork_outer_branch = static_cast<int>(this->get_parameter("fork_outer_branch").as_int());
+  bev_cfg.fork_manual_branch = static_cast<int>(this->get_parameter("fork_manual_branch").as_int());
   bev_cfg.fork_outer_time_penalty_s =
     this->get_parameter("fork_outer_time_penalty_s").as_double();
   bev_cfg.fork_min_votes = std::max(1, static_cast<int>(this->get_parameter("fork_min_votes").as_int()));
@@ -863,6 +869,8 @@ void LineFollowerNode::sync_runtime_parameters()
     this->get_parameter("cone_bypass_decay_rate_mps").as_double();
   edge_cfg.cone_min_intrusion_m =
     this->get_parameter("cone_min_intrusion_m").as_double();
+  edge_cfg.enable_curve_cone_inner_guard =
+    this->get_parameter("enable_curve_cone_inner_guard").as_bool();
   edge_lane_tracker_.set_config(edge_cfg);
 }
 
@@ -978,24 +986,26 @@ void LineFollowerNode::log_effective_parameters() const
     "straight_obstacle_speed_mps=%.3f enable_obs_realign_reverse=%d "
     "obs_realign_trigger_dist_m=%.3f obs_realign_lat_margin_m=%.4f "
     "enable_curve_cone_tactical_reverse=%d curve_cone_tactical_rev_dist_m=%.3f "
+    "enable_curve_cone_inner_guard=%d enable_sharp_curve_agile_steer=%d "
     "cone_bypass_wall_margin_m=%.4f cone_curve_inside_bias_m=%.3f "
     "cone_bypass_lead_in_m=%.3f cone_bypass_hold_after_m=%.3f cone_min_intrusion_m=%.4f "
     "enable_fork_digit_capture=%d fork_digit_overshoot_m=%.3f "
     "fork_digit_max_dist_m=%.3f fork_digit_max_shift_m=%.3f "
     "digit_pass_hold_m=%.3f digit_approach_speed_mps=%.3f "
     "digit_commit_dist_m=%.3f digit_min_confirm_obs=%d "
-    "fork_min_votes=%d fork_outer_branch=%d fork_outer_time_penalty_s=%.2f",
+    "fork_min_votes=%d fork_outer_branch=%d fork_manual_branch=%d fork_outer_time_penalty_s=%.2f",
     bevcfg.pp_lookahead_base_m, bevcfg.pp_lookahead_speed_gain, bevcfg.pp_curv_ff_gain, bevcfg.edge_max_dk_rate,
     bevcfg.straight_obstacle_speed_mps, bevcfg.enable_obs_realign_reverse ? 1 : 0,
     bevcfg.obs_realign_trigger_dist_m, bevcfg.obs_realign_lat_margin_m,
     bevcfg.enable_curve_cone_tactical_reverse ? 1 : 0, bevcfg.curve_cone_tactical_rev_dist_m,
+    ecfg.enable_curve_cone_inner_guard ? 1 : 0, bevcfg.enable_sharp_curve_agile_steer ? 1 : 0,
     ecfg.cone_bypass_wall_margin_m, ecfg.cone_curve_inside_bias_m,
     ecfg.cone_bypass_lead_in_m, ecfg.cone_bypass_hold_after_m, ecfg.cone_min_intrusion_m,
     bevcfg.enable_fork_digit_capture ? 1 : 0, bevcfg.fork_digit_overshoot_m,
     bevcfg.fork_digit_max_dist_m, bevcfg.fork_digit_max_shift_m,
     bevcfg.digit_pass_hold_m, bevcfg.digit_approach_speed_mps,
     bevcfg.digit_commit_dist_m, bevcfg.digit_min_confirm_obs,
-    bevcfg.fork_min_votes, bevcfg.fork_outer_branch, bevcfg.fork_outer_time_penalty_s);
+    bevcfg.fork_min_votes, bevcfg.fork_outer_branch, bevcfg.fork_manual_branch, bevcfg.fork_outer_time_penalty_s);
 }
 
 bool LineFollowerNode::brake_pulse_on(double elapsed_s) const

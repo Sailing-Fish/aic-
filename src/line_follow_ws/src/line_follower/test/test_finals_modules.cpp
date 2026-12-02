@@ -2950,6 +2950,150 @@ void test_edge_lane_tracker_and_arc_solver()
     CHECK(r_dir.mode_tag == "edge_obs_rev");
     CHECK(r_dir.yaw_rate_rps > 0.0);
   }
+
+  // 43) Manual fork/roundabout branch switch (fork_manual_branch: -1 Left / 0 Auto / +1 Right)
+  {
+    GroundDetection d_left2{SemanticObjectType::BONUS_DIGIT, 2, 0.92, 0.35, +0.14, 0.04, 0.04, 1, 0.1};
+    GroundDetection d_right8{SemanticObjectType::BONUS_DIGIT, 8, 0.92, 0.35, -0.14, 0.04, 0.04, 2, 0.1};
+
+    // 43a) Auto (0): chooses right (+1) when right digit 8 > left digit 2
+    BevDwaConfig c43{};
+    c43.track_mode = "fork";
+    c43.steering_controller_mode = "edge_arc";
+    c43.fork_min_votes = 2;
+    c43.fork_manual_branch = 0;
+    auto p_auto = std::make_unique<BevDwaPlanner>(c43);
+    p_auto->reset(0.0, VehiclePose2D{true, 0.0, 0.0, 0.0, 0.25, 0.0, 0.0});
+    p_auto->update_fork_votes({d_left2, d_right8}, true);
+    p_auto->update_fork_votes({d_left2, d_right8}, true);
+    CHECK(p_auto->finalize_fork_decision() == +1);
+    CHECK(p_auto->phase() == line_follower::TopologyPhase::FORK_RIGHT_ENTER);
+
+    // 43b) Force Left (-1): overrides right=8 vs left=2, yet still returns 0 at straight yellow (no digits)
+    c43.fork_manual_branch = -1;
+    auto p_left = std::make_unique<BevDwaPlanner>(c43);
+    p_left->reset(0.0, VehiclePose2D{true, 0.0, 0.0, 0.0, 0.25, 0.0, 0.0});
+    CHECK(p_left->finalize_fork_decision() == 0);
+    p_left->update_fork_votes({d_left2, d_right8}, true);
+    p_left->update_fork_votes({d_left2, d_right8}, true);
+    CHECK(p_left->finalize_fork_decision() == -1);
+    CHECK(p_left->phase() == line_follower::TopologyPhase::FORK_LEFT_UTURN);
+
+    // 43c) Force Right (+1) on autonomous no-digit split via public step_edge_arc
+    c43.fork_manual_branch = +1;
+    auto p_split = std::make_unique<BevDwaPlanner>(c43);
+    p_split->reset(0.0, VehiclePose2D{true, 0.0, 0.0, 0.0, 0.40, +0.20, 0.0});
+    line_follower::EdgeLaneResult r_lean = rs;
+    r_lean.straight_free_len_m = 0.80;
+    for (auto & sl : r_lean.corridor_slices) {
+      sl.y_target = 0.08;
+    }
+    for (auto & cp : r_lean.centerline) {
+      cp.y_m = 0.08;
+    }
+    line_follower::EdgeLaneResult r_split = r_lean;
+    r_split.measured_lane_width_m = 0.68;
+    r_split.far_lane_width_m = 0.72;
+    r_split.left_branch_open = true;
+    r_split.right_branch_open = true;
+    for (int f = 1; f <= 16; ++f) {
+      const double t_sp = 0.15 * f;
+      const double x_sp = 0.15 * f;
+      VehiclePose2D pf{true, x_sp, 0.0, 0.0, 0.40, +0.20, t_sp};
+      p_split->begin_edge_frame(pf, t_sp);
+      p_split->step_edge_arc(
+        (f >= 13) ? r_split : r_lean,
+        false, false, pf, {}, false, false, 0.0, 1e9, false, t_sp, 0.0, true);
+    }
+    CHECK(p_split->phase() == line_follower::TopologyPhase::FORK_RIGHT_ENTER);
+    CHECK(p_split->committed_branch() == +1);
+  }
+
+  // 44) Pure curvature-gated switches: enable_curve_cone_inner_guard & enable_sharp_curve_agile_steer
+  {
+    // 44a) curve_cone_inner_guard: on k=-2.0 outer-left cone (pass_side=-1 -> right curve inside),
+    //      reserve extra inner black-border clearance & avoid pushing into inner line; ZERO change on k=0
+    line_follower::GroundProjector gp44{};
+    line_follower::EdgeLaneConfig ec_off{};
+    ec_off.car_width_m = 0.182;
+    ec_off.rear_axle_to_bumper_m = 0.20;
+    ec_off.cone_margin_m = 0.030;
+    ec_off.cone_bypass_wall_margin_m = 0.030;
+    ec_off.enable_curve_cone_inner_guard = false;
+    line_follower::EdgeLaneConfig ec_on = ec_off;
+    ec_on.enable_curve_cone_inner_guard = true;
+
+    auto make_bend = [&](double k_val) {
+      line_follower::EdgeLaneResult r{};
+      r.valid = true;
+      r.measured_lane_width_m = 0.44;
+      r.far_lane_width_m = 0.44;
+      r.kappa_near = k_val;
+      r.kappa_far = k_val;
+      r.kappa_road = k_val;
+      for (double d = 0.04; d <= 0.72; d += 0.02) {
+        const double ym = 0.5 * k_val * d * d;
+        r.centerline.push_back(line_follower::EdgeCenterPoint{
+          d - 0.04, d, ym, ym + 0.22, ym - 0.22, ym + 0.10, ym - 0.10});
+      }
+      return r;
+    };
+
+    line_follower::EdgeObstacleBox outer_l_cone{0.35, 0.47, 0.05 + 0.5 * (-2.0) * 0.41 * 0.41, 0.19 + 0.5 * (-2.0) * 0.41 * 0.41, false, false, -1};
+    auto r_curve_off = make_bend(-2.0);
+    auto r_curve_on = make_bend(-2.0);
+    line_follower::EdgeLaneTracker trk_off(ec_off);
+    line_follower::EdgeLaneTracker trk_on(ec_on);
+    trk_off.apply_red_obstacles({outer_l_cone}, gp44, 0.033, r_curve_off);
+    trk_on.apply_red_obstacles({outer_l_cone}, gp44, 0.033, r_curve_on);
+
+    size_t idx_cone = r_curve_off.centerline.size() / 2U;
+    double best_dc = 1e9;
+    for (size_t i = 0; i < r_curve_off.centerline.size(); ++i) {
+      const double dc = std::abs(r_curve_off.centerline[i].d_m - 0.41);
+      if (dc < best_dc) { best_dc = dc; idx_cone = i; }
+    }
+    CHECK(r_curve_on.centerline[idx_cone].y_m > r_curve_off.centerline[idx_cone].y_m + 0.010);
+
+    // Straight road k=0.0: inner guard is strictly gated OFF -> identical trajectory
+    line_follower::EdgeObstacleBox str_cone{0.35, 0.47, +0.05, +0.19, false, false, -1};
+    auto r_str_off = make_bend(0.0);
+    auto r_str_on = make_bend(0.0);
+    trk_off.reset();
+    trk_on.reset();
+    trk_off.apply_red_obstacles({str_cone}, gp44, 0.033, r_str_off);
+    trk_on.apply_red_obstacles({str_cone}, gp44, 0.033, r_str_on);
+    CHECK(std::abs(r_str_on.centerline[idx_cone].y_m - r_str_off.centerline[idx_cone].y_m) < 1e-9);
+
+    // 44b) enable_sharp_curve_agile_steer: larger |delta_kappa| on |k|>=1.05, identical on straight k=0.0
+    BevDwaConfig c44_off{};
+    c44_off.steering_controller_mode = "edge_arc";
+    c44_off.edge_max_dk_rate = 16.0;
+    c44_off.enable_sharp_curve_agile_steer = false;
+    BevDwaConfig c44_on = c44_off;
+    c44_on.enable_sharp_curve_agile_steer = true;
+
+    auto make_res_edge = [&](double k_val) {
+      auto er = make_bend(k_val);
+      for (const auto & cp : er.centerline) {
+        er.corridor_slices.push_back(line_follower::BevCorridorSlice{
+          cp.d_m, cp.y_raw_right, cp.y_raw_left, cp.y_safe_right, cp.y_safe_left, cp.y_m, true});
+      }
+      return er;
+    };
+    auto p44_off = std::make_unique<BevDwaPlanner>(c44_off);
+    auto p44_on = std::make_unique<BevDwaPlanner>(c44_on);
+    auto r_str_edge = make_res_edge(0.0);
+    auto r_sh_edge = make_res_edge(-2.0);
+    p44_off->reset(0.0, VehiclePose2D{true, 0.0, 0.0, 0.0, 0.35, 0.0, 0.0});
+    p44_on->reset(0.0, VehiclePose2D{true, 0.0, 0.0, 0.0, 0.35, 0.0, 0.0});
+    const auto s_off = p44_off->step_edge_arc(r_str_edge, false, false, VehiclePose2D{true, 0.02, 0.0, 0.0, 0.35, 0.0, 0.05}, {}, false, false, 0.0, 1e9, false, 0.05);
+    const auto s_on = p44_on->step_edge_arc(r_str_edge, false, false, VehiclePose2D{true, 0.02, 0.0, 0.0, 0.35, 0.0, 0.05}, {}, false, false, 0.0, 1e9, false, 0.05);
+    CHECK(std::abs(s_off.chosen_kappa - s_on.chosen_kappa) < 1e-9);
+    const auto k_off = p44_off->step_edge_arc(r_sh_edge, false, false, VehiclePose2D{true, 0.05, 0.0, 0.0, 0.35, 0.0, 0.10}, {}, false, false, 0.0, 1e9, false, 0.10);
+    const auto k_on = p44_on->step_edge_arc(r_sh_edge, false, false, VehiclePose2D{true, 0.05, 0.0, 0.0, 0.35, 0.0, 0.10}, {}, false, false, 0.0, 1e9, false, 0.10);
+    CHECK(std::abs(k_on.chosen_kappa) > std::abs(k_off.chosen_kappa) + 0.10);
+  }
 }
 
 }  // namespace

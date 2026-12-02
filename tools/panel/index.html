@@ -1048,6 +1048,11 @@
               双路星海取景窗
             </span>
             <span class="recpill" id="recLivePill">● REC 00:00</span>
+            <div class="seg-pills" id="forkBranchSwitch" title="岔路/环岛手动选道（未发车时一键写入当前地图 YAML 并重启巡线生效）">
+              <button class="seg-pill active" data-branch="0" type="button">岔路自动</button>
+              <button class="seg-pill" data-branch="-1" type="button">强走左道</button>
+              <button class="seg-pill" data-branch="1" type="button">强走右道</button>
+            </div>
             <div class="seg-pills" id="camLayoutPills">
               <button class="seg-pill active" data-clayout="both">双屏并排</button>
               <button class="seg-pill" data-clayout="debug">专注巡线</button>
@@ -2263,7 +2268,58 @@ function syncTopActionButtons(d){
     p.classList.toggle('active', isCur);
     p.disabled = isRun || restarting;
   });
+  syncForkBranchPills(null, isRun || restarting);
   refreshRecMapWarn(activeMap, isRun);
+}
+
+let activeManualBranch = 0;
+function syncForkBranchPills(val, locked){
+  if(val !== null && val !== undefined && Number.isFinite(Number(val))){
+    activeManualBranch = Number(val);
+  }
+  const isDis = (locked !== undefined) ? !!locked : (lastLocked === true || restarting);
+  document.querySelectorAll('#forkBranchSwitch .seg-pill').forEach(p=>{
+    const bv = Number(p.dataset.branch);
+    p.classList.toggle('active', bv === activeManualBranch);
+    p.disabled = isDis;
+  });
+}
+
+async function setForkManualBranch(val){
+  if(lastLocked === true || restarting) return;
+  const activeMap = runningMap || ($('mapSel') && $('mapSel').value) || 'finals_fork';
+  const branchVal = Number(val);
+  syncForkBranchPills(branchVal, true);
+  try{
+    const r = await fetch('/api/params',{
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({map: activeMap, values: {line_follower_node: {fork_manual_branch: branchVal}}}),
+    });
+    const d = await r.json();
+    if(!d.ok){ toast('选道保存失败：'+(d.error||d.msg), true); syncForkBranchPills(null, lastLocked === true || restarting); return; }
+    if($('mapSel') && $('mapSel').value === activeMap){
+      const row = document.querySelector('#params .row[data-key="fork_manual_branch"]');
+      if(row){
+        const inp = row.querySelector('input[type="number"]');
+        const slider = row.querySelector('input[type="range"]');
+        const sv = String(branchVal);
+        if(inp) inp.value = sv;
+        if(slider) slider.value = sv;
+        row.dataset.orig = sv;
+        row.classList.remove('dirty');
+        dirty = !!document.querySelector('#params .row.dirty');
+        updateTabDirtyDots();
+        updateButtons();
+      }
+    }
+    const label = branchVal < 0 ? '强走左道' : (branchVal > 0 ? '强走右道' : '岔路自动');
+    await restartProc('follow', `选道 → ${label}`);
+  }catch(e){
+    toast('选道切换异常：' + e, true);
+  }finally{
+    syncForkBranchPills(null, lastLocked === true || restarting);
+  }
 }
 
 function refreshRecMapWarn(mapOverride, isRunOverride){
@@ -2485,6 +2541,10 @@ async function loadParams(map){
   markPending();
   updateTabDirtyDots();
   $('memo').textContent = '已加载';
+  const fbRow = document.querySelector('#params .row[data-key="fork_manual_branch"]');
+  if(fbRow && (!runningMap || map === runningMap)){
+    syncForkBranchPills(parseInt(fbRow.dataset.orig || '0', 10), lastLocked===true || restarting);
+  }
   setLocked(lastLocked===true, true);
 }
 
@@ -2566,6 +2626,10 @@ async function saveParams(thenRestart){
     row.dataset.orig = row.dataset.type==='bool' ? String(inp.checked)
                      : (row.dataset.type==='enum' ? String(inp.value) : String(parseFloat(inp.value)));
   });
+  const fbRowSaved = document.querySelector('#params .row[data-key="fork_manual_branch"]');
+  if(fbRowSaved && (!runningMap || map === runningMap)){
+    syncForkBranchPills(parseInt(fbRowSaved.dataset.orig || '0', 10), lastLocked===true || restarting);
+  }
   markPending();
   updateButtons();
   if(thenRestart){
@@ -2791,6 +2855,9 @@ $('btnStartToggle').addEventListener('click',async()=>{
 });
 document.querySelectorAll('#topMapSwitch .map-pill').forEach(btn=>{
   btn.addEventListener('click', ()=> switchRunningMap(btn.dataset.map));
+});
+document.querySelectorAll('#forkBranchSwitch .seg-pill').forEach(btn=>{
+  btn.addEventListener('click', ()=> setForkManualBranch(btn.dataset.branch));
 });
 $('btnSwitchMap').addEventListener('click', ()=> switchRunningMap($('mapSel').value));
 

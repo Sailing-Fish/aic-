@@ -409,6 +409,8 @@ class TestPanelAndTelemetry(unittest.TestCase):
             "straight_obstacle_speed_mps", "enable_obs_realign_reverse",
             "obs_realign_trigger_dist_m", "obs_realign_lat_margin_m",
             "enable_curve_cone_tactical_reverse", "curve_cone_tactical_rev_dist_m",
+            "enable_curve_cone_inner_guard", "enable_sharp_curve_agile_steer",
+            "fork_manual_branch",
             "fork_digit_overshoot_m",
             "yellow_h_low", "yellow_h_high", "yellow_s_min", "yellow_v_min",
             "red_h_low_1", "red_h_high_1", "red_h_low_2", "red_h_high_2",
