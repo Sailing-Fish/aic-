@@ -1214,9 +1214,9 @@ void BevDwaPlanner::apply_digit_bias_to_corridor(
   double d_plat_end = 0.0;
   double d_out_end = 0.0;
   if (is_fork_capture) {
-    // Eliminate narrow-throat flat-clip Z-jag by ramping smoothly from bumper (d=0.02) to digit!
-    d_in_start = 0.02;
-    d_plat_start = std::max(0.10, target.d_bumper_m - 0.04);
+    // Ramp smoothly out of the narrow straight throat onto the winning digit without snapping at yellow line
+    d_in_start = clamp_d(target.d_bumper_m - 0.20, 0.04, 0.14);
+    d_plat_start = std::max(d_in_start + 0.10, target.d_bumper_m - 0.02);
     d_plat_end = 10.0;
     d_out_end = 10.0;
   } else {
@@ -1879,9 +1879,17 @@ bool BevDwaPlanner::try_pre_collision_obs_realign(
   EgoObstacleSlot * imminent_slot = nullptr;
   double best_imminent_d_min = 1e9;
   const double path_lat_half = r_car + config_.obs_realign_lat_margin_m + 0.015;
+  const double curve_k_mag = std::max(
+    std::abs(kappa_star),
+    std::max(std::abs(edge_res.kappa_near), std::abs(edge_res.kappa_far)));
+  const bool in_tight_curve = (curve_k_mag > 0.85);
+  const double eff_trigger_dist =
+    config_.obs_realign_trigger_dist_m + (in_tight_curve ? 0.025 : 0.0);
+  const double eff_extra_lat = in_tight_curve ? 0.008 : 0.0;
 
   for (auto & s : ego_obstacles_) {
-    if (!s.confirmed || s.miss_frames > 3) {
+    const int max_miss_allowed = (s.d_center_m < 0.28) ? 14 : 3;
+    if (!s.confirmed || s.miss_frames > max_miss_allowed) {
       continue;
     }
     const double d_min = s.d_center_m - s.half_len_m;
@@ -1891,8 +1899,8 @@ bool BevDwaPlanner::try_pre_collision_obs_realign(
     if (d_min > -0.02 && y_max > -path_lat_half && y_min < path_lat_half) {
       nearest_in_path_d_min = std::min(nearest_in_path_d_min, d_min);
     }
-    if (d_min >= 0.01 && d_min <= config_.obs_realign_trigger_dist_m &&
-      arc_hits_obs(d_min, d_max, y_min, y_max, k_eff, 0.0))
+    if (d_min >= -0.02 && d_min <= eff_trigger_dist &&
+      arc_hits_obs(d_min, d_max, y_min, y_max, k_eff, eff_extra_lat))
     {
       if (d_min < best_imminent_d_min) {
         best_imminent_d_min = d_min;
@@ -2265,9 +2273,9 @@ BevDwaPlanResult BevDwaPlanner::step_edge_arc(
     const bool is_rb_phase =
       (phase_ == TopologyPhase::RB1_ACTIVE) || (phase_ == TopologyPhase::RB2_ACTIVE);
     // In roundabout throats, the blue island ahead makes straight_free_len_m naturally short:
-    // keep Stage-1 digit alignment alive until we roll onto the digit OR island closes < 0.14m!
+    // keep Stage-1 digit alignment alive until we roll onto the digit OR island closes < 0.12m!
     const bool throat_closing = is_rb_phase ?
-      (straight_free_len_m < 0.14 && fork_digit_d_m_ < 0.10) :
+      (straight_free_len_m < 0.12 && fork_digit_d_m_ < -0.02) :
       (straight_free_len_m < 0.24 && fork_digit_d_m_ > 0.14);
     if (rolled_past || max_arc_reached || throat_closing || obs_blocks_fork_digit) {
       fork_digit_capture_active_ = false;
@@ -2365,7 +2373,14 @@ BevDwaPlanResult BevDwaPlanner::step_edge_arc(
   apply_digit_bias_to_corridor(
     locked_digits, apply_digit_this_frame, res.corridor_slices, hud_hit_digit, hud_digit_shift_m,
     Ld, fork_digit_capture_active_);
-  if (hud_hit_digit > 0 || fork_digit_capture_active_) {
+  if (fork_digit_capture_active_) {
+    if (!res.has_near_obstacle) {
+      Ld = clamp_d(fork_digit_d_m_, 0.22, 0.30);
+    } else {
+      Ld = std::min(Ld, 0.22);
+    }
+    smooth_corridor_centerline(res.corridor_slices);
+  } else if (hud_hit_digit > 0) {
     Ld = std::min(Ld, 0.20);
     smooth_corridor_centerline(res.corridor_slices);
   }
@@ -2535,11 +2550,14 @@ BevDwaPlanResult BevDwaPlanner::step_edge_arc(
   }
   // Seamless roundabout Stage-1->Stage-2 swing-out once winning digit is under the bumper
   if ((phase_ == TopologyPhase::RB1_ACTIVE || phase_ == TopologyPhase::RB2_ACTIVE) &&
-    fork_digit_capture_active_ && fork_digit_d_m_ <= 0.10 && committed_branch_ != 0 &&
-    !res.has_near_obstacle && std::abs(kappa_cmd) < 0.90)
+    fork_digit_capture_active_ && committed_branch_ != 0 && !res.has_near_obstacle)
   {
-    const double nom_rb_kappa = (committed_branch_ < 0) ? +1.25 : -1.25;
-    kappa_cmd = 0.55 * kappa_cmd + 0.45 * nom_rb_kappa;
+    if (fork_digit_d_m_ > 0.04) {
+      kappa_cmd = clamp_d(kappa_cmd, -1.35, 1.35);
+    } else if (fork_digit_d_m_ <= -0.04 && std::abs(kappa_cmd) < 0.90) {
+      const double nom_rb_kappa = (committed_branch_ < 0) ? +1.25 : -1.25;
+      kappa_cmd = 0.55 * kappa_cmd + 0.45 * nom_rb_kappa;
+    }
   }
   if (phase_ == TopologyPhase::FORK_RIGHT_ENTER && committed_branch_ > 0 &&
     !fork_digit_capture_active_ && !res.has_near_obstacle &&

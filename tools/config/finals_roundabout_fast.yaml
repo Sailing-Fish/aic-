@@ -217,8 +217,8 @@ line_follower_node:
     no_entry_speed_mps: 0.34
     straight_obstacle_speed_mps: 0.54
     enable_obs_realign_reverse: true
-    obs_realign_trigger_dist_m: 0.11
-    obs_realign_lat_margin_m: 0.002
+    obs_realign_trigger_dist_m: 0.12
+    obs_realign_lat_margin_m: 0.006
     fork_outer_branch: 0
     fork_outer_time_penalty_s: 0.0
     fork_min_votes: 2
@@ -233,8 +233,8 @@ line_follower_node:
     digit_max_kappa: 1.75
     obs_digit_sep_m: 0.15
     enable_fork_digit_capture: true
-    fork_digit_overshoot_m: 0.06
-    fork_digit_max_dist_m: 0.45
+    fork_digit_overshoot_m: 0.13
+    fork_digit_max_dist_m: 0.58
     fork_digit_max_shift_m: 0.12
     yellow_digit_gate_dist_m: 0.42
     crc_yellow_pad_y_px: 0.0

@@ -406,7 +406,9 @@ class TestPanelAndTelemetry(unittest.TestCase):
             "enable_semantic_hole_fill",
             "enable_cv_red_fallback", "allow_dual_digit_cover",
             "yellow_roi_bottom_ratio", "rear_axle_to_bumper_m",
-            "bev_centerline_bias", "bev_memory_ttl_sec",
+            "straight_obstacle_speed_mps", "enable_obs_realign_reverse",
+            "obs_realign_trigger_dist_m", "obs_realign_lat_margin_m",
+            "fork_digit_overshoot_m",
             "yellow_h_low", "yellow_h_high", "yellow_s_min", "yellow_v_min",
             "red_h_low_1", "red_h_high_1", "red_h_low_2", "red_h_high_2",
             "red_s_min", "red_v_min", "red_cone_area_ratio_threshold",
@@ -472,22 +474,23 @@ class TestPanelAndTelemetry(unittest.TestCase):
                 by_tier[g["tier"]].add(it["key"])
 
         for core_key in ("target_speed", "bev_max_lat_accel_mps2", "max_yaw_rate",
-                         "bev_control_latency_s", "bev_rollout_horizon_m", "bev_imu_yaw_kp",
-                         "enable_clear_path_speed", "clear_straight_speed",
-                         "bev_wheelbase_m", "bev_kappa_max_left",
-                         "bev_kappa_max_right", "bev_steer_launch_v_floor",
-                         "bev_memory_ttl_sec", "bev_centerline_bias",
+                         "pp_lookahead_base_m", "pp_lookahead_speed_gain", "pp_curv_ff_gain",
+                         "edge_max_dk_rate", "enable_clear_path_speed", "clear_straight_speed",
+                         "straight_obstacle_speed_mps", "enable_obs_realign_reverse",
+                         "obs_realign_trigger_dist_m", "obs_realign_lat_margin_m",
+                         "enable_fork_digit_capture", "fork_digit_overshoot_m",
+                         "fork_digit_max_dist_m", "fork_digit_max_shift_m",
                          "border_margin_m", "cone_margin_m", "no_entry_margin_m",
                          "obstacle_speed_mps", "no_entry_speed_mps",
-                         "detection_timeout_sec",
                          "yellow_bumper_margin_m", "yellow_s_min", "yellow_v_min",
                          "enable_anti_stall_escape", "finish_min_cum_yaw_rad",
                          "fork_outer_branch", "fork_outer_time_penalty_s", "fork_min_votes"):
             self.assertIn(core_key, by_tier["bev_core"], f"Missing BEV key: {core_key}")
 
-        for b_key in ("yellow_roi_bottom_ratio", "crc_yellow_pad_y_px", "enable_brake_adaptation"):
-            self.assertIn(b_key, by_tier["calibration"])
-        self.assertIn("rear_axle_to_bumper_m", by_tier["bev_core"])
+        for cal_key in ("yellow_roi_bottom_ratio", "crc_yellow_pad_y_px", "enable_brake_adaptation",
+                        "rear_axle_to_bumper_m", "bev_wheelbase_m", "bev_kappa_max_left",
+                        "bev_kappa_max_right", "detection_timeout_sec"):
+            self.assertIn(cal_key, by_tier["calibration"], f"Missing calibration key: {cal_key}")
 
         lane_seg_spec = params_schema.find("line_follower_node", "lane_seg_mode")
         self.assertEqual(lane_seg_spec[3], ["relative_border", "hybrid", "legacy_hsv"])
@@ -505,14 +508,18 @@ class TestPanelAndTelemetry(unittest.TestCase):
              "red_s_min", "red_v_min", "red_cone_area_ratio_threshold"],
         )
 
-        # No deleted legacy keys remain in schema
+        # No deleted legacy keys or dead DWA keys remain in schema
         all_keys = by_tier["bev_core"] | by_tier["calibration"]
         for removed in ("seg1_target_speed", "seg2_start_count", "planner_mode",
                         "enable_red_filter", "enable_soft_red_avoidance",
                         "enable_detection_override", "turn_duration",
                         "yellow_area_ratio_threshold", "yellow_permanent_count",
                         "bev_planner_mode", "enable_cbf_shield", "enable_obstacle_memory",
-                        "clear_preview_dist_m", "active_decel_kp", "corridor_kp_y"):
+                        "clear_preview_dist_m", "active_decel_kp", "corridor_kp_y",
+                        "bev_control_latency_s", "bev_rollout_horizon_m", "bev_centerline_bias",
+                        "bev_memory_ttl_sec", "forward_memory_ttl_sec", "steering_controller_mode",
+                        "use_white_filter", "white_s_max", "white_v_min",
+                        "bev_imu_yaw_kp", "bev_steer_launch_v_floor"):
             self.assertNotIn(removed, all_keys)
 
     def test_b6_explicit_final_stop_ignores_long_temp_yellow_stop(self):
@@ -937,8 +944,8 @@ class TestPanelAndTelemetry(unittest.TestCase):
                 ok_p1, msg_p1 = panel_server.apply_preset("finals_fork", "run2_fast")
                 self.assertTrue(ok_p1, msg_p1)
                 kv1 = {it["key"]: it["value"] for g in panel_server.load_params("finals_fork")["groups"] for it in g["items"]}
-                self.assertAlmostEqual(kv1["clear_straight_speed"], 0.78, places=6)
-                self.assertAlmostEqual(kv1["max_accel_mps2"], 1.20, places=6)
+                self.assertAlmostEqual(kv1["clear_straight_speed"], 0.84, places=6)
+                self.assertAlmostEqual(kv1["max_accel_mps2"], 1.40, places=6)
 
                 ok_p2, msg_p2 = panel_server.apply_preset("finals_fork", "legacy_compat")
                 self.assertTrue(ok_p2, msg_p2)
@@ -1041,14 +1048,15 @@ class TestPanelAndTelemetry(unittest.TestCase):
                 panel_server.LOGROOT = orig_logroot
                 panel_server.STATE_DIR = orig_state_dir
 
-        # 3. Panel HTML surfaces the BEV whitebox HUD with graceful '--' fallback & preset UI
+        # 3. Panel HTML surfaces the cleaned Edge-Arc HUD & removes obsolete preset/DWA UI clutter
         html = (REPO_ROOT / "tools" / "panel" / "index.html").read_text(encoding="utf-8")
         for token in (
-            "bevHud", "bevHudPhase", "bevHudKappa", "bevHudSafe", "bevHudArc",
-            "bevCostBars", "bevHudDigits", "bevHudFlags", "bevCompassArrow",
-            "d.bev", "presetSel", "btnApplyPreset",
+            "bevHud", "bevHudPhase", "bevHudKappa", "bevHudSafe", "bevHudCap",
+            "bevHudDigits", "bevHudFlags", "bevCompassArrow", "d.bev",
         ):
             self.assertIn(token, html, f"Missing UI hook '{token}' in tools/panel/index.html")
+        for removed_ui in ("presetSel", "btnApplyPreset", "bevCostBars", "bevHudArc", "两段式轨迹规划"):
+            self.assertNotIn(removed_ui, html, f"Obsolete UI hook '{removed_ui}' still in index.html")
 
 
 class TestSimulatorFixesAndPerturbations(unittest.TestCase):

@@ -2515,6 +2515,100 @@ void test_edge_lane_tracker_and_arc_solver()
       CHECK(rr_off.mode_tag != "edge_obs_rev");
     }
   }
+
+  // 40) Blind-zone obs_realign dead-reckoning & roundabout delayed RB swing-out / full digit capture
+  {
+    // 40a) Confirmed close cone (d_min=0.18->0.11m) that vanishes into bumper blind zone for 8 frames
+    //      MUST still trigger edge_obs_rev, while a far disappearing cone (d_center>=0.32, miss=5) does NOT.
+    BevDwaConfig c40a{};
+    c40a.steering_controller_mode = "edge_arc";
+    c40a.enable_obs_realign_reverse = true;
+    c40a.obs_realign_trigger_dist_m = 0.14;
+    c40a.obs_realign_lat_margin_m = 0.010;
+    auto p40a = std::make_unique<BevDwaPlanner>(c40a);
+    p40a->reset(0.0, VehiclePose2D{true, 0.0, 0.0, 0.0, 0.25, 0.0, 0.0});
+    line_follower::EdgeObstacleBox blind_cone{0.18, 0.26, -0.05, +0.05, false, false};
+    for (int f = 1; f <= 2; ++f) {
+      VehiclePose2D pf{true, 0.01 * f, 0.0, 0.0, 0.25, 0.0, 0.03 * f};
+      p40a->begin_edge_frame(pf, 0.03 * f);
+      p40a->update_ego_obstacle_queue({blind_cone}, 0.0, rs);
+      p40a->step_edge_arc(rs, true, false, pf, {}, false, false, 0.0, 1e9, false, 0.03 * f, 0.0, true);
+    }
+    bool triggered_blind = false;
+    for (int m = 1; m <= 9; ++m) {
+      const double t_m = 0.06 + 0.03 * m;
+      VehiclePose2D pm{true, 0.02 + 0.01 * m, 0.0, 0.0, 0.25, 0.0, t_m};
+      p40a->begin_edge_frame(pm, t_m);
+      p40a->update_ego_obstacle_queue({}, 0.0, rs);
+      const auto rm = p40a->step_edge_arc(
+        rs, true, false, pm, {}, false, false, 0.0, 1e9, false, t_m, 0.0, true);
+      if (rm.mode_tag == "edge_obs_rev") {
+        triggered_blind = true;
+        break;
+      }
+    }
+    CHECK(triggered_blind);
+
+    auto p40_far = std::make_unique<BevDwaPlanner>(c40a);
+    p40_far->reset(0.0, VehiclePose2D{true, 0.0, 0.0, 0.0, 0.25, 0.0, 0.0});
+    line_follower::EdgeObstacleBox far_cone{0.42, 0.50, -0.05, +0.05, false, false};
+    for (int f = 1; f <= 2; ++f) {
+      VehiclePose2D pf{true, 0.01 * f, 0.0, 0.0, 0.25, 0.0, 0.03 * f};
+      p40_far->begin_edge_frame(pf, 0.03 * f);
+      p40_far->update_ego_obstacle_queue({far_cone}, 0.0, rs);
+      p40_far->step_edge_arc(rs, true, false, pf, {}, false, false, 0.0, 1e9, false, 0.03 * f, 0.0, true);
+    }
+    for (int m = 1; m <= 6; ++m) {
+      const double t_m = 0.06 + 0.03 * m;
+      VehiclePose2D pm{true, 0.02 + 0.02 * m, 0.0, 0.0, 0.25, 0.0, t_m};
+      p40_far->begin_edge_frame(pm, t_m);
+      p40_far->update_ego_obstacle_queue({}, 0.0, rs);
+      const auto rf = p40_far->step_edge_arc(
+        rs, true, false, pm, {}, false, false, 0.0, 1e9, false, t_m, 0.0, true);
+      CHECK(rf.mode_tag != "edge_obs_rev");
+    }
+
+    // 40b) Roundabout RB1_ACTIVE full digit capture: gentler throat curvature on approach,
+    //      stays in Stage-1 across d=+0.06m, and releases Stage-2 past -0.14m overshoot!
+    BevDwaConfig c40b{};
+    c40b.track_mode = "roundabout";
+    c40b.steering_controller_mode = "edge_arc";
+    c40b.fork_min_votes = 2;
+    c40b.enable_fork_digit_capture = true;
+    c40b.fork_digit_overshoot_m = 0.13;
+    c40b.fork_digit_max_dist_m = 0.58;
+    c40b.fork_digit_max_shift_m = 0.12;
+    auto p40b = std::make_unique<BevDwaPlanner>(c40b);
+    p40b->reset(0.0, VehiclePose2D{true, 0.0, 0.0, 0.0, 0.22, 0.0, 0.0});
+    GroundDetection rb_l{SemanticObjectType::BONUS_DIGIT, 3, 0.90, 0.30, +0.12, 0.04, 0.04, 1, 0.1};
+    GroundDetection rb_r{SemanticObjectType::BONUS_DIGIT, 8, 0.92, 0.30, -0.12, 0.04, 0.04, 2, 0.1};
+    p40b->update_fork_votes({rb_l, rb_r}, true);
+    p40b->update_fork_votes({rb_l, rb_r}, true);
+    CHECK(p40b->finalize_fork_decision() == +1);
+    CHECK(p40b->phase() == line_follower::TopologyPhase::RB1_ACTIVE);
+
+    line_follower::EdgeLaneResult rb_throat = rs;
+    rb_throat.measured_lane_width_m = 0.64;
+    rb_throat.far_lane_width_m = 0.72;
+    rb_throat.straight_free_len_m = 0.18;
+    const auto r_app = p40b->step_edge_arc(
+      rb_throat, false, false, VehiclePose2D{true, 0.02, 0.0, 0.0, 0.22, 0.0, 0.15},
+      {}, false, false, 0.0, 1e9, false, 0.15);
+    CHECK(r_app.fork_digit_capture_active);
+    CHECK(std::abs(r_app.chosen_kappa) <= 1.36);
+
+    const auto r_front = p40b->step_edge_arc(
+      rb_throat, false, false, VehiclePose2D{true, 0.24, 0.0, 0.0, 0.22, 0.0, 0.25},
+      {}, false, false, 0.0, 1e9, false, 0.25);
+    CHECK(r_front.fork_digit_capture_active);
+    CHECK(r_front.mode_tag == "edge_fork_dig");
+
+    const auto r_rel = p40b->step_edge_arc(
+      rb_throat, false, false, VehiclePose2D{true, 0.45, 0.0, 0.0, 0.22, 0.0, 0.35},
+      {}, false, false, 0.0, 1e9, false, 0.35);
+    CHECK(!r_rel.fork_digit_capture_active);
+    CHECK(p40b->active_branch_bias() == +1);
+  }
 }
 
 }  // namespace
