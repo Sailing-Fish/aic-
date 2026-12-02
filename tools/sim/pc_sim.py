@@ -186,7 +186,7 @@ class SimConfig:
     explicit_props: Optional[Union[List[Dict[str, Any]], Dict[str, Any]]] = None
     start_pose: Optional[Union[Dict[str, Any], Sequence[float]]] = None
     # Vehicle dynamics & domain randomization
-    wheelbase_m: float = 0.1395
+    wheelbase_m: float = 0.142
     max_steer_deg: float = 21.0
     tau_speed: float = 0.61
     tau_steer: float = 0.26
@@ -200,7 +200,7 @@ class SimConfig:
     latency_ms: float = 0.0
     latency_jitter_ms: float = 0.0
     # Camera / lighting
-    cam_offset_mm: float = 120.0
+    cam_offset_mm: float = 140.0
     blur: float = 0.0
     gain: float = 1.0
     color_cast: Optional[Union[str, Sequence[float]]] = None

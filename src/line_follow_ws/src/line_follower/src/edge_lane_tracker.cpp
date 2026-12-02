@@ -611,6 +611,7 @@ void EdgeLaneTracker::set_config(const EdgeLaneConfig & cfg)
   cfg_.edge_dark_ratio = clamp_d(cfg_.edge_dark_ratio, 0.25, 0.85);
   cfg_.red_wall_margin = clamp_i(cfg_.red_wall_margin, 15, 140);
   cfg_.nominal_lane_width_m = clamp_d(cfg_.nominal_lane_width_m, 0.25, 0.80);
+  cfg_.rear_axle_to_bumper_m = clamp_d(cfg_.rear_axle_to_bumper_m, 0.05, 0.35);
   cfg_.cone_bypass_lead_in_m = clamp_d(cfg_.cone_bypass_lead_in_m, 0.12, 0.60);
   cfg_.cone_bypass_hold_after_m = clamp_d(cfg_.cone_bypass_hold_after_m, 0.05, 0.45);
   cfg_.cone_bypass_decay_rate_mps = clamp_d(cfg_.cone_bypass_decay_rate_mps, 0.10, 1.50);
@@ -2014,7 +2015,9 @@ void EdgeLaneTracker::evaluate_and_truncate_dead_end_yellow(
     io_result.edge_dead_end_ahead || (truncated_after_yellow && io_result.black_yellow_ratio >= 0.22);
 
   // Truncate & straighten any white-gap bend between yellow line and finish black border
-  if (io_result.edge_dead_end_ahead && d_yel > 0.04 && io_result.centerline.size() >= 3U) {
+  if (io_result.edge_dead_end_ahead && d_yel > 0.04 && io_result.centerline.size() >= 3U &&
+    std::abs(io_result.heading_err_rad) < 0.26 && std::abs(io_result.kappa_near) < 0.70)
+  {
     const double d_anchor_cap = std::max(0.18, d_yel - 0.08);
     size_t anchor_end = 0;
     for (size_t i = 0; i < io_result.centerline.size(); ++i) {
@@ -2077,6 +2080,7 @@ void EdgeLaneTracker::apply_red_obstacles(
   }
 
   const double r_car = 0.5 * cfg_.car_width_m;
+  const double L_r = std::max(0.05, cfg_.rear_axle_to_bumper_m);
   const size_t n = io_result.centerline.size();
 
   double base_kappa = io_result.kappa_road;
@@ -2106,7 +2110,8 @@ void EdgeLaneTracker::apply_red_obstacles(
   std::vector<double> lateral_shift(n, 0.0);
 
   for (const auto & obs : sorted) {
-    if (obs.d_max < -0.18 || obs.d_min > 0.85) {
+    const double d_max_keep_floor = obs.is_no_entry ? -(L_r + 0.06) : -0.18;
+    if (obs.d_max < d_max_keep_floor || obs.d_min > 0.85) {
       continue;
     }
     const double d_mid = 0.5 * (obs.d_min + obs.d_max);
@@ -2258,7 +2263,13 @@ void EdgeLaneTracker::apply_red_obstacles(
       std::min(cfg_.cone_bypass_lead_in_m, 0.22) : cfg_.cone_bypass_lead_in_m;
     const double d_in_start = std::max(obs.d_min - eff_lead_in, prev_obs_d_max + 0.08);
     const double d_hold_start = obs.d_min - 0.04;
-    const double d_hold_end = obs.d_max + cfg_.cone_bypass_hold_after_m;
+    const double eff_hold_after = obs.is_no_entry ?
+      std::max(cfg_.cone_bypass_hold_after_m, L_r + 0.22) :
+      cfg_.cone_bypass_hold_after_m;
+    double d_hold_end = obs.d_max + eff_hold_after;
+    if (obs.is_no_entry) {
+      d_hold_end = std::max(d_hold_end, 0.26);
+    }
     const double d_out_end = d_hold_end + 0.14;
 
     for (size_t i = 0; i < n; ++i) {
@@ -2303,7 +2314,9 @@ void EdgeLaneTracker::apply_red_obstacles(
       }
 
       const double cand_y = clamp_d(cp.y_m + w_env * shift_ref, bypass_safe_r, bypass_safe_l);
-      if (cp.d_m >= obs.d_min - 0.10 && cp.d_m <= obs.d_max + 0.14) {
+      const double hard_guard_end = obs.is_no_entry ?
+        std::max(obs.d_max + 0.14, d_hold_end) : (obs.d_max + 0.14);
+      if (cp.d_m >= obs.d_min - 0.10 && cp.d_m <= hard_guard_end) {
         if (pass_side > 0) {
           cp.y_safe_right = std::max(
             cp.y_safe_right, std::min(cp.y_safe_left, cp.y_m + obs_rel_edge + r_car + 0.01));

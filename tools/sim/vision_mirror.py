@@ -2569,7 +2569,7 @@ class VisionFrontend:
         red_mask = cv2.bitwise_or(mask1, mask2)
         red_mask = cv2.bitwise_and(red_mask, lane_span_mask)
 
-        # 3) Mask out YOLO digit/yellow boxes (±4px)
+        # 3) Mask out YOLO digit/yellow boxes (±4px) + pale-pink proportional fringe
         for ex_x, ex_y, ex_w, ex_h in exclude_rects:
             x1 = _clamp_int(int(ex_x) - 4, 0, roi_w)
             x2 = _clamp_int(int(ex_x + ex_w) + 4, 0, roi_w)
@@ -2577,6 +2577,18 @@ class VisionFrontend:
             y2 = _clamp_int(int(ex_y + ex_h) - roi_top + 4, 0, roi_h)
             if x2 > x1 and y2 > y1:
                 red_mask[y1:y2, x1:x2] = 0
+            pad_x = _clamp_int(int(ex_w) // 6, 3, 6)
+            pad_y = _clamp_int(int(ex_h) // 6, 3, 6)
+            hx1 = _clamp_int(int(ex_x) - pad_x, 0, roi_w)
+            hx2 = _clamp_int(int(ex_x + ex_w) + pad_x, 0, roi_w)
+            hy1 = _clamp_int(int(ex_y) - roi_top - pad_y, 0, roi_h)
+            hy2 = _clamp_int(int(ex_y + ex_h) - roi_top + pad_y, 0, roi_h)
+            if hx2 > hx1 and hy2 > hy1:
+                h_patch = hsv[hy1:hy2, hx1:hx2]
+                b_patch = roi_bgr[hy1:hy2, hx1:hx2]
+                rb_diff = b_patch[:, :, 2].astype(np.int16) - b_patch[:, :, 0].astype(np.int16)
+                pink_fringe = (h_patch[:, :, 2] >= 155) & ((h_patch[:, :, 1] < 145) | (rb_diff < 75))
+                red_mask[hy1:hy2, hx1:hx2][pink_fringe] = 0
 
         # 4) Open (3x3) + Close (11x9) morphology
         k_open = cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3))
@@ -2659,6 +2671,16 @@ class VisionFrontend:
             fill_ratio = float(raw_red_px) / max(1.0, float(rw * rh))
             aspect_hw = float(rh) / max(1.0, float(rw))
             is_tall_cone = (aspect_hw >= 0.65) or (ry <= 4 and rh >= 35)
+            if (not is_tall_cone) and raw_red_px >= 6:
+                sub_mask = raw_red_clean[ry : ry + rh, rx : rx + rw] > 0
+                if np.any(sub_mask):
+                    sub_hsv = hsv[ry : ry + rh, rx : rx + rw][sub_mask]
+                    sub_bgr = roi_bgr[ry : ry + rh, rx : rx + rw][sub_mask]
+                    mean_s = float(np.mean(sub_hsv[:, 1]))
+                    mean_v = float(np.mean(sub_hsv[:, 2]))
+                    mean_rb = float(np.mean(sub_bgr[:, 2].astype(np.float32) - sub_bgr[:, 0].astype(np.float32)))
+                    if mean_v >= 165.0 and mean_s < 145.0 and mean_rb < 68.0:
+                        continue
             looks_no_entry = (not is_tall_cone) and (aspect_hw < 0.48) and (
                 (fill_ratio < 0.45 and rw >= 20)
                 or (est_width_m > 0.165 and fill_ratio < 0.60)

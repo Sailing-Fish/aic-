@@ -1599,7 +1599,7 @@ void BevDwaPlanner::update_ego_obstacle_queue(
   std::vector<EgoObstacleSlot> keep;
   keep.reserve(ego_obstacles_.size());
   for (const auto & s : ego_obstacles_) {
-    const double rear_bumper_limit = -(L_r + 0.08);
+    const double rear_bumper_limit = s.is_no_entry ? -(L_r + 0.10) : -(L_r + 0.08);
     if ((s.d_center_m + s.half_len_m) < rear_bumper_limit) {
       continue;
     }
@@ -1617,10 +1617,12 @@ void BevDwaPlanner::update_ego_obstacle_queue(
 std::vector<EdgeObstacleBox> BevDwaPlanner::active_ego_obstacles() const
 {
   const double L_r = std::max(0.05, config_.rear_axle_to_bumper_m);
-  const double rear_keep_limit = -(L_r + 0.06);
+  const double cone_rear_keep = -(L_r + 0.06);
+  const double no_entry_rear_keep = -(L_r + 0.08);
   std::vector<EdgeObstacleBox> out;
   out.reserve(ego_obstacles_.size());
   for (const auto & s : ego_obstacles_) {
+    const double rear_keep_limit = s.is_no_entry ? no_entry_rear_keep : cone_rear_keep;
     if ((!s.confirmed && s.miss_frames > 0) || (s.d_center_m + s.half_len_m) < rear_keep_limit) {
       continue;
     }
@@ -2363,6 +2365,7 @@ BevDwaPlanResult BevDwaPlanner::step_edge_arc(
     clamp_d(w_meas / v_meas, -k_right, k_left) :
     clamp_d(prev_kappa_, -k_right, k_left);
 
+  const bool in_fork_s_curve = (phase_ == TopologyPhase::FORK_S_CURVE);
   double Ld = clamp_d(
     config_.pp_lookahead_base_m + config_.pp_lookahead_speed_gain * std::max(0.0, v_meas),
     config_.pp_lookahead_min_m, config_.pp_lookahead_max_m);
@@ -2370,6 +2373,14 @@ BevDwaPlanResult BevDwaPlanner::step_edge_arc(
     Ld = std::min(Ld, 0.22);
   } else if (std::abs(clean_k_near) > 0.85) {
     Ld = std::min(Ld, 0.25);
+  }
+  if (in_fork_s_curve) {
+    const bool s_inflection = (clean_k_near * clean_k_far < -0.35);
+    const bool s_exit_straight =
+      (std::abs(clean_k_near) > 1.05) && (std::abs(clean_k_far) < 0.60 * std::abs(clean_k_near));
+    if (s_inflection || s_exit_straight || std::abs(clean_k_near) > 1.35) {
+      Ld = std::max(config_.pp_lookahead_min_m, std::min(Ld, 0.17));
+    }
   }
 
   res.corridor_slices = edge_res.corridor_slices;
@@ -2476,6 +2487,29 @@ BevDwaPlanResult BevDwaPlanner::step_edge_arc(
         }
       }
     }
+  }
+
+  // Strictly isolated FORK_S_CURVE Late-Apex / rear-axle off-tracking outward bias:
+  // delays apex turn-in so the rear wheel stays cleanly off the inside black border & exit tape.
+  if (in_fork_s_curve && edge_res.valid && has_target && !res.has_near_obstacle &&
+    hud_hit_digit == 0 && !fork_digit_capture_active_ && std::abs(clean_k_near) > 0.75)
+  {
+    const double offtrack_m = clamp_d(
+      0.55 * L_r * L_r * (std::abs(clean_k_near) - 0.75), 0.0, 0.028);
+    const double out_sign = (clean_k_near > 0.0) ? -1.0 : +1.0;
+    const auto & cl = edge_res.centerline;
+    size_t safe_idx = 0U;
+    double best_sd = 1e9;
+    for (size_t i = 0; i < cl.size(); ++i) {
+      const double dd = std::abs(cl[i].d_m - tx);
+      if (dd < best_sd) {
+        best_sd = dd;
+        safe_idx = i;
+      }
+    }
+    const double safe_r = std::min(cl[safe_idx].y_safe_right, cl[safe_idx].y_safe_left);
+    const double safe_l = std::max(cl[safe_idx].y_safe_right, cl[safe_idx].y_safe_left);
+    ty = clamp_d(ty + out_sign * offtrack_m, safe_r, safe_l);
   }
 
   // Green-line-faithful regulated Pure Pursuit with balanced rear-axle effective offset:
@@ -2594,7 +2628,9 @@ BevDwaPlanResult BevDwaPlanner::step_edge_arc(
   double kappa_star = clamp_d(kappa_cmd, -k_right, k_left);
   if (has_edge_kappa_) {
     const double base_rate = std::max(4.0, config_.edge_max_dk_rate);
-    const double max_dk = (res.has_near_obstacle ? 1.4 * base_rate : base_rate) * dt;
+    const bool s_curve_reversal = in_fork_s_curve && (kappa_star * prev_kappa_ < -0.15);
+    const double rate_mult = res.has_near_obstacle ? 1.4 : (s_curve_reversal ? 1.5 : 1.0);
+    const double max_dk = rate_mult * base_rate * dt;
     kappa_star = clamp_d(kappa_star, prev_kappa_ - max_dk, prev_kappa_ + max_dk);
   }
   has_edge_kappa_ = true;

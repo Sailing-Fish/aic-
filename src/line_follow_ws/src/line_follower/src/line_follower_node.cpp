@@ -840,6 +840,7 @@ void LineFollowerNode::sync_runtime_parameters()
   edge_cfg.glare_row_jump_px =
     static_cast<int>(this->get_parameter("edge_glare_row_jump_px").as_int());
   edge_cfg.nominal_lane_width_m = bev_cfg.nominal_lane_width_m;
+  edge_cfg.rear_axle_to_bumper_m = bev_cfg.rear_axle_to_bumper_m;
   edge_cfg.car_width_m = bev_cfg.car_width_m;
   edge_cfg.border_margin_m = bev_cfg.border_margin_m;
   edge_cfg.cone_margin_m = bev_cfg.cone_margin_m;

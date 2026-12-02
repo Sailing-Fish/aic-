@@ -1375,7 +1375,7 @@ class VehicleDynamics:
 
     def __init__(
         self,
-        wheelbase_m: float = 0.1395,
+        wheelbase_m: float = 0.142,
         max_steer_deg: float = 21.0,
         tau_speed: float = 0.61,
         tau_steer: float = 0.26,
@@ -1389,8 +1389,8 @@ class VehicleDynamics:
         odom_scale_mismatch: float = 1.0,
         latency_ms: float = 0.0,
         latency_jitter_ms: float = 0.0,
-        cam_offset_mm: float = 120.0,
-        rear_axle_to_bumper_m: float = 0.180,
+        cam_offset_mm: float = 140.0,
+        rear_axle_to_bumper_m: float = 0.200,
         seed: int = 42,
     ):
         self.wheelbase_m = float(wheelbase_m)
@@ -1667,10 +1667,10 @@ class AICReferee:
     def __init__(
         self,
         renderer: FinalsTrackRenderer,
-        car_length_m: float = 0.280,
-        car_width_m: float = 0.191,
-        rear_axle_to_bumper_m: float = 0.180,
-        wheelbase_m: float = 0.1395,
+        car_length_m: float = 0.230,
+        car_width_m: float = 0.182,
+        rear_axle_to_bumper_m: float = 0.200,
+        wheelbase_m: float = 0.142,
         still_speed_mps: float = 0.02,
         still_hold_s: float = 0.15,
         yellow_stop_window_mm: float = 520.0,
@@ -2153,7 +2153,7 @@ class PCSimWorld:
         rate_hz: float = 30.0,
         cam: Optional[CameraModel] = None,
         # Vehicle dynamics & domain randomization
-        wheelbase_m: float = 0.1395,
+        wheelbase_m: float = 0.142,
         max_steer_deg: float = 21.0,
         tau_speed: float = 0.61,
         tau_steer: float = 0.26,
@@ -2167,7 +2167,7 @@ class PCSimWorld:
         latency_ms: float = 0.0,
         latency_jitter_ms: float = 0.0,
         # Camera / lighting
-        cam_offset_mm: float = 120.0,
+        cam_offset_mm: float = 140.0,
         blur: float = 0.0,
         gain: float = 1.0,
         color_cast: Optional[Union[str, Sequence[float]]] = None,
@@ -2236,14 +2236,14 @@ class PCSimWorld:
             latency_ms=latency_ms,
             latency_jitter_ms=latency_jitter_ms,
             cam_offset_mm=cam_offset_mm,
-            rear_axle_to_bumper_m=0.180,
+            rear_axle_to_bumper_m=0.200,
             seed=seed,
         )
         self.referee = AICReferee(
             renderer=self.renderer,
-            car_length_m=0.280,
-            car_width_m=0.191,
-            rear_axle_to_bumper_m=0.180,
+            car_length_m=0.230,
+            car_width_m=0.182,
+            rear_axle_to_bumper_m=0.200,
             wheelbase_m=wheelbase_m,
             strict_digit_cover=strict_digit_cover,
         )

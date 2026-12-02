@@ -827,9 +827,9 @@
         </div>
       </div>
 
-      <h3>2. 立体红锥 vs 平面禁行区: 为什么现在过锥更顺滑?</h3>
+      <h3>2. 立体红锥, 24×13cm 红禁行区后轮保护与粉底数字过滤</h3>
       <p>
-        在 <code>apply_red_obstacles()</code> 中, 对 <mark class="hl-red">+30s 平面红禁行区</mark> 依然偏向剩余白道安全中点 <code>y_mid_gap</code>; 而对 <mark class="hl-green">+10s 常规红锥</mark> 已改为平滑折中 <code>0.70 * y_req + 0.30 * y_mid_gap</code>, 从障碍前 <span class="param">cone_bypass_lead_in_m</span> (<code>0.42m</code>) 余弦平顺切入 (远距外弯锥压短到 <code>0.22m</code> 防提前顶外墙), 越过后延持 <span class="param">cone_bypass_hold_after_m</span> (<code>0.18m</code>) 再柔和回中; 全程目标横移硬钳位在留足 <span class="param">cone_bypass_wall_margin_m</span> (<code>0.03m</code>) 的走廊内, 不会为了躲锥把另一侧轮子挤上黑线。
+        在 <code>apply_red_obstacles()</code> 中, 对 <mark class="hl-red">+30s 平面红禁行区</mark> 独立按实车 <code>rear_axle_to_bumper_m (0.20 m)</code> 延长尾部护栏 (追踪至 <code>d_max >= -0.26 m</code>, 延持保底覆盖到 <code>d >= 0.26 m</code>), 确保后轮彻底驶离红区后才允许回中或切弯; 对 <mark class="hl-green">+10s 常规红锥</mark> 依然采用平衡绕行 <code>0.70 * y_req + 0.30 * y_mid_gap</code> 与标准 <code>cone_bypass_hold_after_m (0.18 m)</code>, 全程横移钳位在留足 <span class="param">cone_bypass_wall_margin_m</span> 的走廊内。此外, <code>bev_mapper.cpp</code> 对 YOLO 数字框增加 <code>3~6 px</code> 仅擦浅粉白边带及平躺浅粉卡片剔除, 避免粉底数字闪出假红框。
       </p>
     </section>
 
@@ -902,7 +902,7 @@
         <div class="formula-glossary">
           <div><b>k_pp</b>: 带 <code>0.65 * L_r</code> 后轴偏置的纯跟踪; 急弯会自动压短前瞻 (|k|&gt;1.55 压到 0.22m) 防甩尾。</div>
           <div><b>k_far_lead 连续两段前馈 (刚修复)</b>: 旧代码强行对缓弯保底 0.55~0.85, 导致大弯死贴内黑线! 现改为 <code>|k| &lt;= 1.50</code> 严格按 <span class="param">pp_curv_ff_gain</span> (默认 <code>0.35</code>) 线性响应; 仅在 <code>|k| &gt; 1.50</code> 极限发卡弯平滑补足防推头。</div>
-          <div><b>内偏自动切断</b>: 当车体向内弯黑线偏入超过 <code>2.5 cm</code> 时 <code>lead_scale -&gt; 0</code> 且切断 <code>k_psi</code>, 防止推车踩内线; 并扣除同向 <code>k_psi</code> 防叠加超曲率。</div>
+          <div><b>内偏自动切断与 S 弯隔离防切弦</b>: 车体向内偏超 <code>2.5 cm</code> 切断前馈; 仅在拓扑处于 <code>FORK_S_CURVE</code> 时开启换向/出口短前瞻 (<code>Ld <= 0.17 m</code>), 无障外偏补偿 (<= <code>2.8 cm</code>) 与反打 1.5x 加速, 不影响环岛。</div>
         </div>
       </div>
 
@@ -1221,7 +1221,7 @@ git pull &amp;&amp; colcon build --base-paths src/line_follow_ws/src --packages-
 ./tools/start.sh --params finals_fork</pre>
       <ul>
         <li><strong>自检 1 (电压)</strong>: 右上角电压最好 &gt;= <code>11.9 V</code> (&lt; <code>11.6 V</code> 必换满电电池);</li>
-        <li><strong>自检 2 (起跑线调试图)</strong>: 放上起跑线看实测道宽是否在 <code>0.41~0.46 m</code>, 左右边线稳贴黑边且无红/黄误框;</li>
+        <li><strong>自检 2 (起跑线调试图)</strong>: 放上起跑线看实测道宽是否在 <code>0.42~0.46 m</code> (现已按实测同步 <code>0.230 / 0.182 / 0.142 / 0.200</code> 与道宽 <code>0.440</code>), 左右边线稳贴黑边且粉底数字不误出红框;</li>
         <li><strong>自检 3 (数字检测)</strong>: 拿数字板在前方晃一下确认 YOLO 框和置信度流畅刷新, 随后即可空格发车。</li>
       </ul>
     </section>

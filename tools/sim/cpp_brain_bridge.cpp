@@ -699,6 +699,7 @@ struct BrainInstance
     edge_cfg.edge_dark_ratio = edge_dark_ratio;
     edge_cfg.red_wall_margin = red_wall_margin;
     edge_cfg.nominal_lane_width_m = default_lane_width_m;
+    edge_cfg.rear_axle_to_bumper_m = rear_axle_to_bumper_m;
     edge_cfg.car_width_m = car_width_m;
     edge_cfg.border_margin_m = border_margin_m;
     edge_cfg.cone_margin_m = cone_margin_m;
@@ -2684,6 +2685,9 @@ BRAIN_API int32_t eval_edge_lane_frame(
   ecfg.blue_margin = blue_margin;
   ecfg.edge_grad_thresh = edge_grad_thresh;
   ecfg.edge_dark_ratio = edge_dark_ratio;
+  if (inst != nullptr) {
+    ecfg.rear_axle_to_bumper_m = inst->rear_axle_to_bumper_m;
+  }
   tracker.set_config(ecfg);
 
   line_follower::BevDwaConfig bcfg{};

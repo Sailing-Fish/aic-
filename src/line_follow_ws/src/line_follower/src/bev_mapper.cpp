@@ -287,6 +287,31 @@ void extract_red_obstacles_common(
       }
       if (!cone_above) {
         red_clean(roi_local).setTo(cv::Scalar(0));
+        // Clear pale/pastel-pink fringe around YOLO digit boxes while preserving deep crimson red
+        const int pad_x = std::clamp(dr.width / 6, 3, 6);
+        const int pad_y = std::clamp(dr.height / 6, 3, 6);
+        const cv::Rect halo_local =
+          cv::Rect(
+            dr.x - pad_x, dr.y - r_top - pad_y,
+            dr.width + 2 * pad_x, dr.height + 2 * pad_y) &
+          cv::Rect(0, 0, img_w, full_roi_h);
+        for (int py = halo_local.y; py < halo_local.y + halo_local.height; ++py) {
+          uint8_t * rc_row = red_clean.ptr<uint8_t>(py);
+          const cv::Vec3b * hsv_row = lower_hsv.ptr<cv::Vec3b>(py);
+          const cv::Vec3b * bgr_row = frame_bgr.ptr<cv::Vec3b>(r_top + py);
+          for (int px = halo_local.x; px < halo_local.x + halo_local.width; ++px) {
+            if (rc_row[px] == 0) {
+              continue;
+            }
+            const int s_val = static_cast<int>(hsv_row[px][1]);
+            const int v_val = static_cast<int>(hsv_row[px][2]);
+            const int rb_diff =
+              static_cast<int>(bgr_row[px][2]) - static_cast<int>(bgr_row[px][0]);
+            if (v_val >= 155 && (s_val < 145 || rb_diff < 75)) {
+              rc_row[px] = 0;
+            }
+          }
+        }
       }
     }
   }
@@ -415,6 +440,37 @@ void extract_red_obstacles_common(
         }
       }
     }
+    // Reject flat pale/pastel-pink printed digit cards while keeping deep crimson red tape & 3D cones
+    if (!is_3d_cone && raw_red_px >= 6) {
+      double sum_s = 0.0;
+      double sum_v = 0.0;
+      double sum_rb = 0.0;
+      int cnt_px = 0;
+      for (int py = r_roi.y; py < r_roi.y + r_roi.height; ++py) {
+        const uint8_t * rc_row = red_clean.ptr<uint8_t>(py);
+        const cv::Vec3b * hsv_row = lower_hsv.ptr<cv::Vec3b>(py);
+        const cv::Vec3b * bgr_row = frame_bgr.ptr<cv::Vec3b>(r_top + py);
+        for (int px = r_roi.x; px < r_roi.x + r_roi.width; ++px) {
+          if (rc_row[px] == 0) {
+            continue;
+          }
+          sum_s += static_cast<double>(hsv_row[px][1]);
+          sum_v += static_cast<double>(hsv_row[px][2]);
+          sum_rb += static_cast<double>(
+            static_cast<int>(bgr_row[px][2]) - static_cast<int>(bgr_row[px][0]));
+          cnt_px++;
+        }
+      }
+      if (cnt_px >= 6) {
+        const double mean_s = sum_s / static_cast<double>(cnt_px);
+        const double mean_v = sum_v / static_cast<double>(cnt_px);
+        const double mean_rb = sum_rb / static_cast<double>(cnt_px);
+        if (mean_v >= 165.0 && mean_s < 145.0 && mean_rb < 68.0) {
+          continue;
+        }
+      }
+    }
+
     classified_blobs.push_back(ClassifiedRedBlob{r_roi, is_3d_cone});
   }
 

@@ -62,6 +62,7 @@ struct EdgeLaneConfig
   int red_wall_margin{45};
 
   double nominal_lane_width_m{0.430};
+  double rear_axle_to_bumper_m{0.200};
   double car_width_m{0.191};
   double border_margin_m{0.020};
   double cone_margin_m{0.025};

@@ -2691,6 +2691,143 @@ void test_edge_lane_tracker_and_arc_solver()
       rs, false, false, p_past, {}, false, false, 0.0, 1e9, false, 0.10, 0.0, false);
     CHECK(!r_past.digit_target_active);
   }
+
+  // 41) FORK_S_CURVE isolated anti-cut-corner, 24x13 no-entry rear-wheel guard, angled dead-end guard
+  {
+    // 41a) Enter FORK_S_CURVE cleanly; verify short Ld <= 0.17 & outward shift on S-curve bend,
+    //      and verify CRUISE_START / RB1_ACTIVE remain 100% unaffected.
+    BevDwaConfig c41{};
+    c41.track_mode = "fork";
+    c41.steering_controller_mode = "edge_arc";
+    c41.pp_lookahead_base_m = 0.22;
+    c41.pp_lookahead_min_m = 0.16;
+    c41.rear_axle_to_bumper_m = 0.20;
+    c41.car_width_m = 0.182;
+    c41.car_length_m = 0.230;
+    c41.wheelbase_m = 0.142;
+
+    line_follower::EdgeLaneResult r_stem{};
+    r_stem.valid = true;
+    r_stem.measured_lane_width_m = 0.44;
+    r_stem.far_lane_width_m = 0.44;
+    r_stem.straight_free_len_m = 0.40;  // triggers FORK_RIGHT_STEM -> FORK_T_RIGHT_TURN
+    for (double d = 0.05; d <= 0.65; d += 0.025) {
+      r_stem.centerline.push_back(line_follower::EdgeCenterPoint{
+        d - 0.05, d, 0.0, +0.22, -0.22, +0.10, -0.10});
+      r_stem.corridor_slices.push_back(line_follower::BevCorridorSlice{
+        d, -0.22, +0.22, -0.10, +0.10, 0.0, true});
+    }
+
+    auto p41_sc = std::make_unique<BevDwaPlanner>(c41);
+    p41_sc->reset(0.0, VehiclePose2D{true, 0.0, 0.0, 0.0, 0.25, 0.0, 0.0});
+    double t41 = 0.0;
+    for (double yv : {-0.40, -0.80, -1.20, -1.57}) {
+      t41 += 0.05;
+      p41_sc->step_edge_arc(
+        r_stem, false, false, VehiclePose2D{true, 0.0, 0.0, yv, 0.25, 0.0, t41},
+        {}, false, false, 0.0, 1e9, false, t41);
+    }
+    CHECK(p41_sc->phase() == line_follower::TopologyPhase::FORK_RIGHT_STEM);
+    for (double ny : {-0.15, -0.30}) {
+      t41 += 0.05;
+      p41_sc->step_edge_arc(
+        r_stem, false, false, VehiclePose2D{true, 0.0, ny, -1.57, 0.25, 0.0, t41},
+        {}, false, false, 0.0, 1e9, false, t41);
+    }
+    CHECK(p41_sc->phase() == line_follower::TopologyPhase::FORK_T_RIGHT_TURN);
+    for (double yv : {-1.97, -2.37, -2.77, 3.14159}) {
+      t41 += 0.05;
+      p41_sc->step_edge_arc(
+        r_stem, false, false, VehiclePose2D{true, -0.02, -0.32, yv, 0.25, 0.0, t41},
+        {}, false, false, 0.0, 1e9, false, t41);
+    }
+    CHECK(p41_sc->phase() == line_follower::TopologyPhase::FORK_S_CURVE);
+
+    // S-curve exit bend: kappa_near = +1.40 (left curve), kappa_far = +0.40 (straight exit)
+    line_follower::EdgeLaneResult r_sc_exit{};
+    r_sc_exit.valid = true;
+    r_sc_exit.measured_lane_width_m = 0.44;
+    r_sc_exit.far_lane_width_m = 0.44;
+    r_sc_exit.straight_free_len_m = 0.65;
+    r_sc_exit.kappa_near = +1.40;
+    r_sc_exit.kappa_far = +0.40;
+    r_sc_exit.kappa_road = +1.40;
+    for (double d = 0.05; d <= 0.65; d += 0.025) {
+      const double ym = 0.5 * 1.40 * d * d;
+      r_sc_exit.centerline.push_back(line_follower::EdgeCenterPoint{
+        d - 0.05, d, ym, ym + 0.22, ym - 0.22, ym + 0.10, ym - 0.10});
+      r_sc_exit.corridor_slices.push_back(line_follower::BevCorridorSlice{
+        d, ym - 0.22, ym + 0.22, ym - 0.10, ym + 0.10, ym, true});
+    }
+    const auto out_sc = p41_sc->step_edge_arc(
+      r_sc_exit, false, false, VehiclePose2D{true, -0.05, -0.35, 3.14159, 0.25, 0.0, 0.20},
+      {}, false, false, 0.0, 1e9, false, 0.20);
+    CHECK(out_sc.lookahead_m <= 0.17 + 1e-6);
+    CHECK(out_sc.lookahead_y_m < 0.5 * 1.40 * out_sc.lookahead_x_m * out_sc.lookahead_x_m - 0.005);
+
+    // Negative isolation check: RB1_ACTIVE (roundabout) keeps standard Ld >= 0.22 and unshifted ty
+    BevDwaConfig c41_rb = c41;
+    c41_rb.track_mode = "roundabout";
+    auto p41_rb = std::make_unique<BevDwaPlanner>(c41_rb);
+    p41_rb->reset(0.0, VehiclePose2D{true, 0.0, 0.0, 0.0, 0.25, 0.0, 0.0});
+    const auto out_rb = p41_rb->step_edge_arc(
+      r_sc_exit, false, false, VehiclePose2D{true, 0.02, 0.0, 0.0, 0.25, 0.0, 0.05},
+      {}, false, false, 0.0, 1e9, false, 0.05);
+    CHECK(out_rb.lookahead_m >= 0.219);
+    CHECK(std::abs(out_rb.lookahead_y_m - 0.5 * 1.40 * out_rb.lookahead_x_m * out_rb.lookahead_x_m) < 0.005);
+
+    // 41b) 24x13cm red no-entry at d_max = -0.10m (L_r = 0.20m) holds bypass past Ld = 0.25m,
+    //      while regular cone at d_max = -0.10m uses standard cone_bypass_hold_after_m = 0.18m.
+    line_follower::EdgeLaneConfig e41{};
+    e41.nominal_lane_width_m = 0.44;
+    e41.car_width_m = 0.182;
+    e41.rear_axle_to_bumper_m = 0.20;
+    e41.cone_bypass_hold_after_m = 0.18;
+    EdgeLaneTracker trk_ne(e41);
+    EdgeLaneTracker trk_cone(e41);
+
+    line_follower::EdgeLaneResult base_str{};
+    base_str.valid = true;
+    base_str.measured_lane_width_m = 0.44;
+    base_str.far_lane_width_m = 0.44;
+    base_str.straight_free_len_m = 0.85;
+    for (double d = 0.05; d <= 0.85 + 1e-6; d += 0.025) {
+      base_str.centerline.push_back(line_follower::EdgeCenterPoint{
+        d - 0.05, d, 0.0, +0.22, -0.22, +0.10, -0.10});
+      base_str.left_metric.push_back(line_follower::EdgeCenterPoint{d - 0.05, d, +0.22, +0.22, +0.22, +0.10, +0.10});
+      base_str.right_metric.push_back(line_follower::EdgeCenterPoint{d - 0.05, d, -0.22, -0.22, -0.22, -0.10, -0.10});
+    }
+    auto res_ne = base_str;
+    auto res_cone = base_str;
+    line_follower::EdgeObstacleBox ne_tail{-0.34, -0.10, +0.02, +0.15, true, false, -1};
+    line_follower::EdgeObstacleBox cone_tail{-0.23, -0.10, +0.02, +0.15, false, false, -1};
+    trk_ne.apply_red_obstacles({ne_tail}, proj, 0.03, res_ne);
+    trk_cone.apply_red_obstacles({cone_tail}, proj, 0.03, res_cone);
+
+    auto y_at = [](const line_follower::EdgeLaneResult & r, double d_q) -> double {
+      double best_y = 0.0, best_dd = 1e9;
+      for (const auto & cp : r.centerline) {
+        const double dd = std::abs(cp.d_m - d_q);
+        if (dd < best_dd) { best_dd = dd; best_y = cp.y_m; }
+      }
+      return best_y;
+    };
+    CHECK(res_ne.has_active_no_entry);
+    CHECK(y_at(res_ne, 0.25) < -0.05);          // no-entry STILL guards rear wheel past Ld=0.25m
+    CHECK(std::abs(y_at(res_cone, 0.25)) < 1e-3);  // regular cone already returned cleanly
+
+    // 41c) Angled dead-end approach keeps edge_dead_end_ahead=true WITHOUT straightening centerline
+    auto r_ang = base_str;
+    r_ang.heading_err_rad = 0.35;  // > 0.26 rad
+    r_ang.kappa_near = 1.10;       // > 0.70
+    r_ang.road_max_d_m = 0.38;
+    r_ang.black_yellow_ratio = 0.55;
+    const double y_before_back = r_ang.centerline.back().y_m;
+    trk_ne.evaluate_and_truncate_dead_end_yellow(
+      nullptr, W, H, W * 3, EdgeYellowCue{true, line_follower::EdgeImgBox{160, 220, 320, 12}, 0.34}, proj, r_ang);
+    CHECK(r_ang.edge_dead_end_ahead);
+    CHECK(std::abs(r_ang.centerline.back().y_m - y_before_back) < 1e-6);
+  }
 }
 
 }  // namespace
