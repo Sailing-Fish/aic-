@@ -2362,6 +2362,75 @@ void test_edge_lane_tracker_and_arc_solver()
     }
     CHECK(exited_by_dist);
   }
+
+  // 38) Expected-value digit risk scoring (5*E[D] - RiskCost) beats greedy max-digit near no_entry
+  {
+    BevDwaConfig c38{};
+    c38.track_mode = "fork";
+    c38.steering_controller_mode = "edge_arc";
+    c38.digit_min_confirm_obs = 2;
+    c38.digit_commit_dist_m = 0.45;
+    c38.max_digit_lateral_shift_m = 0.12;
+    c38.fork_min_votes = 2;
+
+    line_follower::EdgeLaneResult rs_38{};
+    rs_38.valid = true;
+    rs_38.measured_lane_width_m = 0.43;
+    rs_38.far_lane_width_m = 0.43;
+    rs_38.straight_free_len_m = 0.90;
+    for (double d = 0.05; d <= 0.85 + 1e-6; d += 0.025) {
+      rs_38.centerline.push_back(line_follower::EdgeCenterPoint{
+        d - 0.05, d, 0.0, +0.215, -0.215, +0.10, -0.10});
+      rs_38.corridor_slices.push_back(line_follower::BevCorridorSlice{
+        d, -0.215, +0.215, -0.10, +0.10, 0.0, true});
+    }
+
+    // 38a) Paired straight digits (left 8 vs right 5) with no_entry ahead of 8 -> selects 5 (+25s > +10s)
+    auto p38a = std::make_unique<BevDwaPlanner>(c38);
+    p38a->reset(0.0, VehiclePose2D{true, 0.0, 0.0, 0.0, 0.25, 0.0, 0.0});
+    line_follower::EdgeObstacleBox ne_left{0.32, 0.56, +0.05, +0.18, true, false};
+    rs_38.has_active_no_entry = true;
+    rs_38.nearest_obs_d_min_m = 0.32;
+    rs_38.nearest_obs_d_max_m = 0.56;
+    line_follower::BevDwaPlanResult r38a{};
+    for (int f = 1; f <= 3; ++f) {
+      VehiclePose2D pf{true, 0.01 * f, 0.0, 0.0, 0.25, 0.0, 0.04 * f};
+      p38a->begin_edge_frame(pf, 0.04 * f);
+      p38a->update_ego_obstacle_queue({ne_left}, 0.0, rs_38);
+      GroundDetection d8{SemanticObjectType::BONUS_DIGIT, 8, 0.95, 0.44 - 0.01 * f, +0.085, 0.04, 0.04, 1, 0.04 * f};
+      GroundDetection d5{SemanticObjectType::BONUS_DIGIT, 5, 0.95, 0.44 - 0.01 * f, -0.085, 0.04, 0.04, 1, 0.04 * f};
+      r38a = p38a->step_edge_arc(rs_38, true, false, pf, {d8, d5}, false, false, 0.0, 1e9, false, 0.04 * f, 0.0, true);
+    }
+    CHECK(r38a.digit_target_active);
+    CHECK(r38a.target_digit == 5);
+
+    // 38b) Lone small digit 3 (+15s) right behind confirmed no_entry (-30s => -15s <= 0) -> refuses target
+    auto p38b = std::make_unique<BevDwaPlanner>(c38);
+    p38b->reset(0.0, VehiclePose2D{true, 0.0, 0.0, 0.0, 0.25, 0.0, 0.0});
+    line_follower::BevDwaPlanResult r38b{};
+    for (int f = 1; f <= 3; ++f) {
+      VehiclePose2D pf{true, 0.01 * f, 0.0, 0.0, 0.25, 0.0, 0.04 * f};
+      p38b->begin_edge_frame(pf, 0.04 * f);
+      p38b->update_ego_obstacle_queue({ne_left}, 0.0, rs_38);
+      GroundDetection d3{SemanticObjectType::BONUS_DIGIT, 3, 0.95, 0.62 - 0.01 * f, +0.085, 0.04, 0.04, 1, 0.04 * f};
+      r38b = p38b->step_edge_arc(rs_38, true, false, pf, {d3}, false, false, 0.0, 1e9, false, 0.04 * f, 0.0, true);
+    }
+    CHECK(!r38b.digit_target_active);
+
+    // 38c) Fork entrance: left 8 blocked by visible no_entry (+40 - 30 = +10s) vs right 5 clear (+25s) -> picks +1
+    auto p38c = std::make_unique<BevDwaPlanner>(c38);
+    p38c->reset(0.0, VehiclePose2D{true, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0});
+    line_follower::EdgeObstacleBox fork_ne_left{0.62, 0.86, +0.05, +0.18, true, false};
+    p38c->begin_edge_frame(VehiclePose2D{true, 0.0, 0.0, 0.0, 0.0, 0.0, 0.04}, 0.04);
+    p38c->update_ego_obstacle_queue({fork_ne_left}, 0.0, rs_38);
+    p38c->begin_edge_frame(VehiclePose2D{true, 0.0, 0.0, 0.0, 0.0, 0.0, 0.08}, 0.08);
+    p38c->update_ego_obstacle_queue({fork_ne_left}, 0.0, rs_38);
+    GroundDetection l8{SemanticObjectType::BONUS_DIGIT, 8, 0.92, 0.45, +0.10, 0.04, 0.04, 1, 0.10};
+    GroundDetection r5{SemanticObjectType::BONUS_DIGIT, 5, 0.92, 0.45, -0.10, 0.04, 0.04, 1, 0.10};
+    p38c->update_fork_votes({l8, r5}, true);
+    p38c->update_fork_votes({l8, r5}, true);
+    CHECK(p38c->finalize_fork_decision() == +1);
+  }
 }
 
 }  // namespace

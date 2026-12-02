@@ -52,7 +52,7 @@ line_follower_node:
     edge_glare_blue_b_minus_g: 5
     edge_glare_max_width_excess_m: 0.12
     edge_glare_row_jump_px: 45
-    cone_bypass_wall_margin_m: 0.036
+    cone_bypass_wall_margin_m: 0.032
     cone_curve_inside_bias_m: 0.08
     cone_bypass_lead_in_m: 0.42
     cone_bypass_hold_after_m: 0.18
@@ -74,7 +74,7 @@ line_follower_node:
     bev_control_latency_s: 0.15
     bev_imu_yaw_kp: 0.0
     bev_steer_launch_v_floor: 0.16
-    bev_max_lat_accel_mps2: 0.22
+    bev_max_lat_accel_mps2: 0.32
     bev_memory_ttl_sec: 1.50
     bev_centerline_bias: 0.60
     bev_rollout_horizon_m: 0.85
@@ -213,9 +213,9 @@ line_follower_node:
     car_width_m: 0.191
     default_lane_width_m: 0.430
     border_margin_m: 0.025
-    cone_margin_m: 0.038
+    cone_margin_m: 0.032
     no_entry_margin_m: 0.045
-    obstacle_speed_mps: 0.20
+    obstacle_speed_mps: 0.24
     no_entry_speed_mps: 0.18
     # 岔路 S 图：左侧为外道 (+3.0s 代价)，右为内道
     fork_outer_branch: -1

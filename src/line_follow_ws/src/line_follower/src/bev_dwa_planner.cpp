@@ -536,8 +536,13 @@ int BevDwaPlanner::finalize_fork_decision()
   const double left_pen = (config_.fork_outer_branch < 0) ? config_.fork_outer_time_penalty_s : 0.0;
   const double right_pen = (config_.fork_outer_branch > 0) ? config_.fork_outer_time_penalty_s : 0.0;
 
-  const double net_left = 5.0 * eff_left - left_pen;
-  const double net_right = 5.0 * eff_right - right_pen;
+  const double left_risk = has_left_digit_pos_ ?
+    digit_obstacle_risk_s(left_digit_d_m_, left_digit_y_m_) : 0.0;
+  const double right_risk = has_right_digit_pos_ ?
+    digit_obstacle_risk_s(right_digit_d_m_, right_digit_y_m_) : 0.0;
+
+  const double net_left = 5.0 * eff_left - left_pen - left_risk;
+  const double net_right = 5.0 * eff_right - right_pen - right_risk;
 
   const int chosen = (net_left > net_right + 1e-6) ? -1 : +1;
   committed_branch_ = chosen;
@@ -887,6 +892,28 @@ void BevDwaPlanner::update_heading_and_topology(
   }
 }
 
+double BevDwaPlanner::digit_obstacle_risk_s(double d_dig, double y_dig) const
+{
+  const double r_car = 0.5 * config_.car_width_m;
+  double risk_s = 0.0;
+  for (const auto & o : ego_obstacles_) {
+    if (!o.confirmed || o.miss_frames > 3) {
+      continue;
+    }
+    const double d_min = o.d_center_m - o.half_len_m;
+    const double d_max = o.d_center_m + o.half_len_m;
+    // Covers obstacles closely IN FRONT OF (up to 0.45m ahead) or BEHIND (up to 0.55m behind) the digit
+    if (d_max < d_dig - 0.45 || d_min > d_dig + 0.55) {
+      continue;
+    }
+    const double lat_clear = std::abs(o.y_lat_m - y_dig) - (o.half_w_m + r_car);
+    if (lat_clear < 0.025) {
+      risk_s += o.is_no_entry ? 30.0 : 12.0;
+    }
+  }
+  return risk_s;
+}
+
 std::vector<GroundDetection> BevDwaPlanner::filter_and_lock_straight_digits(
   const std::vector<GroundDetection> & valid_digits,
   bool allow_digit_bonus,
@@ -998,12 +1025,13 @@ std::vector<GroundDetection> BevDwaPlanner::filter_and_lock_straight_digits(
   // --- 3) Expire stale slots (keep locked discs alive across front blind zone!) ---------------
   prune_expired_slots();
 
-  // --- 4) Per-slot estimate: dominant mode vs. posterior expectation -------------------------
+  // --- 4) Per-slot estimate: dominant mode vs. posterior expectation + obstacle net EV ---
   struct Cand
   {
     size_t slot;
     double value;
     double conf;
+    double net_score;
   };
   std::vector<Cand> cands;
   for (size_t s = 0; s < digit_slots_.size(); ++s) {
@@ -1049,7 +1077,11 @@ std::vector<GroundDetection> BevDwaPlanner::filter_and_lock_straight_digits(
     if (!eligible) {
       continue;
     }
-    cands.push_back({s, value, conf});
+    const double net_score = 5.0 * value - digit_obstacle_risk_s(slot.d_m, slot.y_m);
+    if (net_score <= 0.0) {
+      continue;
+    }
+    cands.push_back({s, value, conf, net_score});
   }
 
   // --- 5) Approach-window smooth slowdown (consumed by step's speed envelope) ---------------
@@ -1061,7 +1093,7 @@ std::vector<GroundDetection> BevDwaPlanner::filter_and_lock_straight_digits(
     }
   }
 
-  // --- 6) Anti-hesitation choice: commit to locked slot once inside 0.36m, allowing larger upgrade ---
+  // --- 6) Anti-hesitation choice: commit to locked slot once inside 0.36m, allowing higher net EV ---
   if (cands.empty()) {
     return out;
   }
@@ -1075,12 +1107,12 @@ std::vector<GroundDetection> BevDwaPlanner::filter_and_lock_straight_digits(
     }
   }
   bool any_close_locked = false;
-  double best_locked_val = -1.0;
+  double best_locked_net = -1e9;
   for (const auto & c : cands) {
     const DigitTrackSlot & s_ref = digit_slots_[c.slot];
     if (s_ref.steering_locked && s_ref.d_m < 0.36) {
       any_close_locked = true;
-      best_locked_val = std::max(best_locked_val, c.value);
+      best_locked_net = std::max(best_locked_net, c.net_score);
     }
   }
   size_t best = cands.size();
@@ -1089,13 +1121,13 @@ std::vector<GroundDetection> BevDwaPlanner::filter_and_lock_straight_digits(
     if (any_close_locked) {
       const bool keep_locked = (s_ref.steering_locked && s_ref.d_m < 0.38);
       const bool upgrade_larger =
-        (cands[i].value >= best_locked_val + 1.5) &&
+        (cands[i].net_score >= best_locked_net + 7.5) &&
         (s_ref.obs_count >= 2) && (s_ref.d_m >= 0.22);
       if (!keep_locked && !upgrade_larger) {
         continue;
       }
     }
-    if (best >= cands.size() || cands[i].value > cands[best].value) {
+    if (best >= cands.size() || cands[i].net_score > cands[best].net_score) {
       best = i;
     }
   }
@@ -2294,8 +2326,9 @@ BevDwaPlanResult BevDwaPlanner::step_edge_arc(
   bool apply_digit_this_frame = allow_digit_track && !locked_digits.empty();
   if (apply_digit_this_frame && res.has_near_obstacle) {
     const double d_dig = locked_digits[0].d_bumper_m;
+    const double y_dig = locked_digits[0].y_lat_m;
     const double d_obs_lo = edge_res.nearest_obs_d_min_m;
-    if (d_obs_lo < std::min(0.65, d_dig + 0.30)) {
+    if (digit_obstacle_risk_s(d_dig, y_dig) > 0.0 || d_obs_lo < 0.28) {
       apply_digit_this_frame = false;
     }
   }
@@ -2320,8 +2353,10 @@ BevDwaPlanResult BevDwaPlanner::step_edge_arc(
   double Ld = clamp_d(
     config_.pp_lookahead_base_m + config_.pp_lookahead_speed_gain * std::max(0.0, v_meas),
     config_.pp_lookahead_min_m, config_.pp_lookahead_max_m);
-  if (res.has_near_obstacle || std::abs(clean_k_near) > 0.85) {
+  if (res.has_near_obstacle || std::abs(clean_k_near) > 1.55) {
     Ld = std::min(Ld, 0.22);
+  } else if (std::abs(clean_k_near) > 0.85) {
+    Ld = std::min(Ld, 0.25);
   }
 
   res.corridor_slices = edge_res.corridor_slices;
@@ -2640,10 +2675,10 @@ BevDwaPlanResult BevDwaPlanner::step_edge_arc(
     (phase_ == TopologyPhase::FORK_LEFT_UTURN) ||
     (phase_ == TopologyPhase::RB1_ACTIVE) ||
     (phase_ == TopologyPhase::RB2_ACTIVE);
-  if ((in_curve_phase || straight_free_len_m < 0.70) && straight_free_len_m < 0.95) {
+  if ((in_curve_phase || straight_free_len_m < 0.65) && straight_free_len_m < 0.78) {
     const double v_bend = clamp_d(
       config_.creep_speed_mps + (config_.cruise_speed_mps - config_.creep_speed_mps) *
-        (straight_free_len_m / 0.95),
+        (straight_free_len_m / 0.78),
       config_.creep_speed_mps, config_.cruise_speed_mps);
     v_target = std::min(v_target, v_bend);
   }

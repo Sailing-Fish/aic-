@@ -205,8 +205,8 @@ struct BevDwaConfig
 
   // Pre-collision short reverse-and-realign for imminent front-bumper obstacles
   bool enable_obs_realign_reverse{true};
-  double obs_realign_trigger_dist_m{0.17};
-  double obs_realign_lat_margin_m{0.020};
+  double obs_realign_trigger_dist_m{0.16};
+  double obs_realign_lat_margin_m{0.016};
   double obs_realign_min_dur_sec{0.50};
   double obs_realign_max_dur_sec{0.85};
   double obs_realign_max_rev_dist_m{0.14};
@@ -530,6 +530,7 @@ private:
     int miss_frames{0};
     bool confirmed{false};
   };
+  double digit_obstacle_risk_s(double d_dig, double y_dig) const;
   std::vector<GroundDetection> filter_and_lock_straight_digits(
     const std::vector<GroundDetection> & valid_digits,
     bool allow_digit_bonus,

@@ -2211,16 +2211,42 @@ void EdgeLaneTracker::apply_red_obstacles(
     }
 
     double y_target_ref = ref.y_m;
-    if (pass_side > 0) {
-      const double y_mid_gap = 0.5 * (obs.y_max + eff_y_left);
-      const double y_req = obs.y_max + min_clr;
-      const double y_pref = (y_mid_gap >= obs.y_max + r_car + 0.015) ? y_mid_gap : y_req;
-      y_target_ref = clamp_d(y_pref, ref_safe_r, ref_safe_l);
+    if (obs.is_no_entry) {
+      if (pass_side > 0) {
+        const double y_mid_gap = 0.5 * (obs.y_max + eff_y_left);
+        const double y_req = obs.y_max + min_clr;
+        const double y_pref = (y_mid_gap >= obs.y_max + r_car + 0.015) ? y_mid_gap : y_req;
+        y_target_ref = clamp_d(y_pref, ref_safe_r, ref_safe_l);
+      } else {
+        const double y_mid_gap = 0.5 * (eff_y_right + obs.y_min);
+        const double y_req = obs.y_min - min_clr;
+        const double y_pref = (y_mid_gap <= obs.y_min - r_car - 0.015) ? y_mid_gap : y_req;
+        y_target_ref = clamp_d(y_pref, ref_safe_r, ref_safe_l);
+      }
     } else {
-      const double y_mid_gap = 0.5 * (eff_y_right + obs.y_min);
-      const double y_req = obs.y_min - min_clr;
-      const double y_pref = (y_mid_gap <= obs.y_min - r_car - 0.015) ? y_mid_gap : y_req;
-      y_target_ref = clamp_d(y_pref, ref_safe_r, ref_safe_l);
+      // Smooth balanced deflection for regular cones: keep early 0.42m lead-in without shoving
+      // all the way to y_mid_gap into the opposite black tape.
+      if (pass_side > 0) {
+        const double y_mid_gap = 0.5 * (obs.y_max + eff_y_left);
+        const double y_req = obs.y_max + min_clr;
+        double y_pref = y_req;
+        if (y_mid_gap > y_req) {
+          y_pref = 0.70 * y_req + 0.30 * y_mid_gap;
+        } else if (y_mid_gap >= obs.y_max + r_car + 0.015) {
+          y_pref = y_mid_gap;
+        }
+        y_target_ref = clamp_d(std::max(ref.y_m, y_pref), ref_safe_r, ref_safe_l);
+      } else {
+        const double y_mid_gap = 0.5 * (eff_y_right + obs.y_min);
+        const double y_req = obs.y_min - min_clr;
+        double y_pref = y_req;
+        if (y_mid_gap < y_req) {
+          y_pref = 0.70 * y_req + 0.30 * y_mid_gap;
+        } else if (y_mid_gap <= obs.y_min - r_car - 0.015) {
+          y_pref = y_mid_gap;
+        }
+        y_target_ref = clamp_d(std::min(ref.y_m, y_pref), ref_safe_r, ref_safe_l);
+      }
     }
     const double shift_ref = y_target_ref - ref.y_m;
     const double obs_rel_edge = (pass_side > 0) ? (obs.y_max - ref.y_m) : (obs.y_min - ref.y_m);
