@@ -311,6 +311,10 @@ void LineFollowerNode::declare_parameters()
   this->declare_parameter("no_entry_margin_m", 0.035);
   this->declare_parameter("obstacle_speed_mps", 0.26);
   this->declare_parameter("no_entry_speed_mps", 0.22);
+  this->declare_parameter("straight_obstacle_speed_mps", 0.42);
+  this->declare_parameter("enable_obs_realign_reverse", true);
+  this->declare_parameter("obs_realign_trigger_dist_m", 0.14);
+  this->declare_parameter("obs_realign_lat_margin_m", 0.010);
   this->declare_parameter("fork_outer_branch", -1);
   this->declare_parameter("fork_outer_time_penalty_s", 3.0);
   this->declare_parameter("fork_min_votes", 2);
@@ -757,6 +761,14 @@ void LineFollowerNode::sync_runtime_parameters()
   bev_cfg.max_decel_mps2 = motion_cfg.max_decel_mps2;
   bev_cfg.obstacle_speed_mps = this->get_parameter("obstacle_speed_mps").as_double();
   bev_cfg.no_entry_speed_mps = this->get_parameter("no_entry_speed_mps").as_double();
+  bev_cfg.straight_obstacle_speed_mps =
+    this->get_parameter("straight_obstacle_speed_mps").as_double();
+  bev_cfg.enable_obs_realign_reverse =
+    this->get_parameter("enable_obs_realign_reverse").as_bool();
+  bev_cfg.obs_realign_trigger_dist_m =
+    this->get_parameter("obs_realign_trigger_dist_m").as_double();
+  bev_cfg.obs_realign_lat_margin_m =
+    this->get_parameter("obs_realign_lat_margin_m").as_double();
   bev_cfg.bev_memory_ttl_sec = this->get_parameter("bev_memory_ttl_sec").as_double();
   bev_cfg.centerline_bias = this->get_parameter("bev_centerline_bias").as_double();
   bev_cfg.rollout_horizon_m = this->get_parameter("bev_rollout_horizon_m").as_double();

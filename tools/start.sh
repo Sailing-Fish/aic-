@@ -82,7 +82,7 @@ if [[ -n "$STOP_TARGET" ]]; then
 fi
 
 # ---------------------------------------------------------------- 前置检查
-[[ -f "$PARAMS_FILE" ]] || die "参数文件不存在: $PARAMS_FILE（可选: finals_fork / finals_roundabout）"
+[[ -f "$PARAMS_FILE" ]] || die "参数文件不存在: $PARAMS_FILE（可选: finals_fork / finals_fork_fast / finals_roundabout / finals_roundabout_fast）"
 [[ -f "$WS/install/setup.bash" ]] || die "工作区未编译: $WS/install/setup.bash 不存在"
 
 LINE_FOLLOWER_BIN="$WS/install/line_follower/lib/line_follower/line_follower_node"
@@ -401,11 +401,11 @@ while [[ $STOPPING -eq 0 ]]; do
     [[ "$(read_file "$STATE/started")" == "1" ]] && STARTED=1 || STARTED=0
   fi
 
-  # ---- 面板请求的在线切换地图（finals_fork <-> finals_roundabout）
+  # ---- 面板请求的在线切换地图（4 档参数热切换）
   if [[ -f "$STATE/cmd.switch_map" ]]; then
     new_map="$(read_file "$STATE/cmd.switch_map")"
     rm -f "$STATE/cmd.switch_map"
-    if [[ "$new_map" == "finals_fork" || "$new_map" == "finals_roundabout" ]]; then
+    if [[ "$new_map" == "finals_fork" || "$new_map" == "finals_fork_fast" || "$new_map" == "finals_roundabout" || "$new_map" == "finals_roundabout_fast" ]]; then
       new_file="$TOOLS/config/$new_map.yaml"
       if [[ -f "$new_file" ]]; then
         PARAMS="$new_map"

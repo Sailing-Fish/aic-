@@ -125,6 +125,7 @@ struct BevDwaConfig
   double max_decel_mps2{2.00};
   double obstacle_speed_mps{0.26};
   double no_entry_speed_mps{0.22};
+  double straight_obstacle_speed_mps{0.42};
   double corner_approach_speed_mps{0.22};
   double creep_speed_mps{0.14};
 
@@ -205,8 +206,8 @@ struct BevDwaConfig
 
   // Pre-collision short reverse-and-realign for imminent front-bumper obstacles
   bool enable_obs_realign_reverse{true};
-  double obs_realign_trigger_dist_m{0.16};
-  double obs_realign_lat_margin_m{0.016};
+  double obs_realign_trigger_dist_m{0.14};
+  double obs_realign_lat_margin_m{0.010};
   double obs_realign_min_dur_sec{0.50};
   double obs_realign_max_dur_sec{0.85};
   double obs_realign_max_rev_dist_m{0.14};

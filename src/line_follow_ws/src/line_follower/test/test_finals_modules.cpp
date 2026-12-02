@@ -2431,6 +2431,90 @@ void test_edge_lane_tracker_and_arc_solver()
     p38c->update_fork_votes({l8, r5}, true);
     CHECK(p38c->finalize_fork_decision() == +1);
   }
+
+  // 39) Straight obstacle speed boost & YAML-tunable obs_realign sensitivity
+  {
+    // 39a) Straight no_entry uses straight_obstacle_speed_mps while curved no_entry stays capped
+    BevDwaConfig c39{};
+    c39.steering_controller_mode = "edge_arc";
+    c39.cruise_speed_mps = 0.75;
+    c39.max_speed_mps = 0.85;
+    c39.max_lat_accel_mps2 = 0.42;
+    c39.no_entry_speed_mps = 0.24;
+    c39.obstacle_speed_mps = 0.28;
+    c39.straight_obstacle_speed_mps = 0.48;
+    auto p39a = std::make_unique<BevDwaPlanner>(c39);
+    p39a->reset(0.0, VehiclePose2D{true, 0.0, 0.0, 0.0, 0.46, 0.0, 0.0});
+    line_follower::EdgeLaneResult str_ne = rs;
+    str_ne.has_active_no_entry = true;
+    str_ne.nearest_obs_d_min_m = 0.35;
+    line_follower::BevDwaPlanResult res_str{};
+    for (int f = 1; f <= 18; ++f) {
+      res_str = p39a->step_edge_arc(
+        str_ne, true, true, VehiclePose2D{true, 0.02 * f, 0.0, 0.0, 0.46, 0.0, 0.04 * f},
+        {}, false, false, 0.0, 1e9, false, 0.04 * f, 0.0, true);
+    }
+    CHECK(res_str.speed_cap_mps >= 0.44);
+    CHECK(res_str.linear_speed_mps >= 0.40);
+
+    line_follower::EdgeLaneResult crv_ne = rc;
+    crv_ne.has_active_no_entry = true;
+    crv_ne.nearest_obs_d_min_m = 0.35;
+    crv_ne.kappa_near = +1.20;
+    crv_ne.kappa_far = +1.20;
+    crv_ne.kappa_road = +1.20;
+    p39a->reset(0.0, VehiclePose2D{true, 0.0, 0.0, 0.0, 0.40, 0.0, 0.0});
+    line_follower::BevDwaPlanResult res_crv{};
+    for (int f = 1; f <= 10; ++f) {
+      res_crv = p39a->step_edge_arc(
+        crv_ne, true, true, VehiclePose2D{true, 0.02 * f, 0.0, 0.0, 0.24, 0.0, 0.04 * f},
+        {}, false, false, 0.0, 1e9, false, 0.04 * f, 0.0, true);
+    }
+    CHECK(res_crv.speed_cap_mps <= 0.25);
+    CHECK(res_crv.linear_speed_mps <= 0.26);
+
+    // 39b) Aggressive obs_realign (0.11m, 0.002m) ignores side cone at d=0.14 y=+0.11,
+    //      still reverses on dead-center block at d=0.09, and enable=false suppresses reversal.
+    BevDwaConfig c39b{};
+    c39b.steering_controller_mode = "edge_arc";
+    c39b.enable_obs_realign_reverse = true;
+    c39b.obs_realign_trigger_dist_m = 0.11;
+    c39b.obs_realign_lat_margin_m = 0.002;
+    auto p39b = std::make_unique<BevDwaPlanner>(c39b);
+    p39b->reset(0.0, VehiclePose2D{true, 0.0, 0.0, 0.0, 0.25, 0.0, 0.0});
+    line_follower::EdgeObstacleBox side_cone{0.14, 0.22, +0.11, +0.21, false, false};
+    for (int f = 1; f <= 3; ++f) {
+      VehiclePose2D pf{true, 0.01 * f, 0.0, 0.0, 0.25, 0.0, 0.04 * f};
+      p39b->begin_edge_frame(pf, 0.04 * f);
+      p39b->update_ego_obstacle_queue({side_cone}, 0.0, rs);
+      const auto rr = p39b->step_edge_arc(
+        rs, true, false, pf, {}, false, false, 0.0, 1e9, false, 0.04 * f, 0.0, true);
+      CHECK(rr.mode_tag != "edge_obs_rev");
+    }
+    line_follower::EdgeObstacleBox center_cone{0.09, 0.17, -0.04, +0.04, false, false};
+    auto p39b_hit = std::make_unique<BevDwaPlanner>(c39b);
+    p39b_hit->reset(0.0, VehiclePose2D{true, 0.0, 0.0, 0.0, 0.25, 0.0, 0.0});
+    p39b_hit->begin_edge_frame(VehiclePose2D{true, 0.01, 0.0, 0.0, 0.25, 0.0, 0.04}, 0.04);
+    p39b_hit->update_ego_obstacle_queue({center_cone}, 0.0, rs);
+    p39b_hit->begin_edge_frame(VehiclePose2D{true, 0.02, 0.0, 0.0, 0.25, 0.0, 0.08}, 0.08);
+    p39b_hit->update_ego_obstacle_queue({center_cone}, 0.0, rs);
+    const auto rr_hit = p39b_hit->step_edge_arc(
+      rs, true, false, VehiclePose2D{true, 0.02, 0.0, 0.0, 0.25, 0.0, 0.08},
+      {}, false, false, 0.0, 1e9, false, 0.08, 0.0, true);
+    CHECK(rr_hit.mode_tag == "edge_obs_rev");
+
+    c39b.enable_obs_realign_reverse = false;
+    auto p39c = std::make_unique<BevDwaPlanner>(c39b);
+    p39c->reset(0.0, VehiclePose2D{true, 0.0, 0.0, 0.0, 0.25, 0.0, 0.0});
+    for (int f = 1; f <= 3; ++f) {
+      VehiclePose2D pf{true, 0.01 * f, 0.0, 0.0, 0.25, 0.0, 0.04 * f};
+      p39c->begin_edge_frame(pf, 0.04 * f);
+      p39c->update_ego_obstacle_queue({center_cone}, 0.0, rs);
+      const auto rr_off = p39c->step_edge_arc(
+        rs, true, false, pf, {}, false, false, 0.0, 1e9, false, 0.04 * f, 0.0, true);
+      CHECK(rr_off.mode_tag != "edge_obs_rev");
+    }
+  }
 }
 
 }  // namespace

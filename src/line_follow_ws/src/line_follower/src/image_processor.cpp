@@ -336,20 +336,13 @@ std::optional<SegmentedFrame> ImageProcessor::segment(
   cv::Rect yellow_bbox_full{};
 
   if (config_.use_yellow_filter) {
+    // Independent gentle 3x3 blur + horizontal 3x1 open preserves thin (2-4 px tall) distant
+    // yellow stop strips at 0.50-0.80 m for early deceleration at 0.80+ m/s.
     cv::Mat yellow_bgr_blur;
     cv::Mat yellow_hsv;
-    if (yellow_roi_bottom == roi_bottom) {
-      yellow_bgr_blur = blurred;
-      yellow_hsv = hsv;
-    } else {
-      const cv::Mat yellow_roi = frame_bgr(yellow_roi_rect);
-      cv::GaussianBlur(
-        yellow_roi,
-        yellow_bgr_blur,
-        cv::Size(config_.gaussian_kernel, config_.gaussian_kernel),
-        0);
-      cv::cvtColor(yellow_bgr_blur, yellow_hsv, cv::COLOR_BGR2HSV);
-    }
+    const cv::Mat yellow_roi = frame_bgr(yellow_roi_rect);
+    cv::GaussianBlur(yellow_roi, yellow_bgr_blur, cv::Size(3, 3), 0);
+    cv::cvtColor(yellow_bgr_blur, yellow_hsv, cv::COLOR_BGR2HSV);
 
     cv::Mat yellow_mask;
     const cv::Scalar lower_yellow(
@@ -387,7 +380,7 @@ std::optional<SegmentedFrame> ImageProcessor::segment(
     // Clean mask for geometric bar extraction: wide horizontal close (15x3) bridges small
     // lighting/shadow gaps across the horizontal yellow stop strip without inflating height.
     cv::Mat yellow_clean;
-    const cv::Mat open_k = cv::getStructuringElement(cv::MORPH_RECT, cv::Size(3, 3));
+    const cv::Mat open_k = cv::getStructuringElement(cv::MORPH_RECT, cv::Size(3, 1));
     const cv::Mat close_k = cv::getStructuringElement(cv::MORPH_RECT, cv::Size(15, 3));
     cv::morphologyEx(yellow_mask, yellow_clean, cv::MORPH_OPEN, open_k, cv::Point(-1, -1), 1);
     cv::morphologyEx(yellow_clean, yellow_clean, cv::MORPH_CLOSE, close_k, cv::Point(-1, -1), 1);

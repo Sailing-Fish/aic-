@@ -2660,10 +2660,17 @@ BevDwaPlanResult BevDwaPlanner::step_edge_arc(
   if (phase_ == TopologyPhase::FORK_T_RIGHT_TURN || phase_ == TopologyPhase::FORK_RIGHT_ENTER) {
     v_target = std::min(v_target, config_.corner_approach_speed_mps);
   }
-  if (has_near_no_entry) {
-    v_target = std::min(v_target, config_.no_entry_speed_mps);
-  } else if (has_near_cone) {
-    v_target = std::min(v_target, config_.obstacle_speed_mps);
+  if (has_near_no_entry || has_near_cone) {
+    double obs_v_cap = has_near_no_entry ?
+      config_.no_entry_speed_mps : config_.obstacle_speed_mps;
+    const bool straight_clear_pass =
+      (std::abs(clean_k_near) < 0.45) &&
+      (std::abs(kappa_star) < 0.65) &&
+      (edge_res.nearest_obs_d_min_m > 0.14);
+    if (straight_clear_pass) {
+      obs_v_cap = std::max(obs_v_cap, config_.straight_obstacle_speed_mps);
+    }
+    v_target = std::min(v_target, obs_v_cap);
   }
   if (!has_hard) {
     v_target = std::min(v_target, config_.creep_speed_mps);

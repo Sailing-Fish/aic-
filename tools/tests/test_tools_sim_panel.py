@@ -393,7 +393,10 @@ class TestCVComparisonTool(unittest.TestCase):
 
 class TestPanelAndTelemetry(unittest.TestCase):
     def test_load_params_finals_maps_only(self):
-        self.assertEqual(panel_server.MAP_FILES, ("finals_fork", "finals_roundabout"))
+        self.assertEqual(
+            panel_server.MAP_FILES,
+            ("finals_fork", "finals_fork_fast", "finals_roundabout", "finals_roundabout_fast"),
+        )
         self.assertEqual(panel_server.DEFAULT_MAP, "finals_fork")
         with self.assertRaises(FileNotFoundError):
             panel_server.load_params("fork")

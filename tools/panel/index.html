@@ -1010,8 +1010,10 @@
     <!-- 右岛：地图/电压/轮次/计时 + 发车（急停已移除，发车按钮可停车） -->
     <div class="top-island island">
       <div class="map-pills" id="topMapSwitch" title="在线切换地图并自动重启巡线（未发车时可用）">
-        <button class="map-pill active" data-map="finals_fork" type="button">岔路 S</button>
-        <button class="map-pill" data-map="finals_roundabout" type="button">环岛</button>
+        <button class="map-pill active" data-map="finals_fork" type="button">岔路稳</button>
+        <button class="map-pill" data-map="finals_fork_fast" type="button">岔路快</button>
+        <button class="map-pill" data-map="finals_roundabout" type="button">环岛稳</button>
+        <button class="map-pill" data-map="finals_roundabout_fast" type="button">环岛快</button>
       </div>
       <div class="volt" id="voltBadge" title="底盘电池电压 (/PowerVoltage)，低于 11.6V 告警">--.-V</div>
       <div class="round" id="round">第 1 轮</div>
@@ -1257,8 +1259,10 @@
 
         <div class="footbar">
           <select id="mapSel">
-            <option value="finals_fork">决赛岔路 finals_fork</option>
-            <option value="finals_roundabout">决赛环岛 finals_roundabout</option>
+            <option value="finals_fork">决赛岔路稳 finals_fork</option>
+            <option value="finals_fork_fast">决赛岔路快 finals_fork_fast</option>
+            <option value="finals_roundabout">决赛环岛稳 finals_roundabout</option>
+            <option value="finals_roundabout_fast">决赛环岛快 finals_roundabout_fast</option>
           </select>
           <button id="btnSwitchMap" type="button" title="将小车在线切换到所选地图并重启巡线">⚡ 切换运行此地图</button>
           <span class="memo" id="memo">未修改</span>
@@ -2341,10 +2345,10 @@ function refreshRecMapWarn(mapOverride, isRunOverride){
   const scene = $('recScene').value;
   let targetMap = '';
   let label = '';
-  if(scene === 'roundabout_test' && activeMap !== 'finals_roundabout'){
+  if(scene === 'roundabout_test' && !activeMap.startsWith('finals_roundabout')){
     targetMap = 'finals_roundabout';
     label = `⚠ 当前运行 ${activeMap}（岔路模式），与录制标签「环岛测试」不匹配！请先切换顶部地图再发车`;
-  } else if(scene === 'fork_test' && activeMap !== 'finals_fork'){
+  } else if(scene === 'fork_test' && !activeMap.startsWith('finals_fork')){
     targetMap = 'finals_fork';
     label = `⚠ 当前运行 ${activeMap}（环岛模式），与录制标签「岔道测试」不匹配！请先切换顶部地图再发车`;
   }
