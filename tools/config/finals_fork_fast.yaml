@@ -60,12 +60,12 @@ line_follower_node:
     cone_min_intrusion_m: 0.03
     cone_road_gate_pad_px: 16
     no_entry_max_length_m: 0.42
-    target_speed: 0.80
+    target_speed: 0.77
     max_speed: 0.90
     min_speed: 0.0
     max_yaw_rate: 2.0
     enable_clear_path_speed: true
-    clear_straight_speed: 0.84
+    clear_straight_speed: 0.80
     max_accel_mps2: 1.40
     max_decel_mps2: 2.60
     bev_wheelbase_m: 0.142
@@ -221,6 +221,8 @@ line_follower_node:
     enable_obs_realign_reverse: true
     obs_realign_trigger_dist_m: 0.12
     obs_realign_lat_margin_m: 0.006
+    enable_curve_cone_tactical_reverse: false
+    curve_cone_tactical_rev_dist_m: 0.06
     # 岔路 S 图：左侧为外道 (+3.0s 代价)，右为内道
     fork_outer_branch: -1
     fork_outer_time_penalty_s: 3.0

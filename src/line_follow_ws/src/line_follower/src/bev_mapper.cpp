@@ -581,6 +581,46 @@ void extract_red_obstacles_common(
       }
     }
 
+    // Reject small flat red crescent rims protruding outside YOLO digit stickers (e.g. red-circle '6'/'8'):
+    // a real 23cm tall 3D cone towers well above the sticker top edge (full_r.y < dr.y - 10),
+    // and a real 24x13cm no-entry box has ground_span >= 0.24m >= 0.17m.
+    if (digit_exempt_rects != nullptr && !digit_exempt_rects->empty()) {
+      const double ground_span = std::max(box_m.d_max - box_m.d_min, box_m.y_max - box_m.y_min);
+      if (ground_span < 0.17) {
+        const cv::Rect full_r(r_roi.x, r_top + r_roi.y, r_roi.width, r_roi.height);
+        bool touches_flat_sticker_rim = false;
+        for (const auto & dr : *digit_exempt_rects) {
+          if (dr.width <= 6 || dr.height <= 6 || dr.width >= static_cast<int>(0.26 * img_w)) {
+            continue;
+          }
+          const cv::Rect dr_exp =
+            cv::Rect(dr.x - 8, dr.y - 8, dr.width + 16, dr.height + 16) &
+            cv::Rect(0, 0, img_w, img_h);
+          if ((full_r & dr_exp).area() > 0 && full_r.y >= (dr.y - 10)) {
+            bool cone_above = false;
+            const int check_h = std::min(36, std::max(0, dr.y - 4));
+            if (check_h >= 12) {
+              const cv::Rect above_box(
+                std::clamp(dr.x, 0, img_w - 1),
+                std::max(0, dr.y - check_h),
+                std::clamp(dr.width, 1, img_w - std::clamp(dr.x, 0, img_w - 1)),
+                check_h);
+              if (count_red_in_rect(frame_bgr, above_box, cfg) >= std::max(24, dr.width / 2)) {
+                cone_above = true;
+              }
+            }
+            if (!cone_above) {
+              touches_flat_sticker_rim = true;
+              break;
+            }
+          }
+        }
+        if (touches_flat_sticker_rim) {
+          continue;
+        }
+      }
+    }
+
     if (opt_out_obstacles != nullptr) {
       opt_out_obstacles->push_back(box_m);
     }

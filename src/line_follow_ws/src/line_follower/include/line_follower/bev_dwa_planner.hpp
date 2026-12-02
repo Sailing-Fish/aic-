@@ -213,6 +213,9 @@ struct BevDwaConfig
   double obs_realign_max_rev_dist_m{0.14};
   double obs_realign_cooldown_sec{0.80};
   int obs_realign_max_retries{2};
+  // Backup tactical mode: proactive 4-6cm micro-reverse on tricky curve/S-curve cones
+  bool enable_curve_cone_tactical_reverse{false};
+  double curve_cone_tactical_rev_dist_m{0.06};
 
   // Pre-flight homography self-check bounds
   double nominal_lane_width_m{0.430};
@@ -530,6 +533,7 @@ private:
     int obs_count{1};
     int miss_frames{0};
     bool confirmed{false};
+    int tactical_rev_count{0};
   };
   double digit_obstacle_risk_s(double d_dig, double y_dig) const;
   std::vector<GroundDetection> filter_and_lock_straight_digits(
@@ -617,6 +621,7 @@ private:
 
   // Pre-collision short reverse-and-realign state
   bool obs_realign_active_{false};
+  bool obs_realign_is_tactical_{false};
   double obs_realign_elapsed_sec_{0.0};
   double obs_realign_rev_dist_m_{0.0};
   double obs_realign_cooldown_rem_{0.0};

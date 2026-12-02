@@ -208,7 +208,7 @@ PANEL_DIR = os.path.dirname(os.path.abspath(__file__))
 CAPTURE_DIR = os.path.join(WS, 'dataset_capture', 'raw_videos')
 DEBUG_RUNS_DIR = os.path.join(WS, 'dataset_capture', 'debug_runs')
 
-MAP_FILES = ('finals_fork', 'finals_fork_fast', 'finals_roundabout', 'finals_roundabout_fast')
+MAP_FILES = ('finals_fork', 'finals_fork_fast', 'finals_fork_extreme', 'finals_roundabout', 'finals_roundabout_fast')
 DEFAULT_MAP = 'finals_fork'
 
 

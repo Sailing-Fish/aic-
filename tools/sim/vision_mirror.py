@@ -2661,16 +2661,30 @@ class VisionFrontend:
             if not ok:
                 continue
 
+            raw_ground_w_m = 0.0
             est_width_m = 0.135
             ok_l, _dl, yl = self.ground_projector.pixel_to_ground(float(img_x), v_raw)
             ok_r, _dr, yr = self.ground_projector.pixel_to_ground(float(img_x + rw), v_raw)
             if ok_l and ok_r:
-                est_width_m = _clamp(abs(yl - yr), 0.10, 0.26)
+                raw_ground_w_m = abs(yl - yr)
+                est_width_m = _clamp(raw_ground_w_m, 0.10, 0.26)
 
             raw_red_px = cv2.countNonZero(raw_red_clean[ry : ry + rh, rx : rx + rw])
             fill_ratio = float(raw_red_px) / max(1.0, float(rw * rh))
             aspect_hw = float(rh) / max(1.0, float(rw))
             is_tall_cone = (aspect_hw >= 0.65) or (ry <= 4 and rh >= 35)
+            if exclude_rects and (raw_ground_w_m < 0.17):
+                touches_ex = False
+                for ex_x, ex_y, ex_w, ex_h in exclude_rects:
+                    ix1 = max(img_x, int(ex_x) - 8)
+                    iy1 = max(img_y, int(ex_y) - 8)
+                    ix2 = min(img_x + rw, int(ex_x + ex_w) + 8)
+                    iy2 = min(img_y + rh, int(ex_y + ex_h) + 8)
+                    if ix2 > ix1 and iy2 > iy1 and img_y >= (int(ex_y) - 10):
+                        touches_ex = True
+                        break
+                if touches_ex:
+                    continue
             if (not is_tall_cone) and raw_red_px >= 6:
                 sub_mask = raw_red_clean[ry : ry + rh, rx : rx + rw] > 0
                 if np.any(sub_mask):

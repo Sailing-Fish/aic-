@@ -111,6 +111,7 @@ void BevDwaPlanner::set_config(const BevDwaConfig & config)
   config_.edge_max_dk_rate = std::clamp(config_.edge_max_dk_rate, 4.0, 40.0);
   config_.obs_realign_trigger_dist_m = std::clamp(config_.obs_realign_trigger_dist_m, 0.04, 0.30);
   config_.obs_realign_lat_margin_m = std::clamp(config_.obs_realign_lat_margin_m, 0.0, 0.06);
+  config_.curve_cone_tactical_rev_dist_m = std::clamp(config_.curve_cone_tactical_rev_dist_m, 0.03, 0.14);
   config_.fork_digit_overshoot_m = std::clamp(config_.fork_digit_overshoot_m, 0.0, 0.25);
   config_.fork_digit_max_dist_m = std::clamp(config_.fork_digit_max_dist_m, 0.20, 0.90);
   config_.fork_digit_max_shift_m = std::clamp(config_.fork_digit_max_shift_m, 0.05, 0.35);
@@ -204,6 +205,7 @@ void BevDwaPlanner::reset(double now_sec, const VehiclePose2D & start_pose)
   escape_locked_rev_kappa_ = 0.0;
 
   obs_realign_active_ = false;
+  obs_realign_is_tactical_ = false;
   obs_realign_elapsed_sec_ = 0.0;
   obs_realign_rev_dist_m_ = 0.0;
   obs_realign_cooldown_rem_ = 0.0;
@@ -613,6 +615,7 @@ void BevDwaPlanner::notify_yellow_stop_triggered(double now_sec)
   escape_clear_frames_ = 0;
   escape_locked_rev_kappa_ = 0.0;
   obs_realign_active_ = false;
+  obs_realign_is_tactical_ = false;
   obs_realign_elapsed_sec_ = 0.0;
   obs_realign_rev_dist_m_ = 0.0;
 }
@@ -1885,11 +1888,17 @@ bool BevDwaPlanner::try_pre_collision_obs_realign(
   double nearest_in_path_d_min = 1e9;
   EgoObstacleSlot * imminent_slot = nullptr;
   double best_imminent_d_min = 1e9;
+  bool triggered_tactical = false;
   const double path_lat_half = r_car + config_.obs_realign_lat_margin_m + 0.015;
   const double curve_k_mag = std::max(
     std::abs(kappa_star),
     std::max(std::abs(edge_res.kappa_near), std::abs(edge_res.kappa_far)));
   const bool in_tight_curve = (curve_k_mag > 0.85);
+  const bool in_tactical_curve_zone = in_tight_curve ||
+    (phase_ == TopologyPhase::FORK_S_CURVE) ||
+    (phase_ == TopologyPhase::RB1_ACTIVE) ||
+    (phase_ == TopologyPhase::RB2_ACTIVE) ||
+    (phase_ == TopologyPhase::RB2_EXIT);
   const double eff_trigger_dist =
     config_.obs_realign_trigger_dist_m + (in_tight_curve ? 0.025 : 0.0);
   const double eff_extra_lat = in_tight_curve ? 0.008 : 0.0;
@@ -1906,39 +1915,68 @@ bool BevDwaPlanner::try_pre_collision_obs_realign(
     if (d_min > -0.02 && y_max > -path_lat_half && y_min < path_lat_half) {
       nearest_in_path_d_min = std::min(nearest_in_path_d_min, d_min);
     }
-    if (d_min >= -0.02 && d_min <= eff_trigger_dist &&
-      arc_hits_obs(d_min, d_max, y_min, y_max, k_eff, eff_extra_lat))
+    bool hit_std = (d_min >= -0.02 && d_min <= eff_trigger_dist &&
+      arc_hits_obs(d_min, d_max, y_min, y_max, k_eff, eff_extra_lat));
+    bool hit_tactical = false;
+    if (config_.enable_curve_cone_tactical_reverse && !s.is_no_entry &&
+      in_tactical_curve_zone && s.tactical_rev_count < 1 && d_min >= 0.01)
     {
+      const bool in_front_corridor =
+        (y_max > -(r_car + 0.045)) && (y_min < (r_car + 0.045));
+      const bool hard_steer_saturated =
+        (std::abs(kappa_star) >= 1.85) && (d_min <= 0.20) && in_front_corridor;
+      const bool tight_curve_nose_pinched =
+        (std::abs(kappa_star) >= 1.15) && (d_min <= 0.18) &&
+        arc_hits_obs(d_min, d_max, y_min, y_max, k_eff, eff_extra_lat + 0.016);
+      hit_tactical = hard_steer_saturated || tight_curve_nose_pinched;
+    }
+    if (hit_std || hit_tactical) {
       if (d_min < best_imminent_d_min) {
         best_imminent_d_min = d_min;
         imminent_slot = &s;
+        triggered_tactical = hit_tactical;
       }
     }
   }
 
-  const bool yellow_close_obs =
-    yellow_ahead && (!yellow_dist_valid || yellow_d_bumper_m < 0.32);
+  const bool cone_ahead_of_yellow = config_.enable_curve_cone_tactical_reverse &&
+    (imminent_slot != nullptr) && yellow_dist_valid && (best_imminent_d_min < yellow_d_bumper_m - 0.12);
+  const bool yellow_close_obs = config_.enable_curve_cone_tactical_reverse ?
+    (yellow_ahead && !cone_ahead_of_yellow &&
+      ((yellow_dist_valid && yellow_d_bumper_m < 0.28) ||
+       (!yellow_dist_valid && (imminent_slot == nullptr || best_imminent_d_min > 0.14)))) :
+    (yellow_ahead && (!yellow_dist_valid || yellow_d_bumper_m < 0.32));
 
   if (obs_realign_active_) {
     obs_realign_elapsed_sec_ += dt;
     const double step_rev_m = has_prev_pose_ ?
       std::max(0.0, -frame_ds_) : (config_.escape_reverse_speed_mps * dt);
     obs_realign_rev_dist_m_ += step_rev_m;
+    const double eff_min_dur = obs_realign_is_tactical_ ? 0.35 : config_.obs_realign_min_dur_sec;
+    const double eff_max_dur = obs_realign_is_tactical_ ? 1.15 : config_.obs_realign_max_dur_sec;
+    const double eff_max_rev_dist = obs_realign_is_tactical_ ?
+      config_.curve_cone_tactical_rev_dist_m : config_.obs_realign_max_rev_dist_m;
+    const double eff_cooldown = obs_realign_is_tactical_ ? 0.45 : config_.obs_realign_cooldown_sec;
+    const bool min_rev_moved = !obs_realign_is_tactical_ ||
+      (obs_realign_rev_dist_m_ >= std::min(0.035, 0.65 * eff_max_rev_dist));
     const bool cleared =
-      (obs_realign_elapsed_sec_ >= config_.obs_realign_min_dur_sec) &&
+      (obs_realign_elapsed_sec_ >= eff_min_dur) &&
+      min_rev_moved &&
       (nearest_in_path_d_min >= 0.25);
     if (cleared ||
-      obs_realign_rev_dist_m_ >= config_.obs_realign_max_rev_dist_m ||
-      obs_realign_elapsed_sec_ >= config_.obs_realign_max_dur_sec ||
+      obs_realign_rev_dist_m_ >= eff_max_rev_dist ||
+      obs_realign_elapsed_sec_ >= eff_max_dur ||
       yellow_close_obs)
     {
+      const double pre_steer_cap = obs_realign_is_tactical_ ? 1.85 : 1.65;
       obs_realign_active_ = false;
+      obs_realign_is_tactical_ = false;
       obs_realign_elapsed_sec_ = 0.0;
       obs_realign_rev_dist_m_ = 0.0;
-      obs_realign_cooldown_rem_ = config_.obs_realign_cooldown_sec;
+      obs_realign_cooldown_rem_ = eff_cooldown;
       last_speed_cmd_ = 0.0;
       prev_kappa_ = (obs_realign_pass_side_ > 0) ?
-        std::min(k_left, 1.65) : -std::min(k_right, 1.65);
+        std::min(k_left, pre_steer_cap) : -std::min(k_right, pre_steer_cap);
       has_edge_kappa_ = true;
       return false;
     }
@@ -1953,7 +1991,8 @@ bool BevDwaPlanner::try_pre_collision_obs_realign(
 
   if (imminent_slot == nullptr) {
     obs_realign_clear_arc_m_ += std::max(0.0, frame_ds_);
-    if (obs_realign_retries_used_ > 0 && obs_realign_clear_arc_m_ >= 0.55) {
+    const double clear_reset_arc = config_.enable_curve_cone_tactical_reverse ? 0.28 : 0.55;
+    if (obs_realign_retries_used_ > 0 && obs_realign_clear_arc_m_ >= clear_reset_arc) {
       obs_realign_retries_used_ = 0;
       obs_realign_clear_arc_m_ = 0.0;
     }
@@ -1961,7 +2000,8 @@ bool BevDwaPlanner::try_pre_collision_obs_realign(
   }
 
   if (config_.enable_obs_realign_reverse && !yellow_close_obs && !escape_active_ &&
-    obs_realign_cooldown_rem_ <= 0.0 && obs_realign_retries_used_ < config_.obs_realign_max_retries)
+    obs_realign_cooldown_rem_ <= 0.0 &&
+    (triggered_tactical || obs_realign_retries_used_ < config_.obs_realign_max_retries))
   {
     int desired_pass = (imminent_slot->pass_side != 0) ?
       imminent_slot->pass_side : ((imminent_slot->y_lat_m <= 0.0) ? +1 : -1);
@@ -1999,17 +2039,66 @@ bool BevDwaPlanner::try_pre_collision_obs_realign(
       } else if (imminent_slot->y_lat_m < -0.03 && gap_l >= 0.16 && gap_l >= gap_r) {
         desired_pass = +1;
       }
+    } else if (config_.enable_curve_cone_tactical_reverse) {
+      if (edge_res.valid && !edge_res.centerline.empty()) {
+        const EdgeCenterPoint * best_cp = &edge_res.centerline.front();
+        double best_dd = 1e9;
+        for (const auto & cp : edge_res.centerline) {
+          const double dd = std::abs(cp.d_m - imminent_slot->d_center_m);
+          if (dd < best_dd) {
+            best_dd = dd;
+            best_cp = &cp;
+          }
+        }
+        const double nom_w = std::max(0.38, config_.nominal_lane_width_m);
+        double eff_y_l = best_cp->y_raw_left;
+        double eff_y_r = best_cp->y_raw_right;
+        if (bend_k < -0.50) {
+          eff_y_r = std::min(eff_y_r, eff_y_l - nom_w);
+        } else if (bend_k > 0.50) {
+          eff_y_l = std::max(eff_y_l, eff_y_r + nom_w);
+        }
+        if (imminent_slot->d_center_m > best_cp->d_m + 0.03 && std::abs(bend_k) > 0.50) {
+          const double d0 = std::max(0.0, best_cp->d_m);
+          const double d1 = std::min(0.75, imminent_slot->d_center_m);
+          const double dy_curve = clamp_d(0.5 * bend_k * (d1 * d1 - d0 * d0), -0.25, 0.25);
+          eff_y_l += dy_curve;
+          eff_y_r += dy_curve;
+        }
+        const double gap_l = eff_y_l - (imminent_slot->y_lat_m + imminent_slot->half_w_m);
+        const double gap_r = (imminent_slot->y_lat_m - imminent_slot->half_w_m) - eff_y_r;
+        const bool counter_curve_bad =
+          (bend_k > 0.55 && desired_pass < 0 && gap_l >= 0.14 && gap_l > gap_r + 0.02) ||
+          (bend_k < -0.55 && desired_pass > 0 && gap_r >= 0.14 && gap_r > gap_l + 0.02);
+        if (imminent_slot->pass_side == 0 || counter_curve_bad) {
+          if (bend_k > 0.55 && gap_l >= 0.14) {
+            desired_pass = +1;
+          } else if (bend_k < -0.55 && gap_r >= 0.14) {
+            desired_pass = -1;
+          } else {
+            desired_pass = (gap_l >= gap_r) ? +1 : -1;
+          }
+        }
+      } else if (imminent_slot->pass_side == 0 && std::abs(bend_k) > 0.80) {
+        desired_pass = (bend_k > 0.0) ? +1 : -1;
+      }
     }
 
     imminent_slot->pass_side = desired_pass;
     obs_realign_pass_side_ = desired_pass;
+    obs_realign_is_tactical_ = triggered_tactical;
     obs_realign_rev_kappa_ = (desired_pass > 0) ?
-      -std::min(k_right, 2.20) : +std::min(k_left, 2.10);
+      -std::min(k_right, triggered_tactical ? 2.60 : 2.20) :
+      +std::min(k_left, triggered_tactical ? 2.35 : 2.10);
     obs_realign_active_ = true;
     obs_realign_elapsed_sec_ = 0.0;
     obs_realign_rev_dist_m_ = 0.0;
     obs_realign_clear_arc_m_ = 0.0;
-    obs_realign_retries_used_++;
+    if (triggered_tactical) {
+      imminent_slot->tactical_rev_count++;
+    } else {
+      obs_realign_retries_used_++;
+    }
     io_res.escape_active = true;
     io_res.linear_speed_mps = -config_.escape_reverse_speed_mps;
     io_res.yaw_rate_rps = clamp_d(

@@ -406,6 +406,8 @@ struct BrainInstance
   bool enable_obs_realign_reverse{true};
   double obs_realign_trigger_dist_m{0.14};
   double obs_realign_lat_margin_m{0.010};
+  bool enable_curve_cone_tactical_reverse{false};
+  double curve_cone_tactical_rev_dist_m{0.06};
   double blocked_creep_speed_mps{0.12};
   int fork_outer_branch{-1};
   double fork_outer_time_penalty_s{3.0};
@@ -650,6 +652,8 @@ struct BrainInstance
     bev_cfg.enable_obs_realign_reverse = enable_obs_realign_reverse;
     bev_cfg.obs_realign_trigger_dist_m = obs_realign_trigger_dist_m;
     bev_cfg.obs_realign_lat_margin_m = obs_realign_lat_margin_m;
+    bev_cfg.enable_curve_cone_tactical_reverse = enable_curve_cone_tactical_reverse;
+    bev_cfg.curve_cone_tactical_rev_dist_m = curve_cone_tactical_rev_dist_m;
     bev_cfg.bev_memory_ttl_sec = bev_memory_ttl_sec;
     bev_cfg.centerline_bias = bev_centerline_bias;
     bev_cfg.rollout_horizon_m = bev_rollout_horizon_m;
@@ -2081,6 +2085,8 @@ BRAIN_API int32_t brain_set_param_double(void * handle, const char * name, doubl
     inst->obs_realign_trigger_dist_m = value;
   } else if (k == "obs_realign_lat_margin_m") {
     inst->obs_realign_lat_margin_m = value;
+  } else if (k == "curve_cone_tactical_rev_dist_m") {
+    inst->curve_cone_tactical_rev_dist_m = value;
   } else if (k == "blocked_creep_speed_mps") {
     inst->blocked_creep_speed_mps = value;
   } else if (k == "fork_outer_time_penalty_s") {
@@ -2363,6 +2369,8 @@ BRAIN_API int32_t brain_set_param_bool(void * handle, const char * name, int32_t
     inst->enable_anti_stall_escape = b;
   } else if (k == "enable_obs_realign_reverse") {
     inst->enable_obs_realign_reverse = b;
+  } else if (k == "enable_curve_cone_tactical_reverse") {
+    inst->enable_curve_cone_tactical_reverse = b;
   } else if (k == "enable_fork_digit_capture") {
     inst->enable_fork_digit_capture = b;
   } else {

@@ -2828,6 +2828,128 @@ void test_edge_lane_tracker_and_arc_solver()
     CHECK(r_ang.edge_dead_end_ahead);
     CHECK(std::abs(r_ang.centerline.back().y_m - y_before_back) < 1e-6);
   }
+
+  // 42) Tactical curve-cone micro-reverse backup mode (FORK_S_CURVE tight cone + exit ahead of yellow)
+  {
+    // 42a) Replicate fork_202715 f=227 state: hard left k=+2.38, car pushed left (ey=+0.37m)
+    //      with outer/right cone at d_min=0.17m, y=-0.10m -> tactical=true triggers edge_obs_rev
+    //      and exits cleanly after >= 0.06m rollback; tactical=false keeps forward creep.
+    BevDwaConfig c42{};
+    c42.track_mode = "fork";
+    c42.steering_controller_mode = "edge_arc";
+    c42.rear_axle_to_bumper_m = 0.20;
+    c42.car_width_m = 0.182;
+    c42.enable_obs_realign_reverse = true;
+    c42.obs_realign_trigger_dist_m = 0.14;
+    c42.obs_realign_lat_margin_m = 0.010;
+    c42.enable_curve_cone_tactical_reverse = true;
+    c42.curve_cone_tactical_rev_dist_m = 0.06;
+
+    line_follower::EdgeLaneResult r_pinned{};
+    r_pinned.valid = true;
+    r_pinned.measured_lane_width_m = 0.44;
+    r_pinned.far_lane_width_m = 0.44;
+    r_pinned.straight_free_len_m = 0.32;
+    r_pinned.lat_err_m = +0.37;
+    r_pinned.kappa_near = +2.10;
+    r_pinned.kappa_far = +2.05;
+    r_pinned.kappa_road = +2.10;
+    for (double d = 0.05; d <= 0.55; d += 0.025) {
+      const double ym = 0.37 + 0.5 * 2.10 * d * d;
+      r_pinned.centerline.push_back(line_follower::EdgeCenterPoint{
+        d - 0.05, d, ym, ym + 0.22, ym - 0.22, ym + 0.10, ym - 0.10});
+      r_pinned.corridor_slices.push_back(line_follower::BevCorridorSlice{
+        d, ym - 0.22, ym + 0.22, ym - 0.10, ym + 0.10, ym, true});
+    }
+    line_follower::EdgeObstacleBox tricky_cone{0.19, 0.31, -0.17, -0.03, false, false};
+
+    BevDwaConfig c42_std = c42;
+    c42_std.enable_curve_cone_tactical_reverse = false;
+    auto p42_std = std::make_unique<BevDwaPlanner>(c42_std);
+    p42_std->reset(0.0, VehiclePose2D{true, 0.0, 0.0, 0.0, 0.25, 0.0, 0.0});
+    line_follower::BevDwaPlanResult r_std{};
+    for (int f = 1; f <= 3; ++f) {
+      VehiclePose2D pf{true, 0.01 * f, 0.0, 0.0, 0.25, 0.0, 0.04 * f};
+      p42_std->begin_edge_frame(pf, 0.04 * f);
+      p42_std->update_ego_obstacle_queue({tricky_cone}, +2.10, r_pinned);
+      r_std = p42_std->step_edge_arc(
+        r_pinned, true, false, pf, {}, false, false, 0.0, 1e9, false, 0.04 * f, 0.0, true);
+    }
+    CHECK(r_std.mode_tag != "edge_obs_rev");
+
+    auto p42_tac = std::make_unique<BevDwaPlanner>(c42);
+    p42_tac->reset(0.0, VehiclePose2D{true, 0.0, 0.0, 0.0, 0.25, 0.0, 0.0});
+    line_follower::BevDwaPlanResult r_tac{};
+    for (int f = 1; f <= 3; ++f) {
+      VehiclePose2D pf{true, 0.01 * f, 0.0, 0.0, 0.25, 0.0, 0.04 * f};
+      p42_tac->begin_edge_frame(pf, 0.04 * f);
+      p42_tac->update_ego_obstacle_queue({tricky_cone}, +2.10, r_pinned);
+      r_tac = p42_tac->step_edge_arc(
+        r_pinned, true, false, pf, {}, false, false, 0.0, 1e9, false, 0.04 * f, 0.0, true);
+    }
+    CHECK(r_tac.mode_tag == "edge_obs_rev");
+    CHECK(r_tac.linear_speed_mps < 0.0);
+    // Roll back 0.07m (> 0.06m tactical limit): exits micro-reverse cleanly
+    VehiclePose2D p_rev{true, -0.04, 0.0, 0.0, -0.22, 0.0, 0.16};
+    p42_tac->begin_edge_frame(p_rev, 0.16);
+    p42_tac->update_ego_obstacle_queue({tricky_cone}, +2.10, r_pinned);
+    const auto r_done = p42_tac->step_edge_arc(
+      r_pinned, true, false, p_rev, {}, false, false, 0.0, 1e9, false, 0.16, 0.0, true);
+    CHECK(r_done.mode_tag != "edge_obs_rev");
+    // Advance past tactical cooldown (0.45s -> t=0.70): per-cone latch prevents repeat oscillation
+    VehiclePose2D p_cd{true, -0.04, 0.0, 0.0, 0.20, 0.0, 0.70};
+    p42_tac->begin_edge_frame(p_cd, 0.70);
+    p42_tac->update_ego_obstacle_queue({tricky_cone}, +2.10, r_pinned);
+    const auto r_after_cd = p42_tac->step_edge_arc(
+      r_pinned, true, false, p_cd, {}, false, false, 0.0, 1e9, false, 0.70, 0.0, true);
+    CHECK(r_after_cd.mode_tag != "edge_obs_rev");
+
+    // 42b) Exit cone ahead of finish yellow line (cone d_min~0.16 < yellow_d=0.55) still allows micro-reverse
+    auto p42_yel = std::make_unique<BevDwaPlanner>(c42);
+    p42_yel->reset(0.0, VehiclePose2D{true, 0.0, 0.0, 0.0, 0.25, 0.0, 0.0});
+    line_follower::BevDwaPlanResult r_yel{};
+    for (int f = 1; f <= 3; ++f) {
+      VehiclePose2D pf{true, 0.01 * f, 0.0, 0.0, 0.25, 0.0, 0.04 * f};
+      p42_yel->begin_edge_frame(pf, 0.04 * f);
+      p42_yel->update_ego_obstacle_queue({tricky_cone}, +2.10, r_pinned);
+      r_yel = p42_yel->step_edge_arc(
+        r_pinned, true, false, pf, {}, true, true, 0.55, 1e9, false, 0.04 * f, 0.0, true);
+    }
+    CHECK(r_yel.mode_tag == "edge_obs_rev");
+
+    // 42c) Sharp left bend k=+2.80 with outer-right cone appearing at ego y=+0.03m due to curvature:
+    //      tactical curved-lane check picks curve-inside pass (+1 -> w > 0 in reverse), not outer wall (-1)
+    line_follower::EdgeLaneResult r_curve{};
+    r_curve.valid = true;
+    r_curve.measured_lane_width_m = 0.44;
+    r_curve.far_lane_width_m = 0.44;
+    r_curve.straight_free_len_m = 0.25;
+    r_curve.lat_err_m = 0.0;
+    r_curve.kappa_near = +2.80;
+    r_curve.kappa_far = +2.80;
+    r_curve.kappa_road = +2.80;
+    for (double d = 0.05; d <= 0.55; d += 0.025) {
+      const double ym = 0.5 * 2.80 * d * d;
+      r_curve.centerline.push_back(line_follower::EdgeCenterPoint{
+        d - 0.05, d, ym, ym + 0.22, ym - 0.22, ym + 0.10, ym - 0.10});
+      r_curve.corridor_slices.push_back(line_follower::BevCorridorSlice{
+        d, ym - 0.22, ym + 0.22, ym - 0.10, ym + 0.10, ym, true});
+    }
+    // At d=0.24, curve center ym ~ +0.081; outer-right cone centered at y=+0.03 > 0 has wider gap on LEFT (0.20 vs 0.10)
+    line_follower::EdgeObstacleBox outer_curve_cone{0.18, 0.30, -0.04, +0.10, false, false};
+    auto p42_dir = std::make_unique<BevDwaPlanner>(c42);
+    p42_dir->reset(0.0, VehiclePose2D{true, 0.0, 0.0, 0.0, 0.30, 0.72, 0.0});
+    line_follower::BevDwaPlanResult r_dir{};
+    for (int f = 1; f <= 5; ++f) {
+      VehiclePose2D pf{true, 0.008 * f, 0.0, 0.0, 0.30, 0.72, 0.04 * f};
+      p42_dir->begin_edge_frame(pf, 0.04 * f);
+      p42_dir->update_ego_obstacle_queue({outer_curve_cone}, +2.80, r_curve);
+      r_dir = p42_dir->step_edge_arc(
+        r_curve, true, false, pf, {}, false, false, 0.0, 1e9, false, 0.04 * f, 0.0, true);
+    }
+    CHECK(r_dir.mode_tag == "edge_obs_rev");
+    CHECK(r_dir.yaw_rate_rps > 0.0);
+  }
 }
 
 }  // namespace

@@ -315,6 +315,8 @@ void LineFollowerNode::declare_parameters()
   this->declare_parameter("enable_obs_realign_reverse", true);
   this->declare_parameter("obs_realign_trigger_dist_m", 0.14);
   this->declare_parameter("obs_realign_lat_margin_m", 0.010);
+  this->declare_parameter("enable_curve_cone_tactical_reverse", false);
+  this->declare_parameter("curve_cone_tactical_rev_dist_m", 0.06);
   this->declare_parameter("fork_outer_branch", -1);
   this->declare_parameter("fork_outer_time_penalty_s", 3.0);
   this->declare_parameter("fork_min_votes", 2);
@@ -769,6 +771,10 @@ void LineFollowerNode::sync_runtime_parameters()
     this->get_parameter("obs_realign_trigger_dist_m").as_double();
   bev_cfg.obs_realign_lat_margin_m =
     this->get_parameter("obs_realign_lat_margin_m").as_double();
+  bev_cfg.enable_curve_cone_tactical_reverse =
+    this->get_parameter("enable_curve_cone_tactical_reverse").as_bool();
+  bev_cfg.curve_cone_tactical_rev_dist_m =
+    this->get_parameter("curve_cone_tactical_rev_dist_m").as_double();
   bev_cfg.bev_memory_ttl_sec = this->get_parameter("bev_memory_ttl_sec").as_double();
   bev_cfg.centerline_bias = this->get_parameter("bev_centerline_bias").as_double();
   bev_cfg.rollout_horizon_m = this->get_parameter("bev_rollout_horizon_m").as_double();
@@ -971,6 +977,7 @@ void LineFollowerNode::log_effective_parameters() const
     "pp_lookahead_base_m=%.3f pp_lookahead_speed_gain=%.3f pp_curv_ff_gain=%.3f edge_max_dk_rate=%.2f "
     "straight_obstacle_speed_mps=%.3f enable_obs_realign_reverse=%d "
     "obs_realign_trigger_dist_m=%.3f obs_realign_lat_margin_m=%.4f "
+    "enable_curve_cone_tactical_reverse=%d curve_cone_tactical_rev_dist_m=%.3f "
     "cone_bypass_wall_margin_m=%.4f cone_curve_inside_bias_m=%.3f "
     "cone_bypass_lead_in_m=%.3f cone_bypass_hold_after_m=%.3f cone_min_intrusion_m=%.4f "
     "enable_fork_digit_capture=%d fork_digit_overshoot_m=%.3f "
@@ -981,6 +988,7 @@ void LineFollowerNode::log_effective_parameters() const
     bevcfg.pp_lookahead_base_m, bevcfg.pp_lookahead_speed_gain, bevcfg.pp_curv_ff_gain, bevcfg.edge_max_dk_rate,
     bevcfg.straight_obstacle_speed_mps, bevcfg.enable_obs_realign_reverse ? 1 : 0,
     bevcfg.obs_realign_trigger_dist_m, bevcfg.obs_realign_lat_margin_m,
+    bevcfg.enable_curve_cone_tactical_reverse ? 1 : 0, bevcfg.curve_cone_tactical_rev_dist_m,
     ecfg.cone_bypass_wall_margin_m, ecfg.cone_curve_inside_bias_m,
     ecfg.cone_bypass_lead_in_m, ecfg.cone_bypass_hold_after_m, ecfg.cone_min_intrusion_m,
     bevcfg.enable_fork_digit_capture ? 1 : 0, bevcfg.fork_digit_overshoot_m,

@@ -66,7 +66,7 @@ class TestYamlAndSchemaParity(unittest.TestCase):
         }
         removed_mux = {"high_topic", "high_timeout", "enable_detection_override", "session_cooldown"}
 
-        for name in ("finals_fork.yaml", "finals_roundabout.yaml"):
+        for name in ("finals_fork.yaml", "finals_fork_extreme.yaml", "finals_roundabout.yaml"):
             data = yaml.safe_load((REPO_ROOT / "tools" / "config" / name).read_text(encoding="utf-8"))
             self.assertIn("camera_publisher_node", data)
             self.assertIn("bpu_yolov8_digit_node", data)
@@ -91,7 +91,7 @@ class TestYamlAndSchemaParity(unittest.TestCase):
 
             # B1 / B3 parameters
             self.assertAlmostEqual(lf["yellow_roi_bottom_ratio"], 0.0)
-            self.assertAlmostEqual(lf["rear_axle_to_bumper_m"], 0.18)
+            self.assertAlmostEqual(lf["rear_axle_to_bumper_m"], 0.20)
 
             # B10 red fallback HSV parameters
             for k in ("red_h_low_1", "red_h_high_1", "red_h_low_2", "red_h_high_2",
@@ -138,7 +138,7 @@ class TestYamlAndSchemaParity(unittest.TestCase):
                 for item in grp["items"]:
                     self.assertIn(item[0], cam_declared, f"Schema key '{item[0]}' not declared in camera.py")
 
-        for name in ("finals_fork.yaml", "finals_roundabout.yaml"):
+        for name in ("finals_fork.yaml", "finals_fork_extreme.yaml", "finals_roundabout.yaml"):
             data = yaml.safe_load((REPO_ROOT / "tools" / "config" / name).read_text(encoding="utf-8"))
             for key in data["line_follower_node"]["ros__parameters"]:
                 self.assertIn(key, lf_declared, f"YAML key '{key}' in {name} not declared in line_follower_node.cpp")
@@ -395,7 +395,7 @@ class TestPanelAndTelemetry(unittest.TestCase):
     def test_load_params_finals_maps_only(self):
         self.assertEqual(
             panel_server.MAP_FILES,
-            ("finals_fork", "finals_fork_fast", "finals_roundabout", "finals_roundabout_fast"),
+            ("finals_fork", "finals_fork_fast", "finals_fork_extreme", "finals_roundabout", "finals_roundabout_fast"),
         )
         self.assertEqual(panel_server.DEFAULT_MAP, "finals_fork")
         with self.assertRaises(FileNotFoundError):
@@ -408,6 +408,7 @@ class TestPanelAndTelemetry(unittest.TestCase):
             "yellow_roi_bottom_ratio", "rear_axle_to_bumper_m",
             "straight_obstacle_speed_mps", "enable_obs_realign_reverse",
             "obs_realign_trigger_dist_m", "obs_realign_lat_margin_m",
+            "enable_curve_cone_tactical_reverse", "curve_cone_tactical_rev_dist_m",
             "fork_digit_overshoot_m",
             "yellow_h_low", "yellow_h_high", "yellow_s_min", "yellow_v_min",
             "red_h_low_1", "red_h_high_1", "red_h_low_2", "red_h_high_2",

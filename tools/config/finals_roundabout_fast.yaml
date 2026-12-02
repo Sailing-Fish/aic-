@@ -219,6 +219,8 @@ line_follower_node:
     enable_obs_realign_reverse: true
     obs_realign_trigger_dist_m: 0.12
     obs_realign_lat_margin_m: 0.006
+    enable_curve_cone_tactical_reverse: false
+    curve_cone_tactical_rev_dist_m: 0.06
     fork_outer_branch: 0
     fork_outer_time_penalty_s: 0.0
     fork_min_votes: 2

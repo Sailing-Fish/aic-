@@ -221,6 +221,8 @@ line_follower_node:
     enable_obs_realign_reverse: true
     obs_realign_trigger_dist_m: 0.14
     obs_realign_lat_margin_m: 0.010
+    enable_curve_cone_tactical_reverse: false
+    curve_cone_tactical_rev_dist_m: 0.06
     # 岔路 S 图：左侧为外道 (+3.0s 代价)，右为内道
     fork_outer_branch: -1
     fork_outer_time_penalty_s: 3.0
