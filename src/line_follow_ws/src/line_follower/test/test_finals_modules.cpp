@@ -2608,6 +2608,39 @@ void test_edge_lane_tracker_and_arc_solver()
       {}, false, false, 0.0, 1e9, false, 0.35);
     CHECK(!r_rel.fork_digit_capture_active);
     CHECK(p40b->active_branch_bias() == +1);
+
+    // 40c) pp_curv_ff_gain genuinely controls bend-entry curvature (no hardcoded 0.85/0.55 floor)
+    line_follower::EdgeLaneResult r_bend = rs;
+    r_bend.kappa_near = 1.35;
+    r_bend.kappa_far = 1.35;
+    r_bend.kappa_road = 1.35;
+    r_bend.lat_err_m = 0.0;
+    r_bend.centerline.clear();
+    r_bend.corridor_slices.clear();
+    for (double d = 0.05; d <= 0.65; d += 0.025) {
+      const double y_arc = 0.25 * 0.70 * d * d;  // gentle near chord while clean_k_near = 1.35
+      r_bend.centerline.push_back(line_follower::EdgeCenterPoint{
+        d - 0.05, d, y_arc, y_arc + 0.215, y_arc - 0.215, y_arc + 0.10, y_arc - 0.10});
+      r_bend.corridor_slices.push_back(line_follower::BevCorridorSlice{
+        d, y_arc - 0.215, y_arc + 0.215, y_arc - 0.10, y_arc + 0.10, y_arc, true});
+    }
+    BevDwaConfig c40_lo{};
+    c40_lo.steering_controller_mode = "edge_arc";
+    c40_lo.pp_curv_ff_gain = 0.0;
+    auto p40_lo = std::make_unique<BevDwaPlanner>(c40_lo);
+    p40_lo->reset(0.0, VehiclePose2D{true, 0.0, 0.0, 0.0, 0.25, 0.0, 0.0});
+    const auto rr_lo = p40_lo->step_edge_arc(
+      r_bend, false, false, VehiclePose2D{true, 0.02, 0.0, 0.0, 0.25, 0.0, 0.05},
+      {}, false, false, 0.0, 1e9, false, 0.05);
+
+    BevDwaConfig c40_hi = c40_lo;
+    c40_hi.pp_curv_ff_gain = 0.70;
+    auto p40_hi = std::make_unique<BevDwaPlanner>(c40_hi);
+    p40_hi->reset(0.0, VehiclePose2D{true, 0.0, 0.0, 0.0, 0.25, 0.0, 0.0});
+    const auto rr_hi = p40_hi->step_edge_arc(
+      r_bend, false, false, VehiclePose2D{true, 0.02, 0.0, 0.0, 0.25, 0.0, 0.05},
+      {}, false, false, 0.0, 1e9, false, 0.05);
+    CHECK(rr_hi.chosen_kappa > rr_lo.chosen_kappa + 0.25);
   }
 }
 

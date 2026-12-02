@@ -2522,8 +2522,8 @@ BevDwaPlanResult BevDwaPlanner::step_edge_arc(
     const double k_ref = clean_k_near;
     const double inside_drift = (std::abs(k_ref) > 0.35) ?
       (-lat_err_m * ((k_ref >= 0.0) ? 1.0 : -1.0)) : 0.0;
-    const double lead_scale = clamp_d(1.0 - inside_drift / 0.035, 0.0, 1.0);
-    if (inside_drift > 0.025 && k_psi_term * k_ref > 0.0) {
+    const double lead_scale = clamp_d(1.0 - inside_drift / 0.025, 0.0, 1.0);
+    if (inside_drift > 0.015 && k_psi_term * k_ref > 0.0) {
       k_psi_term = 0.0;
     }
     if (!res.has_near_obstacle && hud_hit_digit == 0 && !fork_digit_capture_active_ &&
@@ -2532,14 +2532,16 @@ BevDwaPlanResult BevDwaPlanner::step_edge_arc(
       const double k_excess = (k_ref >= 0.0) ?
         (k_ref - std::max(0.0, k_pp)) :
         (k_ref - std::min(0.0, k_pp));
-      const double ff_gain = (std::abs(k_ref) > 1.2) ?
-        std::max(config_.pp_curv_ff_gain, 0.85) : std::max(config_.pp_curv_ff_gain, 0.55);
+      const double base_ff = clamp_d(config_.pp_curv_ff_gain, 0.0, 0.90);
+      const double tight_t = clamp_d((std::abs(k_ref) - 1.50) / 0.50, 0.0, 1.0);
+      const double ff_gain = std::max(base_ff, 0.85 * tight_t);
       k_far_lead = lead_scale * ff_gain * k_excess;
-      const double sum_k = k_pp + k_far_lead;
+      const double psi_same = (k_psi_term * k_ref > 0.0) ? k_psi_term : 0.0;
+      const double sum_k = k_pp + k_far_lead + psi_same;
       if (k_ref >= 0.0 && sum_k > k_ref) {
-        k_far_lead = std::max(0.0, k_ref - k_pp);
+        k_far_lead = std::max(0.0, k_ref - k_pp - std::max(0.0, k_psi_term));
       } else if (k_ref < 0.0 && sum_k < k_ref) {
-        k_far_lead = std::min(0.0, k_ref - k_pp);
+        k_far_lead = std::min(0.0, k_ref - k_pp - std::min(0.0, k_psi_term));
       }
     }
     kappa_cmd = k_pp + k_far_lead + k_psi_term;

@@ -87,7 +87,7 @@ struct BevDwaConfig
   std::string steering_controller_mode{"edge_arc"};
   double pp_lookahead_base_m{0.22};
   double pp_lookahead_speed_gain{0.22};
-  double pp_curv_ff_gain{0.22};
+  double pp_curv_ff_gain{0.35};
 
   // Real-measured Wheeltec mini_akm physical geometry & asymmetric steering limits
   double wheelbase_m{0.1395};

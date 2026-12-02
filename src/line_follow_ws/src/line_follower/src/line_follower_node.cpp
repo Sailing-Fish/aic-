@@ -353,7 +353,7 @@ void LineFollowerNode::declare_parameters()
   this->declare_parameter("pp_lookahead_speed_gain", 0.22);
   this->declare_parameter("pp_lookahead_min_m", 0.20);
   this->declare_parameter("pp_lookahead_max_m", 0.42);
-  this->declare_parameter("pp_curv_ff_gain", 0.22);
+  this->declare_parameter("pp_curv_ff_gain", 0.35);
   this->declare_parameter("edge_max_dk_rate", 16.0);
   this->declare_parameter("edge_grad_thresh", 28);
   this->declare_parameter("edge_dark_ratio", 0.58);
