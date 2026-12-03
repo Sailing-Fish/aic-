@@ -2165,7 +2165,14 @@ void EdgeLaneTracker::apply_red_obstacles(
     const double gap_r = obs.y_min - eff_y_right;
     double score_l = gap_l;
     double score_r = gap_r;
-    if (!io_result.left_metric.empty() && io_result.right_metric.empty()) {
+    if (cfg_.enable_curve_cone_inner_guard && !obs.is_no_entry && std::abs(base_kappa) >= 0.70) {
+      // On active bends, prefer the inside-curve corridor even if the outer wall opens at a curve exit.
+      if (base_kappa < -0.55 && gap_r >= cfg_.car_width_m + 0.010) {
+        score_r += cfg_.cone_curve_inside_bias_m;
+      } else if (base_kappa > 0.55 && gap_l >= cfg_.car_width_m + 0.010) {
+        score_l += cfg_.cone_curve_inside_bias_m;
+      }
+    } else if (!io_result.left_metric.empty() && io_result.right_metric.empty()) {
       score_r += cfg_.cone_curve_inside_bias_m;
     } else if (!io_result.right_metric.empty() && io_result.left_metric.empty()) {
       score_l += cfg_.cone_curve_inside_bias_m;
@@ -2198,12 +2205,16 @@ void EdgeLaneTracker::apply_red_obstacles(
 
     const bool curve_inner_guard = cfg_.enable_curve_cone_inner_guard && !obs.is_no_entry &&
       (std::abs(base_kappa) >= 0.70) && (base_kappa * static_cast<double>(pass_side) > 0.0);
-    const double inner_offtrack = curve_inner_guard ?
-      clamp_d(0.45 * L_r * L_r * std::abs(base_kappa), 0.0, 0.042) : 0.0;
-    const double margin = obs.is_no_entry ? cfg_.no_entry_margin_m :
-      (curve_inner_guard ? std::min(cfg_.cone_margin_m, 0.015) : cfg_.cone_margin_m);
+    // Preserve full configured cone_margin_m so tight (+120mm) outer curve cones keep safe nose clearance
+    const double margin = obs.is_no_entry ? cfg_.no_entry_margin_m : cfg_.cone_margin_m;
     const double min_clr = r_car + margin;
     const double wall_clr_bypass = r_car + std::max(cfg_.border_margin_m, cfg_.cone_bypass_wall_margin_m);
+    const double avail_gap_lr = eff_y_left - eff_y_right;
+    const double obs_span_y = obs.y_max - obs.y_min;
+    const double bypass_slack = std::max(0.0, avail_gap_lr - obs_span_y - min_clr - wall_clr_bypass);
+    const double raw_offtrack = curve_inner_guard ?
+      clamp_d(0.35 * L_r * L_r * std::abs(base_kappa), 0.0, 0.030) : 0.0;
+    const double inner_offtrack = std::min(raw_offtrack, 0.70 * bypass_slack);
     const double wall_clr_l = wall_clr_bypass + ((curve_inner_guard && pass_side > 0) ? inner_offtrack : 0.0);
     const double wall_clr_r = wall_clr_bypass + ((curve_inner_guard && pass_side < 0) ? inner_offtrack : 0.0);
 
@@ -2273,13 +2284,13 @@ void EdgeLaneTracker::apply_red_obstacles(
     double eff_lead_in = outer_bend_far ?
       std::min(cfg_.cone_bypass_lead_in_m, 0.22) : cfg_.cone_bypass_lead_in_m;
     if (curve_inner_guard) {
-      eff_lead_in = std::min(eff_lead_in, 0.24);
+      eff_lead_in = std::max(eff_lead_in, 0.28);
     }
     const double d_in_start = std::max(obs.d_min - eff_lead_in, prev_obs_d_max + 0.08);
     const double d_hold_start = obs.d_min - 0.04;
     const double eff_hold_after = obs.is_no_entry ?
       std::max(cfg_.cone_bypass_hold_after_m, L_r + 0.22) :
-      (curve_inner_guard ? std::min(cfg_.cone_bypass_hold_after_m, 0.12) : cfg_.cone_bypass_hold_after_m);
+      (curve_inner_guard ? std::min(cfg_.cone_bypass_hold_after_m, 0.16) : cfg_.cone_bypass_hold_after_m);
     double d_hold_end = obs.d_max + eff_hold_after;
     if (obs.is_no_entry) {
       d_hold_end = std::max(d_hold_end, 0.26);
@@ -2306,10 +2317,11 @@ void EdgeLaneTracker::apply_red_obstacles(
         cp_eff_l = std::min(cp.y_m + 0.34, std::max(cp.y_raw_left, cp.y_raw_right + nom_w));
         cp_eff_r = std::max(cp.y_m - 0.34, std::min(cp.y_raw_right, cp.y_raw_left - nom_w));
       }
+      const double eff_nom_w = curve_inner_guard ? std::min(nom_w, 0.426) : nom_w;
       if (base_kappa < -0.55) {
-        cp_eff_r = std::min(cp_eff_r, cp_eff_l - nom_w);
+        cp_eff_r = std::min(cp_eff_r, cp_eff_l - eff_nom_w);
       } else if (base_kappa > 0.55) {
-        cp_eff_l = std::max(cp_eff_l, cp_eff_r + nom_w);
+        cp_eff_l = std::max(cp_eff_l, cp_eff_r + eff_nom_w);
       }
       const double cp_l_bound = std::max(cp.y_safe_left, cp_eff_l - 0.05);
       const double cp_r_bound = std::min(cp.y_safe_right, cp_eff_r + 0.05);

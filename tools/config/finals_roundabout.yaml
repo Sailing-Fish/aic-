@@ -46,20 +46,20 @@ line_follower_node:
     pp_lookahead_max_m: 0.42
     pp_curv_ff_gain: 0.35
     edge_max_dk_rate: 16.0
-    enable_sharp_curve_agile_steer: false
+    enable_sharp_curve_agile_steer: true
     edge_grad_thresh: 28
     edge_dark_ratio: 0.58
     edge_glare_blue_b_minus_r: 12
     edge_glare_blue_b_minus_g: 5
     edge_glare_max_width_excess_m: 0.12
     edge_glare_row_jump_px: 45
-    cone_bypass_wall_margin_m: 0.030
+    cone_bypass_wall_margin_m: 0.032
     cone_curve_inside_bias_m: 0.08
-    cone_bypass_lead_in_m: 0.42
+    cone_bypass_lead_in_m: 0.36
     cone_bypass_hold_after_m: 0.18
     cone_bypass_decay_rate_mps: 0.45
     cone_min_intrusion_m: 0.03
-    enable_curve_cone_inner_guard: false
+    enable_curve_cone_inner_guard: true
     cone_road_gate_pad_px: 16
     no_entry_max_length_m: 0.42
     target_speed: 0.70
@@ -68,7 +68,7 @@ line_follower_node:
     max_yaw_rate: 2.0
     enable_clear_path_speed: true
     clear_straight_speed: 0.72
-    max_accel_mps2: 1.20
+    max_accel_mps2: 1.25
     max_decel_mps2: 2.60
     bev_wheelbase_m: 0.142
     bev_kappa_max_left: 2.38
@@ -76,7 +76,7 @@ line_follower_node:
     bev_control_latency_s: 0.15
     bev_imu_yaw_kp: 0.0
     bev_steer_launch_v_floor: 0.16
-    bev_max_lat_accel_mps2: 0.36
+    bev_max_lat_accel_mps2: 0.32
     bev_memory_ttl_sec: 1.50
     bev_centerline_bias: 0.60
     bev_rollout_horizon_m: 0.85
@@ -212,14 +212,14 @@ line_follower_node:
     rear_axle_to_bumper_m: 0.20
     car_width_m: 0.182
     default_lane_width_m: 0.440
-    border_margin_m: 0.025
-    cone_margin_m: 0.030
+    border_margin_m: 0.026
+    cone_margin_m: 0.036
     no_entry_margin_m: 0.045
-    obstacle_speed_mps: 0.28
+    obstacle_speed_mps: 0.26
     no_entry_speed_mps: 0.26
-    straight_obstacle_speed_mps: 0.44
+    straight_obstacle_speed_mps: 0.46
     enable_obs_realign_reverse: true
-    obs_realign_trigger_dist_m: 0.14
+    obs_realign_trigger_dist_m: 0.11
     obs_realign_lat_margin_m: 0.010
     enable_curve_cone_tactical_reverse: false
     curve_cone_tactical_rev_dist_m: 0.06

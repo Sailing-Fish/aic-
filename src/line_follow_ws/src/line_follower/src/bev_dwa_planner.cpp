@@ -2052,7 +2052,7 @@ bool BevDwaPlanner::try_pre_collision_obs_realign(
       } else if (imminent_slot->y_lat_m < -0.03 && gap_l >= 0.16 && gap_l >= gap_r) {
         desired_pass = +1;
       }
-    } else if (config_.enable_curve_cone_tactical_reverse) {
+    } else if (config_.enable_curve_cone_tactical_reverse || config_.enable_sharp_curve_agile_steer) {
       if (edge_res.valid && !edge_res.centerline.empty()) {
         const EdgeCenterPoint * best_cp = &edge_res.centerline.front();
         double best_dd = 1e9;
@@ -2080,16 +2080,27 @@ bool BevDwaPlanner::try_pre_collision_obs_realign(
         }
         const double gap_l = eff_y_l - (imminent_slot->y_lat_m + imminent_slot->half_w_m);
         const double gap_r = (imminent_slot->y_lat_m - imminent_slot->half_w_m) - eff_y_r;
-        const bool counter_curve_bad =
-          (bend_k > 0.55 && desired_pass < 0 && gap_l >= 0.14 && gap_l > gap_r + 0.02) ||
-          (bend_k < -0.55 && desired_pass > 0 && gap_r >= 0.14 && gap_r > gap_l + 0.02);
-        if (imminent_slot->pass_side == 0 || counter_curve_bad) {
-          if (bend_k > 0.55 && gap_l >= 0.14) {
-            desired_pass = +1;
-          } else if (bend_k < -0.55 && gap_r >= 0.14) {
-            desired_pass = -1;
-          } else {
-            desired_pass = (gap_l >= gap_r) ? +1 : -1;
+        const bool agile_only = !config_.enable_curve_cone_tactical_reverse && config_.enable_sharp_curve_agile_steer;
+        if (agile_only) {
+          if (std::abs(bend_k) <= 0.55 && curve_mem_age_sec_ <= 0.80 && std::abs(curve_mem_k_) >= 0.65) {
+            bend_k = curve_mem_k_;
+          }
+          // Pick wider gap, allowing gentle inner-curve preference only when gaps are comparable
+          const double score_l_ag = gap_l + ((bend_k > 0.55 && gap_l >= 0.16) ? 0.04 : 0.0);
+          const double score_r_ag = gap_r + ((bend_k < -0.55 && gap_r >= 0.16) ? 0.04 : 0.0);
+          desired_pass = (score_l_ag >= score_r_ag) ? +1 : -1;
+        } else {
+          const bool counter_curve_bad =
+            (bend_k > 0.55 && desired_pass < 0 && gap_l >= 0.14 && gap_l > gap_r + 0.02) ||
+            (bend_k < -0.55 && desired_pass > 0 && gap_r >= 0.14 && gap_r > gap_l + 0.02);
+          if (imminent_slot->pass_side == 0 || counter_curve_bad) {
+            if (bend_k > 0.55 && gap_l >= 0.14) {
+              desired_pass = +1;
+            } else if (bend_k < -0.55 && gap_r >= 0.14) {
+              desired_pass = -1;
+            } else {
+              desired_pass = (gap_l >= gap_r) ? +1 : -1;
+            }
           }
         }
       } else if (imminent_slot->pass_side == 0 && std::abs(bend_k) > 0.80) {
@@ -2478,8 +2489,15 @@ BevDwaPlanResult BevDwaPlanner::step_edge_arc(
   } else if (std::abs(clean_k_near) > 0.85) {
     Ld = std::min(Ld, 0.25);
   }
-  if (sharp_curve_agile && !fork_digit_capture_active_) {
-    Ld = std::max(config_.pp_lookahead_min_m, std::min(Ld, 0.205));
+  if (sharp_curve_agile && !in_fork_s_curve && !fork_digit_capture_active_ &&
+    (!res.has_near_obstacle || edge_res.nearest_obs_d_min_m > 0.30))
+  {
+    const bool agile_inflection = (clean_k_near * clean_k_far < -0.35);
+    const bool agile_exit_str =
+      (std::abs(clean_k_near) > 1.05) && (std::abs(clean_k_far) < 0.50 * std::abs(clean_k_near));
+    if (agile_inflection || agile_exit_str) {
+      Ld = std::max(config_.pp_lookahead_min_m, std::min(Ld, 0.19));
+    }
   }
   if (in_fork_s_curve && !res.has_near_obstacle) {
     const bool s_inflection = (clean_k_near * clean_k_far < -0.35);
@@ -2598,12 +2616,16 @@ BevDwaPlanResult BevDwaPlanner::step_edge_arc(
 
   // Strictly isolated FORK_S_CURVE Late-Apex / rear-axle off-tracking outward bias:
   // delays apex turn-in so the rear wheel stays cleanly off the inside black border & exit tape.
-  if (in_fork_s_curve && edge_res.valid && has_target && !res.has_near_obstacle &&
-    hud_hit_digit == 0 && !fork_digit_capture_active_ && std::abs(clean_k_near) > 0.75)
+  const double offtrack_k_thresh = 0.75;
+  if ((in_fork_s_curve || sharp_curve_agile) && edge_res.valid && has_target && !res.has_near_obstacle &&
+    hud_hit_digit == 0 && !fork_digit_capture_active_ && std::abs(clean_k_near) > offtrack_k_thresh)
   {
-    const double hairpin_fade = clamp_d((2.10 - std::abs(clean_k_near)) / 0.35, 0.0, 1.0);
+    const double hairpin_fade = in_fork_s_curve ?
+      clamp_d((2.10 - std::abs(clean_k_near)) / 0.35, 0.0, 1.0) : 1.0;
+    const double offtrack_gain = in_fork_s_curve ? 0.50 : 0.62;
+    const double offtrack_cap = in_fork_s_curve ? 0.024 : 0.032;
     const double offtrack_m = hairpin_fade * clamp_d(
-      0.50 * L_r * L_r * (std::abs(clean_k_near) - 0.75), 0.0, 0.024);
+      offtrack_gain * L_r * L_r * (std::abs(clean_k_near) - offtrack_k_thresh), 0.0, offtrack_cap);
     const double out_sign = (clean_k_near > 0.0) ? -1.0 : +1.0;
     const auto & cl = edge_res.centerline;
     size_t safe_idx = 0U;
@@ -2679,9 +2701,7 @@ BevDwaPlanResult BevDwaPlanner::step_edge_arc(
       const double k_excess = (k_ref >= 0.0) ?
         (k_ref - std::max(0.0, k_pp)) :
         (k_ref - std::min(0.0, k_pp));
-      const double base_ff = sharp_curve_agile ?
-        clamp_d(config_.pp_curv_ff_gain + 0.10, 0.0, 0.65) :
-        clamp_d(config_.pp_curv_ff_gain, 0.0, 0.90);
+      const double base_ff = clamp_d(config_.pp_curv_ff_gain, 0.0, 0.90);
       const double tight_t = clamp_d((std::abs(k_ref) - 1.50) / 0.50, 0.0, 1.0);
       const double ff_gain = std::max(base_ff, 0.85 * tight_t);
       k_far_lead = lead_scale * ff_gain * k_excess;
@@ -2740,7 +2760,9 @@ BevDwaPlanResult BevDwaPlanner::step_edge_arc(
     const double base_rate = std::max(4.0, config_.edge_max_dk_rate);
     const bool s_curve_reversal = in_fork_s_curve && (kappa_star * prev_kappa_ < -0.15);
     double rate_mult = res.has_near_obstacle ? 1.4 : (s_curve_reversal ? 1.5 : 1.0);
-    if (sharp_curve_agile) {
+    if (sharp_curve_agile &&
+      (clean_k_near * clean_k_far < -0.35 || std::abs(clean_k_near - prev_kappa_) > 0.65 || res.has_near_obstacle))
+    {
       rate_mult = std::max(rate_mult, 1.65);
     }
     const double max_dk = rate_mult * base_rate * dt;
@@ -2817,7 +2839,17 @@ BevDwaPlanResult BevDwaPlanner::step_edge_arc(
     std::abs(clean_k_near),
     std::abs(clean_k_far),
     0.65 * std::abs(kappa_init)});
-  const double v_curve = std::sqrt(config_.max_lat_accel_mps2 / (k_speed + 0.15));
+  double eff_lat_accel = config_.max_lat_accel_mps2;
+  if (config_.enable_sharp_curve_agile_steer) {
+    const bool sharp_inflection_ahead =
+      (clean_k_near * clean_k_far < -0.40) && (std::max(std::abs(clean_k_near), std::abs(clean_k_far)) >= 1.00);
+    if (sharp_inflection_ahead) {
+      eff_lat_accel = std::min(eff_lat_accel, 0.55 * config_.max_lat_accel_mps2);
+    } else if (k_speed >= 1.75) {
+      eff_lat_accel = std::min(eff_lat_accel, 0.72 * config_.max_lat_accel_mps2);
+    }
+  }
+  const double v_curve = std::sqrt(eff_lat_accel / (k_speed + 0.15));
   v_target = std::min(v_target, v_curve);
 
   if (no_yellow_fork_scout_active) {
@@ -2843,6 +2875,11 @@ BevDwaPlanResult BevDwaPlanner::step_edge_arc(
       (edge_res.nearest_obs_d_min_m > 0.14);
     if (straight_clear_pass) {
       obs_v_cap = std::max(obs_v_cap, config_.straight_obstacle_speed_mps);
+    } else if (config_.enable_sharp_curve_agile_steer && has_near_cone && !has_near_no_entry &&
+      (std::abs(clean_k_near) >= 0.85 || std::abs(clean_k_far) >= 0.85) &&
+      edge_res.nearest_obs_d_min_m < 0.75)
+    {
+      obs_v_cap = std::min(obs_v_cap, std::max(config_.creep_speed_mps, 0.85 * config_.obstacle_speed_mps));
     }
     v_target = std::min(v_target, obs_v_cap);
   }
