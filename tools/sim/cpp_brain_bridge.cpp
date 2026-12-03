@@ -258,10 +258,11 @@ struct BrainInstance
   double edge_dark_ratio{0.58};
   int blue_margin{22};
   int red_wall_margin{45};
-  int edge_glare_blue_b_minus_r{12};
-  int edge_glare_blue_b_minus_g{5};
+  int edge_glare_blue_b_minus_r{24};
+  int edge_glare_blue_b_minus_g{12};
   double edge_glare_max_width_excess_m{0.12};
   int edge_glare_row_jump_px{45};
+  bool enable_shadow_edge_guard{false};
   double cone_bypass_wall_margin_m{0.032};
   double cone_curve_inside_bias_m{0.08};
   double cone_bypass_lead_in_m{0.28};
@@ -410,6 +411,11 @@ struct BrainInstance
   double curve_cone_tactical_rev_dist_m{0.06};
   bool enable_curve_cone_inner_guard{false};
   bool enable_sharp_curve_agile_steer{false};
+  bool enable_odom_freeze_fallback{false};
+  bool enable_concentric_curve_mode{false};
+  double curve_expand_gain{0.030};
+  double curve_expand_max_m{0.040};
+  double curve_cone_ignore_margin_m{0.015};
   double blocked_creep_speed_mps{0.12};
   int fork_outer_branch{-1};
   int fork_manual_branch{0};
@@ -488,6 +494,7 @@ struct BrainInstance
   double last_odom_time_sec{0.0};
   double last_edge_step_sec{0.0};
   bool has_last_edge_step{false};
+  double last_finish_arc_at_step{-1.0};
 
   bool yellow_brake_active{false};
   double yellow_brake_start_sec{0.0};
@@ -625,6 +632,7 @@ struct BrainInstance
     bev_cfg.pp_curv_ff_gain = pp_curv_ff_gain;
     bev_cfg.edge_max_dk_rate = edge_max_dk_rate;
     bev_cfg.enable_sharp_curve_agile_steer = enable_sharp_curve_agile_steer;
+    bev_cfg.enable_concentric_curve_mode = enable_concentric_curve_mode;
     bev_cfg.wheelbase_m = bev_wheelbase_m;
     bev_cfg.car_width_m = car_width_m;
     bev_cfg.car_length_m = car_length_m;
@@ -697,6 +705,7 @@ struct BrainInstance
     bev_cfg.finish_force_dist_m = finish_force_dist_m;
     bev_cfg.yellow_rearm_dist_m = yellow_rearm_dist_m;
     bev_cfg.enable_anti_stall_escape = enable_anti_stall_escape;
+    bev_cfg.enable_odom_freeze_fallback = enable_odom_freeze_fallback;
     bev_cfg.nominal_lane_width_m = default_lane_width_m;
     bev_dwa_planner.set_config(bev_cfg);
 
@@ -720,6 +729,11 @@ struct BrainInstance
     edge_cfg.cone_bypass_decay_rate_mps = cone_bypass_decay_rate_mps;
     edge_cfg.cone_min_intrusion_m = cone_min_intrusion_m;
     edge_cfg.enable_curve_cone_inner_guard = enable_curve_cone_inner_guard;
+    edge_cfg.enable_shadow_edge_guard = enable_shadow_edge_guard;
+    edge_cfg.enable_concentric_curve_mode = enable_concentric_curve_mode;
+    edge_cfg.curve_expand_gain = curve_expand_gain;
+    edge_cfg.curve_expand_max_m = curve_expand_max_m;
+    edge_cfg.curve_cone_ignore_margin_m = curve_cone_ignore_margin_m;
     edge_cfg.glare_blue_b_minus_r = edge_glare_blue_b_minus_r;
     edge_cfg.glare_blue_b_minus_g = edge_glare_blue_b_minus_g;
     edge_cfg.glare_max_width_excess_m = edge_glare_max_width_excess_m;
@@ -750,6 +764,7 @@ struct BrainInstance
     last_odom_time_sec = now_sec;
     last_edge_step_sec = now_sec;
     has_last_edge_step = false;
+    last_finish_arc_at_step = -1.0;
 
     yellow_brake_active = false;
     yellow_brake_start_sec = now_sec;
@@ -1642,6 +1657,23 @@ struct BrainInstance
     const bool line_detected_raw = edge_res.valid;
     const double cur_v = track_state_machine.state().odom_seen ?
       track_state_machine.state().odom_speed : motion_state.last_linear;
+
+    const double fg_arc_now = finish_guard.total_arc_m();
+    if (enable_odom_freeze_fallback &&
+      last_finish_arc_at_step >= 0.0 &&
+      (fg_arc_now - last_finish_arc_at_step) < 1e-4 &&
+      motion_state.last_linear > 0.08 &&
+      std::abs(cur_v) < 0.02 &&
+      !track_state_machine.state().yellow_line_stop_active &&
+      !track_state_machine.state().permanent_stop &&
+      edge_dt_sec > 0.0 && edge_dt_sec <= 0.20)
+    {
+      finish_guard.update_motion(
+        0.85 * motion_state.last_linear * edge_dt_sec,
+        std::abs(motion_state.last_yaw) * edge_dt_sec);
+    }
+    last_finish_arc_at_step = finish_guard.total_arc_m();
+
     const bool dead_end = (in.yellow_dead_end != 0) || edge_res.edge_dead_end_ahead;
 
     const YellowStopAdvice yellow_advice = finish_guard.evaluate_yellow_stop(
@@ -2217,6 +2249,12 @@ BRAIN_API int32_t brain_set_param_double(void * handle, const char * name, doubl
     inst->cone_bypass_decay_rate_mps = value;
   } else if (k == "cone_min_intrusion_m") {
     inst->cone_min_intrusion_m = value;
+  } else if (k == "curve_expand_gain") {
+    inst->curve_expand_gain = value;
+  } else if (k == "curve_expand_max_m") {
+    inst->curve_expand_max_m = value;
+  } else if (k == "curve_cone_ignore_margin_m") {
+    inst->curve_cone_ignore_margin_m = value;
   } else if (k == "no_entry_max_length_m") {
     inst->no_entry_max_length_m = value;
   } else if (k == "digit_commit_dist_m") {
@@ -2383,6 +2421,12 @@ BRAIN_API int32_t brain_set_param_bool(void * handle, const char * name, int32_t
     inst->enable_curve_cone_inner_guard = b;
   } else if (k == "enable_sharp_curve_agile_steer") {
     inst->enable_sharp_curve_agile_steer = b;
+  } else if (k == "enable_shadow_edge_guard") {
+    inst->enable_shadow_edge_guard = b;
+  } else if (k == "enable_odom_freeze_fallback") {
+    inst->enable_odom_freeze_fallback = b;
+  } else if (k == "enable_concentric_curve_mode") {
+    inst->enable_concentric_curve_mode = b;
   } else if (k == "enable_fork_digit_capture") {
     inst->enable_fork_digit_capture = b;
   } else {

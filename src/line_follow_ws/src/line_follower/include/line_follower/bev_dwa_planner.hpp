@@ -193,11 +193,13 @@ struct BevDwaConfig
   double pp_lookahead_max_m{0.42};
   double edge_max_dk_rate{16.0};
   bool enable_sharp_curve_agile_steer{false};
+  bool enable_concentric_curve_mode{false};
   double fork_digit_max_shift_m{0.22};
   double digit_max_kappa{1.75};
 
   // Anti-stall / lost-line Level-3 escape
   bool enable_anti_stall_escape{true};
+  bool enable_odom_freeze_fallback{false};
   double stall_detect_sec{1.0};
   double lost_escape_sec{0.85};
   double escape_reverse_speed_mps{0.22};
@@ -614,6 +616,7 @@ private:
   double last_speed_cmd_{0.0};
   double stall_accum_sec_{0.0};
   double lost_accum_sec_{0.0};
+  bool last_frame_open_road_{false};
   bool escape_active_{false};
   double escape_elapsed_sec_{0.0};
   int escape_clear_frames_{0};

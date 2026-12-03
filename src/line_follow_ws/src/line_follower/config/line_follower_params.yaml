@@ -32,18 +32,25 @@ line_follower_node:
     pp_lookahead_max_m: 0.42
     pp_curv_ff_gain: 0.22
     edge_max_dk_rate: 16.0
+    enable_sharp_curve_agile_steer: false
     edge_grad_thresh: 28
     edge_dark_ratio: 0.58
-    edge_glare_blue_b_minus_r: 12
-    edge_glare_blue_b_minus_g: 5
+    edge_glare_blue_b_minus_r: 24
+    edge_glare_blue_b_minus_g: 12
     edge_glare_max_width_excess_m: 0.12
     edge_glare_row_jump_px: 45
+    enable_shadow_edge_guard: false
     cone_bypass_wall_margin_m: 0.036
     cone_curve_inside_bias_m: 0.08
     cone_bypass_lead_in_m: 0.32
     cone_bypass_hold_after_m: 0.18
     cone_bypass_decay_rate_mps: 0.45
     cone_min_intrusion_m: 0.03
+    enable_curve_cone_inner_guard: false
+    enable_concentric_curve_mode: false
+    curve_expand_gain: 0.030
+    curve_expand_max_m: 0.040
+    curve_cone_ignore_margin_m: 0.015
     cone_road_gate_pad_px: 16
     no_entry_max_length_m: 0.42
     target_speed: 0.70
@@ -67,6 +74,7 @@ line_follower_node:
     # Task6: shorter TTL for the forward (non-blind) BEV cells to kill rotation-memory saw-tooth.
     forward_memory_ttl_sec: 0.40
     enable_anti_stall_escape: true
+    enable_odom_freeze_fallback: false
     stall_detect_sec: 1.0
     lost_escape_sec: 0.85
     escape_reverse_speed_mps: 0.22

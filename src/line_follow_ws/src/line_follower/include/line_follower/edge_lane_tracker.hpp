@@ -74,10 +74,15 @@ struct EdgeLaneConfig
   double cone_bypass_decay_rate_mps{0.45};
   double cone_min_intrusion_m{0.03};
   bool enable_curve_cone_inner_guard{false};
+  bool enable_shadow_edge_guard{false};
+  bool enable_concentric_curve_mode{false};
+  double curve_expand_gain{0.030};
+  double curve_expand_max_m{0.040};
+  double curve_cone_ignore_margin_m{0.015};
 
   // Anti-glare thresholds (exposed for live field tuning)
-  int glare_blue_b_minus_r{12};
-  int glare_blue_b_minus_g{5};
+  int glare_blue_b_minus_r{24};
+  int glare_blue_b_minus_g{12};
   double glare_max_width_excess_m{0.12};
   int glare_row_jump_px{45};
 

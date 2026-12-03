@@ -3094,6 +3094,195 @@ void test_edge_lane_tracker_and_arc_solver()
     const auto k_on = p44_on->step_edge_arc(r_sh_edge, false, false, VehiclePose2D{true, 0.05, 0.0, 0.0, 0.35, 0.0, 0.10}, {}, false, false, 0.0, 1e9, false, 0.10);
     CHECK(std::abs(k_on.chosen_kappa) > std::abs(k_off.chosen_kappa) + 0.10);
   }
+
+  // 45) Concentric curve expansion, trajectory-gated cone ignore, shadow edge guard & odom freeze fallback
+  {
+    // 45a) enable_concentric_curve_mode expands outward on R_c=0.45m left curve (outward = -y) & clamps safely
+    EdgeLaneConfig ec_con_off{};
+    ec_con_off.enable_concentric_curve_mode = false;
+    EdgeLaneConfig ec_con_on = ec_con_off;
+    ec_con_on.enable_concentric_curve_mode = true;
+    ec_con_on.curve_expand_gain = 0.032;
+    ec_con_on.curve_expand_max_m = 0.055;
+
+    EdgeLaneTracker trk_coff(ec_con_off);
+    EdgeLaneTracker trk_con(ec_con_on);
+    const auto rc_off = trk_coff.track(
+      curve_img.data(), W, H, W * 3, proj, {}, EdgeYellowCue{}, {}, 0, false, 0.033);
+    const auto rc_on = trk_con.track(
+      curve_img.data(), W, H, W * 3, proj, {}, EdgeYellowCue{}, {}, 0, false, 0.033);
+    CHECK(rc_off.valid && rc_on.valid);
+    CHECK(rc_on.centerline.size() == rc_off.centerline.size());
+    bool saw_outward = false;
+    for (size_t i = 0; i < rc_on.centerline.size(); ++i) {
+      const auto & cp = rc_on.centerline[i];
+      CHECK(cp.y_m >= cp.y_safe_right - 1e-9 && cp.y_m <= cp.y_safe_left + 1e-9);
+      if (cp.d_m >= 0.30 && cp.d_m <= 0.55 && cp.y_m < rc_off.centerline[i].y_m - 0.015) {
+        saw_outward = true;
+      }
+    }
+    CHECK(saw_outward);
+
+    // 45b) Trajectory-gated curve cone ignore + blocking minimal graze + is_no_entry never ignored
+    line_follower::GroundProjector gp45{};
+    EdgeLaneConfig ec45_off{};
+    ec45_off.car_width_m = 0.182;
+    ec45_off.cone_margin_m = 0.030;
+    ec45_off.no_entry_margin_m = 0.045;
+    ec45_off.enable_concentric_curve_mode = false;
+    EdgeLaneConfig ec45_on = ec45_off;
+    ec45_on.enable_concentric_curve_mode = true;
+    ec45_on.curve_cone_ignore_margin_m = 0.015;
+
+    auto make_bend45 = [&](double k_val) {
+      line_follower::EdgeLaneResult r{};
+      r.valid = true;
+      r.measured_lane_width_m = 0.44;
+      r.far_lane_width_m = 0.44;
+      r.kappa_near = k_val;
+      r.kappa_far = k_val;
+      r.kappa_road = k_val;
+      r.left_metric.push_back(line_follower::EdgeCenterPoint{0.0, 0.40, 0.06, 0.0, 0.0, 0.0, 0.0});
+      r.right_metric.push_back(line_follower::EdgeCenterPoint{0.0, 0.40, -0.38, 0.0, 0.0, 0.0, 0.0});
+      for (double d = 0.04; d <= 0.72; d += 0.02) {
+        const double ym = 0.5 * k_val * d * d;
+        r.centerline.push_back(line_follower::EdgeCenterPoint{
+          d - 0.04, d, ym, ym + 0.22, ym - 0.22, ym + 0.19, ym - 0.19});
+      }
+      return r;
+    };
+    const EdgeObstacleBox non_block_cone{0.36, 0.44, -0.36, -0.30, false, false, 0};
+    EdgeObstacleBox non_block_ne = non_block_cone;
+    non_block_ne.is_no_entry = true;
+    const EdgeObstacleBox outer_thin_cone{0.36, 0.44, -0.050, +0.010, false, false, 0};
+    const EdgeObstacleBox block_cone{0.36, 0.44, -0.26, -0.20, false, false, 0};
+
+    EdgeLaneTracker t45_off(ec45_off);
+    EdgeLaneTracker t45_on(ec45_on);
+    auto rb_off = make_bend45(-2.0);
+    auto rb_on = make_bend45(-2.0);
+    auto rb_ne = make_bend45(-2.0);
+    auto rb_swp = make_bend45(-2.0);
+    auto rb_blk = make_bend45(-2.0);
+    const auto rb_base = make_bend45(-2.0);
+
+    t45_off.apply_red_obstacles({non_block_cone}, gp45, 0.033, rb_off);
+    t45_on.apply_red_obstacles({non_block_cone}, gp45, 0.033, rb_on);
+    CHECK(rb_off.has_active_cone);
+    CHECK(!rb_on.has_active_cone);
+    for (size_t i = 0; i < rb_on.centerline.size(); ++i) {
+      CHECK(std::abs(rb_on.centerline[i].y_m - rb_base.centerline[i].y_m) < 1e-9);
+    }
+
+    // Outer-curve cone with static clr=0.029m (>0.015m) MUST NOT be ignored once swept clearance is deducted!
+    t45_on.reset();
+    t45_on.apply_red_obstacles({outer_thin_cone}, gp45, 0.033, rb_swp);
+    CHECK(rb_swp.has_active_cone);
+
+    t45_on.reset();
+    t45_on.apply_red_obstacles({non_block_ne}, gp45, 0.033, rb_ne);
+    CHECK(rb_ne.has_active_no_entry);  // is_no_entry is NEVER ignored!
+
+    t45_on.reset();
+    t45_on.apply_red_obstacles({block_cone}, gp45, 0.033, rb_blk);
+    CHECK(rb_blk.has_active_cone);
+    double max_shift_blk = 0.0;
+    for (size_t i = 0; i < rb_blk.centerline.size(); ++i) {
+      max_shift_blk = std::max(max_shift_blk, rb_blk.centerline[i].y_m - rb_base.centerline[i].y_m);
+      CHECK(rb_blk.centerline[i].y_m <= rb_blk.centerline[i].y_safe_left + 1e-9);
+    }
+    CHECK(max_shift_blk > 0.015);
+
+    // 45c) enable_shadow_edge_guard penetrates outer lighting shadow vs legacy early truncation
+    const auto shadow_lane_img = make_bgr([](int, int, double d, double y, uint8_t & b, uint8_t & g, uint8_t & r) {
+      if (d < 0.01 || d > 1.5) { return; }
+      const double ay = std::abs(y);
+      if (ay <= 0.105) {
+        b = 225; g = 225; r = 225;
+      } else if (ay <= 0.215) {
+        b = 112; g = 112; r = 112;  // dim outer-side shadow (lum=112 < dark_thresh, wider than sticker peek & 18px wall check)
+      } else if (ay <= 0.245) {
+        b = 25; g = 25; r = 25;
+      } else {
+        b = 175; g = 55; r = 20;
+      }
+    });
+    EdgeLaneConfig es_off{};
+    es_off.enable_shadow_edge_guard = false;
+    EdgeLaneConfig es_on = es_off;
+    es_on.enable_shadow_edge_guard = true;
+    EdgeLaneTracker trk_soff(es_off);
+    EdgeLaneTracker trk_son(es_on);
+    const auto rs_off = trk_soff.track(
+      shadow_lane_img.data(), W, H, W * 3, proj, {}, EdgeYellowCue{}, {}, 0, false, 0.033);
+    const auto rs_on = trk_son.track(
+      shadow_lane_img.data(), W, H, W * 3, proj, {}, EdgeYellowCue{}, {}, 0, false, 0.033);
+    CHECK(rs_off.valid && rs_on.valid);
+    CHECK(rs_off.measured_lane_width_m < 0.25);
+    CHECK(rs_on.measured_lane_width_m > 0.34);
+
+    // 45d) enable_odom_freeze_fallback: open-road suppresses false stall escape; blocked still escapes
+    auto make_open_res = [&](double free_len, bool has_obs, double obs_d) {
+      line_follower::EdgeLaneResult r{};
+      r.valid = true;
+      r.measured_lane_width_m = 0.44;
+      r.far_lane_width_m = 0.44;
+      r.straight_free_len_m = free_len;
+      r.has_active_cone = has_obs;
+      r.nearest_obs_d_min_m = obs_d;
+      r.nearest_obs_d_max_m = obs_d + 0.10;
+      for (double d = 0.04; d <= std::max(0.24, free_len); d += 0.02) {
+        r.centerline.push_back(line_follower::EdgeCenterPoint{
+          d - 0.04, d, 0.0, 0.22, -0.22, 0.19, -0.19});
+        r.corridor_slices.push_back(line_follower::BevCorridorSlice{
+          d, -0.22, 0.22, -0.19, 0.19, 0.0, true});
+      }
+      return r;
+    };
+    BevDwaConfig c45_off{};
+    c45_off.steering_controller_mode = "edge_arc";
+    c45_off.cruise_speed_mps = 0.45;
+    c45_off.enable_anti_stall_escape = true;
+    c45_off.stall_detect_sec = 0.30;
+    c45_off.enable_odom_freeze_fallback = false;
+    BevDwaConfig c45_on = c45_off;
+    c45_on.enable_odom_freeze_fallback = true;
+
+    BevDwaPlanner pf_off(c45_off);
+    BevDwaPlanner pf_on(c45_on);
+    const auto r_open = make_open_res(0.85, false, 99.0);
+    const auto r_blk_obs = make_open_res(0.26, true, 0.20);
+    pf_off.reset(0.0, VehiclePose2D{true, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0});
+    pf_on.reset(0.0, VehiclePose2D{true, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0});
+    bool saw_off_escape = false;
+    bool saw_on_escape_open = false;
+    for (int step = 1; step <= 12; ++step) {
+      const double t = 0.05 * step;
+      const VehiclePose2D frozen_pose{true, 0.0, 0.0, 0.0, 0.0, 0.0, t};
+      pf_off.begin_edge_frame(frozen_pose, t);
+      const auto out_off = pf_off.step_edge_arc(
+        r_open, false, false, frozen_pose, {}, false, false, 0.0, 1e9, false, t);
+      if (out_off.escape_active) { saw_off_escape = true; }
+
+      pf_on.begin_edge_frame(frozen_pose, t);
+      const auto out_on = pf_on.step_edge_arc(
+        r_open, false, false, frozen_pose, {}, false, false, 0.0, 1e9, false, t);
+      if (out_on.escape_active) { saw_on_escape_open = true; }
+    }
+    CHECK(saw_off_escape);
+    CHECK(!saw_on_escape_open);
+
+    bool saw_on_escape_blocked = false;
+    for (int step = 13; step <= 24; ++step) {
+      const double t = 0.05 * step;
+      const VehiclePose2D frozen_pose{true, 0.0, 0.0, 0.0, 0.0, 0.0, t};
+      pf_on.begin_edge_frame(frozen_pose, t);
+      const auto out_blk = pf_on.step_edge_arc(
+        r_blk_obs, false, false, frozen_pose, {}, false, false, 0.0, 1e9, false, t);
+      if (out_blk.escape_active) { saw_on_escape_blocked = true; }
+    }
+    CHECK(saw_on_escape_blocked);
+  }
 }
 
 }  // namespace

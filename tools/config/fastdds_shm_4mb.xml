@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!--
+  RDK X5 / ROS 2 Humble FastDDS 4 MiB Shared Memory Profile
+  Default FastDDS SHM segment size is only 512 KB, which forces 640x480 RGB (921 KB)
+  and 16-bit depth (614 KB) frames onto fragmented UDPv4, causing severe frame drops.
+  Usage:
+    export FASTRTPS_DEFAULT_PROFILES_FILE=/path/to/fastdds_shm_4mb.xml
+-->
+<profiles xmlns="http://www.eprosima.com/XMLSchemas/fastRTPS_Profiles">
+    <transport_descriptors>
+        <transport_descriptor>
+            <transport_id>shm_4mb</transport_id>
+            <type>SHM</type>
+            <segment_size>4194304</segment_size>
+            <maxMessageSize>2097152</maxMessageSize>
+        </transport_descriptor>
+        <transport_descriptor>
+            <transport_id>udp_fallback</transport_id>
+            <type>UDPv4</type>
+        </transport_descriptor>
+    </transport_descriptors>
+    <participant profile_name="shm_4mb_participant" is_default_profile="true">
+        <rtps>
+            <userTransports>
+                <transport_id>shm_4mb</transport_id>
+                <transport_id>udp_fallback</transport_id>
+            </userTransports>
+            <useBuiltinTransports>false</useBuiltinTransports>
+        </rtps>
+    </participant>
+</profiles>

@@ -945,6 +945,35 @@ EdgeLaneResult EdgeLaneTracker::track(
       y_road_ref - 10,
       static_cast<int>(std::round(0.85 * static_cast<double>(y_road_ref))));
 
+    // Additive switch: when enable_shadow_edge_guard is true, verify mid-gray / cool-tinted
+    // transitions are backed by an actual outer blue mat, deep-black tape, or frame border
+    // before terminating scan_edge (penetrating baffle shadows & cool white lighting).
+    auto confirm_true_outer_wall = [&](int u_hit) -> bool {
+      int deep_dark_cnt = 0;
+      int strong_blue_cnt = 0;
+      const int deep_dark_cap = std::min(58, std::max(38, dark_thresh - 18));
+      for (int s = 1; s <= 18; ++s) {
+        const int ux = u_hit + s * dir;
+        if (ux < 0 || ux >= img_w) {
+          return true;
+        }
+        int ul = 0;
+        const PxClass ucls = classify_px(ux, v, ul);
+        if (ucls == PX_WALL_BLUE) {
+          strong_blue_cnt++;
+          if (strong_blue_cnt >= 3) {
+            return true;
+          }
+        } else if (ucls == PX_WALL_BLACK && ul < deep_dark_cap) {
+          deep_dark_cnt++;
+          if (deep_dark_cnt >= 3) {
+            return true;
+          }
+        }
+      }
+      return false;
+    };
+
     while (true) {
       const int nxt = cur + dir;
       if (nxt < 0 || nxt >= img_w) {
@@ -982,6 +1011,16 @@ EdgeLaneResult EdgeLaneTracker::track(
         }
         int lum2 = 0;
         if (classify_px(nxt2, v, lum2) != PX_ROAD) {
+          if (cfg_.enable_shadow_edge_guard &&
+            lum >= std::max(54, dark_thresh - 26) &&
+            !confirm_true_outer_wall(nxt))
+          {
+            prev_lum_2 = prev_lum_1;
+            prev_lum_1 = prev_lum_0;
+            prev_lum_0 = lum;
+            cur = nxt;
+            continue;
+          }
           hit_edge = nxt;
           break;
         }
@@ -1054,8 +1093,10 @@ EdgeLaneResult EdgeLaneTracker::track(
               prev_lum_0 = prev_lum_1 = prev_lum_2 = resume_lum;
               continue;
             }
-            hit_edge = nxt;
-            break;
+            if (!(cfg_.enable_shadow_edge_guard && !confirm_true_outer_wall(nxt))) {
+              hit_edge = nxt;
+              break;
+            }
           }
         }
 
@@ -1074,8 +1115,13 @@ EdgeLaneResult EdgeLaneTracker::track(
               prev_lum_0 = prev_lum_1 = prev_lum_2 = resume_lum;
               continue;
             }
-            hit_edge = nxt;
-            break;
+            if (!(cfg_.enable_shadow_edge_guard &&
+              lum >= std::max(54, dark_thresh - 20) &&
+              !confirm_true_outer_wall(nxt)))
+            {
+              hit_edge = nxt;
+              break;
+            }
           }
         }
 
@@ -1848,6 +1894,39 @@ EdgeLaneResult EdgeLaneTracker::track(
       (std::abs(res.lat_err_m) < 0.08);
   }
 
+  // 5c) Global concentric curve outward expansion (before obstacle bypass & after clean curvature fit)
+  if (cfg_.enable_concentric_curve_mode &&
+    cfg_.curve_expand_gain > 1e-6 && cfg_.curve_expand_max_m > 1e-6 &&
+    res.valid && res.centerline.size() >= 2U)
+  {
+    const bool opp_inflection =
+      (res.kappa_near * res.kappa_far < -0.25) &&
+      (std::max(std::abs(res.kappa_near), std::abs(res.kappa_far)) >= 0.70);
+    const double infl_scale = opp_inflection ? 0.35 : 1.0;
+    for (auto & cp : res.centerline) {
+      const double w_far = clamp_d((cp.d_m - 0.25) / 0.30, 0.0, 1.0);
+      const double k_local = (1.0 - w_far) * res.kappa_near + w_far * res.kappa_far;
+      const double mag = infl_scale * clamp_d(
+        cfg_.curve_expand_gain * std::max(0.0, std::abs(k_local) - 0.45),
+        0.0, cfg_.curve_expand_max_m);
+      if (mag > 1e-5) {
+        const double out_sign = (k_local > 0.0) ? -1.0 : +1.0;
+        cp.y_m = clamp_d(cp.y_m + out_sign * mag, cp.y_safe_right, cp.y_safe_left);
+      }
+    }
+    std::vector<double> tmp_y(res.centerline.size(), 0.0);
+    for (int pass = 0; pass < 2; ++pass) {
+      for (size_t i = 0; i < res.centerline.size(); ++i) {
+        tmp_y[i] = res.centerline[i].y_m;
+      }
+      for (size_t i = 1; i + 1 < res.centerline.size(); ++i) {
+        const double sm = 0.25 * tmp_y[i - 1U] + 0.50 * tmp_y[i] + 0.25 * tmp_y[i + 1U];
+        res.centerline[i].y_m = clamp_d(
+          sm, res.centerline[i].y_safe_right, res.centerline[i].y_safe_left);
+      }
+    }
+  }
+
   // 6) Black+Yellow finish-line check & white-gap truncation (prevents left/right drift past FINISH)
   if (yellow_cue.detected && yellow_cue.bbox.w > 0 && yellow_cue.bbox.h > 0) {
     evaluate_and_truncate_dead_end_yellow(
@@ -2151,6 +2230,26 @@ void EdgeLaneTracker::apply_red_obstacles(
     {
       continue;
     }
+
+    // Trajectory-gated dynamic curve cone filter with Ackermann front-corner swept clearance:
+    // if expanded trajectory clears a regular cone with >= ignore_thresh after accounting for
+    // outer-corner sweep (0.45 * L_r^2 * |k|), ignore it cleanly without distorting curve arc/ff/Ld.
+    const bool in_curve_obs = (std::abs(base_kappa) >= 0.50);
+    const double obs_mid_y = 0.5 * (obs.y_min + obs.y_max);
+    const bool obs_on_outside = in_curve_obs && ((obs_mid_y - ref.y_m) * base_kappa < 0.0);
+    const double sweep_extra = obs_on_outside ?
+      clamp_d(0.15 * L_r * L_r * std::abs(base_kappa), 0.0, 0.010) : 0.0;
+    if (cfg_.enable_concentric_curve_mode && !obs.is_no_entry) {
+      const double clr_pass_left = (ref.y_m - r_car) - obs.y_max;
+      const double clr_pass_right = obs.y_min - (ref.y_m + r_car);
+      const double traj_clr = std::max(clr_pass_left, clr_pass_right) - sweep_extra;
+      const double ignore_thresh = in_curve_obs ?
+        cfg_.curve_cone_ignore_margin_m :
+        std::max(cfg_.curve_cone_ignore_margin_m, 0.025);
+      if (traj_clr >= ignore_thresh) {
+        continue;
+      }
+    }
     if (obs.is_no_entry) {
       io_result.has_active_no_entry = true;
     } else {
@@ -2246,6 +2345,18 @@ void EdgeLaneTracker::apply_red_obstacles(
         const double y_pref = (y_mid_gap <= obs.y_min - r_car - 0.015) ? y_mid_gap : y_req;
         y_target_ref = clamp_d(y_pref, ref_safe_r, ref_safe_l);
       }
+    } else if (cfg_.enable_concentric_curve_mode) {
+      // Minimal grazing offset on curve cones (prevents shoving across lane into opposite tape)
+      const double req_margin = in_curve_obs ?
+        std::min(cfg_.cone_margin_m, std::max(0.022, cfg_.curve_cone_ignore_margin_m + 0.006)) :
+        cfg_.cone_margin_m;
+      if (pass_side > 0) {
+        const double y_req = obs.y_max + r_car + req_margin;
+        y_target_ref = clamp_d(std::max(ref.y_m, y_req), ref_safe_r, ref_safe_l);
+      } else {
+        const double y_req = obs.y_min - r_car - req_margin;
+        y_target_ref = clamp_d(std::min(ref.y_m, y_req), ref_safe_r, ref_safe_l);
+      }
     } else {
       // Smooth balanced deflection for regular cones: keep early 0.42m lead-in without shoving
       // all the way to y_mid_gap into the opposite black tape.
@@ -2283,17 +2394,22 @@ void EdgeLaneTracker::apply_red_obstacles(
       ((base_kappa < -0.55 && pass_side > 0) || (base_kappa > 0.55 && pass_side < 0));
     double eff_lead_in = outer_bend_far ?
       std::min(cfg_.cone_bypass_lead_in_m, 0.22) : cfg_.cone_bypass_lead_in_m;
+    if (obs.is_no_entry) {
+      eff_lead_in = std::max(eff_lead_in, 0.54);
+    } else if (cfg_.enable_concentric_curve_mode) {
+      eff_lead_in = std::min(eff_lead_in, in_curve_obs ? 0.36 : 0.38);
+    }
     if (curve_inner_guard) {
       eff_lead_in = std::max(eff_lead_in, 0.28);
     }
     const double d_in_start = std::max(obs.d_min - eff_lead_in, prev_obs_d_max + 0.08);
-    const double d_hold_start = obs.d_min - 0.04;
-    const double eff_hold_after = obs.is_no_entry ?
-      std::max(cfg_.cone_bypass_hold_after_m, L_r + 0.22) :
+    const double d_hold_start = obs.d_min - (obs.is_no_entry ? 0.12 : 0.04);
+    double eff_hold_after = obs.is_no_entry ?
+      std::max(cfg_.cone_bypass_hold_after_m, L_r + 0.24) :
       (curve_inner_guard ? std::min(cfg_.cone_bypass_hold_after_m, 0.16) : cfg_.cone_bypass_hold_after_m);
     double d_hold_end = obs.d_max + eff_hold_after;
     if (obs.is_no_entry) {
-      d_hold_end = std::max(d_hold_end, 0.26);
+      d_hold_end = std::max(d_hold_end, 0.28);
     }
     const double d_out_end = d_hold_end + 0.14;
 

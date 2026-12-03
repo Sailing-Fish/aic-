@@ -119,6 +119,8 @@ private:
   bool enable_semantic_hole_fill_{true};
   bool enable_cv_red_fallback_{true};
   bool allow_dual_digit_cover_{false};
+  bool enable_odom_freeze_fallback_{false};
+  double last_finish_arc_at_step_{-1.0};
   double crc_yellow_pad_y_px_{0.0};
   double detection_timeout_sec_{0.35};
 

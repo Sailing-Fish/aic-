@@ -868,7 +868,10 @@ class TestPanelAndTelemetry(unittest.TestCase):
         self.assertIn("/api/record/stop", html)
         self.assertIn("/api/record/download/", html)
 
-    def test_brake_speed_params_schema_presets_and_save(self):
+    def test_brake_speed_params_schema_streamlined_and_save(self):
+        self.assertFalse(hasattr(panel_server, "SPEED_BRAKE_PRESETS"))
+        self.assertFalse(hasattr(panel_server, "apply_preset"))
+
         expected_specs = {
             "enable_sqrt_brake_envelope": ("bool", 0, 1),
             "enable_closed_loop_brake": ("bool", 0, 1),
@@ -878,13 +881,60 @@ class TestPanelAndTelemetry(unittest.TestCase):
             "clear_straight_speed": ("float", 0.35, 0.95),
             "max_accel_mps2": ("float", 0.3, 2.5),
             "max_decel_mps2": ("float", 0.8, 4.0),
+            "curve_expand_gain": ("float", 0.0, 0.06),
+            "curve_expand_max_m": ("float", 0.0, 0.06),
+            "curve_cone_ignore_margin_m": ("float", 0.0, 0.05),
+            "edge_glare_blue_b_minus_r": ("int", 4, 35),
+            "edge_glare_blue_b_minus_g": ("int", 2, 25),
         }
+        expected_switches = [
+            "enable_concentric_curve_mode",
+            "enable_obs_realign_reverse",
+            "enable_shadow_edge_guard",
+            "enable_odom_freeze_fallback",
+            "enable_curve_cone_tactical_reverse",
+        ]
+        expected_top9 = [
+            "curve_expand_gain",
+            "curve_expand_max_m",
+            "curve_cone_ignore_margin_m",
+            "target_speed",
+            "clear_straight_speed",
+            "bev_max_lat_accel_mps2",
+            "obs_realign_trigger_dist_m",
+            "edge_glare_blue_b_minus_r",
+            "yellow_bumper_margin_m",
+        ]
 
         for map_name in ("finals_fork", "finals_roundabout"):
             payload = panel_server.load_params(map_name)
-            self.assertIn("presets", payload)
-            preset_ids = {p["id"] for p in payload["presets"]}
-            self.assertTrue({"run1_safe", "run2_fast", "legacy_compat"}.issubset(preset_ids))
+            self.assertNotIn("presets", payload)
+
+            bev_groups = [g for g in payload["groups"] if g["tier"] == "bev_core"]
+            cal_groups = [g for g in payload["groups"] if g["tier"] == "calibration"]
+            self.assertGreaterEqual(len(bev_groups), 3)
+
+            sw_grp = bev_groups[0]
+            self.assertEqual(sw_grp.get("kind"), "switch_cards")
+            self.assertTrue(sw_grp.get("default_open"))
+            sw_keys = [it["key"] for it in sw_grp["items"]]
+            self.assertEqual(sw_keys, ["fork_manual_branch"] + expected_switches)
+            for it in sw_grp["items"]:
+                if it["key"] in expected_switches:
+                    self.assertIn("card", it)
+                    for ck in ("title", "badge", "scenario", "when_on", "when_off"):
+                        self.assertTrue(it["card"].get(ck), f"Missing card.{ck} for {it['key']}")
+
+            top9_grp = bev_groups[1]
+            self.assertTrue(top9_grp.get("default_open"))
+            self.assertFalse(top9_grp.get("advanced", False))
+            self.assertEqual([it["key"] for it in top9_grp["items"]], expected_top9)
+
+            for adv_g in bev_groups[2:]:
+                self.assertTrue(adv_g.get("advanced", False), f"Expected advanced=True on {adv_g['group']}")
+                self.assertFalse(adv_g.get("default_open", True), f"Expected default_open=False on {adv_g['group']}")
+            for cg in cal_groups:
+                self.assertFalse(cg.get("default_open", True), f"Expected default_open=False on {cg['group']}")
 
             seen_keys = []
             by_key = {}
@@ -897,7 +947,7 @@ class TestPanelAndTelemetry(unittest.TestCase):
             self.assertEqual(len(seen_keys), len(set(seen_keys)), f"Duplicate keys in {map_name}")
 
             for k, (typ, lo, hi) in expected_specs.items():
-                self.assertIn(k, by_key, f"Missing brake/speed param '{k}' in {map_name}")
+                self.assertIn(k, by_key, f"Missing param '{k}' in {map_name}")
                 self.assertIn(tier_by_key[k], ("calibration", "bev_core"),
                               f"'{k}' should be in calibration or bev_core, got {tier_by_key[k]}")
                 it = by_key[k]
@@ -906,24 +956,42 @@ class TestPanelAndTelemetry(unittest.TestCase):
                     self.assertAlmostEqual(it["min"], lo, places=6)
                     self.assertAlmostEqual(it["max"], hi, places=6)
 
-        # Save, range validation, and preset apply in temp config dir
+            self.assertTrue(by_key["enable_concentric_curve_mode"]["value"])
+            self.assertTrue(by_key["enable_obs_realign_reverse"]["value"])
+            self.assertFalse(by_key["enable_shadow_edge_guard"]["value"])
+            self.assertFalse(by_key["enable_odom_freeze_fallback"]["value"])
+            self.assertFalse(by_key["enable_curve_cone_tactical_reverse"]["value"])
+            self.assertEqual(by_key["edge_glare_blue_b_minus_r"]["value"], 24)
+            self.assertEqual(by_key["edge_glare_blue_b_minus_g"]["value"], 12)
+
+        html = (REPO_ROOT / "tools" / "panel" / "index.html").read_text(encoding="utf-8")
+        for hook in ("sw-panel", "sw-card", "fork-inline", "adv-drawer"):
+            self.assertIn(hook, html)
+
+        fastdds_xml = REPO_ROOT / "tools" / "config" / "fastdds_shm_4mb.xml"
+        self.assertTrue(fastdds_xml.exists())
+        self.assertIn("4194304", fastdds_xml.read_text(encoding="utf-8"))
+        start_sh = (REPO_ROOT / "tools" / "start.sh").read_text(encoding="utf-8")
+        self.assertIn("FASTRTPS_DEFAULT_PROFILES_FILE", start_sh)
+
+        # Save and range validation in temp config dir
         orig_dir = panel_server.CONFIG_DIR
         with tempfile.TemporaryDirectory() as tmp:
             shutil.copy(REPO_ROOT / "tools" / "config" / "finals_fork.yaml", Path(tmp) / "finals_fork.yaml")
             panel_server.CONFIG_DIR = tmp
             try:
-                # Reject out-of-range values
                 for bad_kv in (
                     {"brake_damping_gain": 2.5},
                     {"brake_zero_cutoff_mps": 0.001},
                     {"clear_straight_speed": 1.20},
                     {"max_accel_mps2": 3.0},
                     {"max_decel_mps2": 0.4},
+                    {"curve_expand_gain": 0.10},
+                    {"curve_expand_max_m": 0.10},
                 ):
                     ok_bad, _ = panel_server.save_params("finals_fork", {"line_follower_node": bad_kv})
                     self.assertFalse(ok_bad, f"Expected range rejection for {bad_kv}")
 
-                # Save valid values and verify reload round-trip
                 ok_good, msg_good = panel_server.save_params("finals_fork", {
                     "line_follower_node": {
                         "enable_sqrt_brake_envelope": True,
@@ -934,6 +1002,7 @@ class TestPanelAndTelemetry(unittest.TestCase):
                         "clear_straight_speed": 0.74,
                         "max_accel_mps2": 1.10,
                         "max_decel_mps2": 2.80,
+                        "curve_expand_gain": 0.022,
                     }
                 })
                 self.assertTrue(ok_good, msg_good)
@@ -942,23 +1011,7 @@ class TestPanelAndTelemetry(unittest.TestCase):
                 self.assertAlmostEqual(kv["brake_damping_gain"], 1.15, places=6)
                 self.assertAlmostEqual(kv["brake_zero_cutoff_mps"], 0.03, places=6)
                 self.assertAlmostEqual(kv["clear_straight_speed"], 0.74, places=6)
-
-                # Apply preset run2_fast and legacy_compat
-                ok_p1, msg_p1 = panel_server.apply_preset("finals_fork", "run2_fast")
-                self.assertTrue(ok_p1, msg_p1)
-                kv1 = {it["key"]: it["value"] for g in panel_server.load_params("finals_fork")["groups"] for it in g["items"]}
-                self.assertAlmostEqual(kv1["clear_straight_speed"], 0.84, places=6)
-                self.assertAlmostEqual(kv1["max_accel_mps2"], 1.40, places=6)
-
-                ok_p2, msg_p2 = panel_server.apply_preset("finals_fork", "legacy_compat")
-                self.assertTrue(ok_p2, msg_p2)
-                kv2 = {it["key"]: it["value"] for g in panel_server.load_params("finals_fork")["groups"] for it in g["items"]}
-                self.assertFalse(kv2["enable_sqrt_brake_envelope"])
-                self.assertFalse(kv2["enable_closed_loop_brake"])
-                self.assertFalse(kv2["enable_clear_path_speed"])
-
-                ok_unk, _ = panel_server.apply_preset("finals_fork", "nonexistent_preset")
-                self.assertFalse(ok_unk)
+                self.assertAlmostEqual(kv["curve_expand_gain"], 0.022, places=6)
             finally:
                 panel_server.CONFIG_DIR = orig_dir
 

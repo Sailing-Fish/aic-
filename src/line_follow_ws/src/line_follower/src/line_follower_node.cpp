@@ -361,10 +361,11 @@ void LineFollowerNode::declare_parameters()
   this->declare_parameter("enable_sharp_curve_agile_steer", false);
   this->declare_parameter("edge_grad_thresh", 28);
   this->declare_parameter("edge_dark_ratio", 0.58);
-  this->declare_parameter("edge_glare_blue_b_minus_r", 12);
-  this->declare_parameter("edge_glare_blue_b_minus_g", 5);
+  this->declare_parameter("edge_glare_blue_b_minus_r", 24);
+  this->declare_parameter("edge_glare_blue_b_minus_g", 12);
   this->declare_parameter("edge_glare_max_width_excess_m", 0.12);
   this->declare_parameter("edge_glare_row_jump_px", 45);
+  this->declare_parameter("enable_shadow_edge_guard", false);
   this->declare_parameter("cone_bypass_wall_margin_m", 0.032);
   this->declare_parameter("cone_curve_inside_bias_m", 0.08);
   this->declare_parameter("cone_bypass_lead_in_m", 0.42);
@@ -372,6 +373,10 @@ void LineFollowerNode::declare_parameters()
   this->declare_parameter("cone_bypass_decay_rate_mps", 0.45);
   this->declare_parameter("cone_min_intrusion_m", 0.03);
   this->declare_parameter("enable_curve_cone_inner_guard", false);
+  this->declare_parameter("enable_concentric_curve_mode", false);
+  this->declare_parameter("curve_expand_gain", 0.030);
+  this->declare_parameter("curve_expand_max_m", 0.040);
+  this->declare_parameter("curve_cone_ignore_margin_m", 0.015);
   this->declare_parameter("cone_road_gate_pad_px", 16);
   this->declare_parameter("no_entry_max_length_m", 0.42);
   this->declare_parameter("digit_commit_dist_m", 0.44);
@@ -399,6 +404,7 @@ void LineFollowerNode::declare_parameters()
   this->declare_parameter("forward_memory_ttl_sec", 0.40);
   this->declare_parameter("digit_approach_speed_mps", 0.20);
   this->declare_parameter("enable_anti_stall_escape", true);
+  this->declare_parameter("enable_odom_freeze_fallback", false);
   this->declare_parameter("stall_detect_sec", 1.0);
   this->declare_parameter("lost_escape_sec", 0.85);
   this->declare_parameter("escape_reverse_speed_mps", 0.22);
@@ -745,6 +751,9 @@ void LineFollowerNode::sync_runtime_parameters()
   bev_cfg.edge_max_dk_rate = this->get_parameter("edge_max_dk_rate").as_double();
   bev_cfg.enable_sharp_curve_agile_steer =
     this->get_parameter("enable_sharp_curve_agile_steer").as_bool();
+  const bool concentric_curve_mode =
+    this->get_parameter("enable_concentric_curve_mode").as_bool();
+  bev_cfg.enable_concentric_curve_mode = concentric_curve_mode;
   bev_cfg.wheelbase_m = this->get_parameter("bev_wheelbase_m").as_double();
   bev_cfg.car_width_m = this->get_parameter("car_width_m").as_double();
   bev_cfg.car_length_m = this->get_parameter("car_length_m").as_double();
@@ -812,6 +821,8 @@ void LineFollowerNode::sync_runtime_parameters()
   bev_cfg.finish_force_dist_m = fg_cfg.finish_force_dist_m;
   bev_cfg.yellow_rearm_dist_m = fg_cfg.rearm_travel_dist_m;
   bev_cfg.enable_anti_stall_escape = this->get_parameter("enable_anti_stall_escape").as_bool();
+  enable_odom_freeze_fallback_ = this->get_parameter("enable_odom_freeze_fallback").as_bool();
+  bev_cfg.enable_odom_freeze_fallback = enable_odom_freeze_fallback_;
   bev_cfg.stall_detect_sec = this->get_parameter("stall_detect_sec").as_double();
   bev_cfg.lost_escape_sec = this->get_parameter("lost_escape_sec").as_double();
   bev_cfg.escape_reverse_speed_mps = this->get_parameter("escape_reverse_speed_mps").as_double();
@@ -871,6 +882,13 @@ void LineFollowerNode::sync_runtime_parameters()
     this->get_parameter("cone_min_intrusion_m").as_double();
   edge_cfg.enable_curve_cone_inner_guard =
     this->get_parameter("enable_curve_cone_inner_guard").as_bool();
+  edge_cfg.enable_shadow_edge_guard =
+    this->get_parameter("enable_shadow_edge_guard").as_bool();
+  edge_cfg.enable_concentric_curve_mode = concentric_curve_mode;
+  edge_cfg.curve_expand_gain = this->get_parameter("curve_expand_gain").as_double();
+  edge_cfg.curve_expand_max_m = this->get_parameter("curve_expand_max_m").as_double();
+  edge_cfg.curve_cone_ignore_margin_m =
+    this->get_parameter("curve_cone_ignore_margin_m").as_double();
   edge_lane_tracker_.set_config(edge_cfg);
 }
 
@@ -987,6 +1005,10 @@ void LineFollowerNode::log_effective_parameters() const
     "obs_realign_trigger_dist_m=%.3f obs_realign_lat_margin_m=%.4f "
     "enable_curve_cone_tactical_reverse=%d curve_cone_tactical_rev_dist_m=%.3f "
     "enable_curve_cone_inner_guard=%d enable_sharp_curve_agile_steer=%d "
+    "enable_concentric_curve_mode=%d curve_expand_gain=%.3f curve_expand_max_m=%.3f "
+    "curve_cone_ignore_margin_m=%.3f "
+    "enable_shadow_edge_guard=%d enable_odom_freeze_fallback=%d "
+    "edge_glare_b_minus_r=%d edge_glare_b_minus_g=%d "
     "cone_bypass_wall_margin_m=%.4f cone_curve_inside_bias_m=%.3f "
     "cone_bypass_lead_in_m=%.3f cone_bypass_hold_after_m=%.3f cone_min_intrusion_m=%.4f "
     "enable_fork_digit_capture=%d fork_digit_overshoot_m=%.3f "
@@ -999,6 +1021,10 @@ void LineFollowerNode::log_effective_parameters() const
     bevcfg.obs_realign_trigger_dist_m, bevcfg.obs_realign_lat_margin_m,
     bevcfg.enable_curve_cone_tactical_reverse ? 1 : 0, bevcfg.curve_cone_tactical_rev_dist_m,
     ecfg.enable_curve_cone_inner_guard ? 1 : 0, bevcfg.enable_sharp_curve_agile_steer ? 1 : 0,
+    ecfg.enable_concentric_curve_mode ? 1 : 0, ecfg.curve_expand_gain, ecfg.curve_expand_max_m,
+    ecfg.curve_cone_ignore_margin_m,
+    ecfg.enable_shadow_edge_guard ? 1 : 0, bevcfg.enable_odom_freeze_fallback ? 1 : 0,
+    ecfg.glare_blue_b_minus_r, ecfg.glare_blue_b_minus_g,
     ecfg.cone_bypass_wall_margin_m, ecfg.cone_curve_inside_bias_m,
     ecfg.cone_bypass_lead_in_m, ecfg.cone_bypass_hold_after_m, ecfg.cone_min_intrusion_m,
     bevcfg.enable_fork_digit_capture ? 1 : 0, bevcfg.fork_digit_overshoot_m,
@@ -1312,6 +1338,7 @@ void LineFollowerNode::start_callback(const std_msgs::msg::Bool::SharedPtr msg)
 
   if (!start_enabled_) {
     curve_assist_ = CurveAssistState{};
+    last_finish_arc_at_step_ = -1.0;
     motion_controller_.reset();
     yellow_brake_active_ = false;
     bev_dwa_planner_.reset_preflight();
@@ -1585,6 +1612,7 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
 
   if (!start_enabled_) {
     curve_assist_ = CurveAssistState{};
+    last_finish_arc_at_step_ = -1.0;
 
     if (result_opt) {
       if (use_edge_arc) {
@@ -1692,6 +1720,25 @@ void LineFollowerNode::image_callback(const sensor_msgs::msg::Image::ConstShared
 
     const double cur_v = track_state_machine_.state().odom_seen ?
       track_state_machine_.state().odom_speed : motion_state_.last_linear;
+
+    // Additive switch: when enable_odom_freeze_fallback is true and FinishGuard arc has stalled
+    // despite forward command > 0.08 m/s while |odom_speed| < 0.02, advance FinishGuard from command.
+    const double fg_arc_now = finish_guard_.total_arc_m();
+    if (enable_odom_freeze_fallback_ &&
+      last_finish_arc_at_step_ >= 0.0 &&
+      (fg_arc_now - last_finish_arc_at_step_) < 1e-4 &&
+      motion_state_.last_linear > 0.08 &&
+      std::abs(cur_v) < 0.02 &&
+      !track_state_machine_.state().yellow_line_stop_active &&
+      !track_state_machine_.state().permanent_stop &&
+      edge_dt_sec > 0.0 && edge_dt_sec <= 0.20)
+    {
+      finish_guard_.update_motion(
+        0.85 * motion_state_.last_linear * edge_dt_sec,
+        std::abs(motion_state_.last_yaw) * edge_dt_sec);
+    }
+    last_finish_arc_at_step_ = finish_guard_.total_arc_m();
+
     const bool img_dead_end = result_opt && result_opt->yellow_has_dead_end_ahead;
     const bool bev_dead_end = use_edge_arc && edge_res.edge_dead_end_ahead;
     const bool dead_end = img_dead_end || bev_dead_end;

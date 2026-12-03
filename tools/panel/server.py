@@ -76,7 +76,8 @@ BRAKE_SPEED_SCHEMA_GROUPS = [
         'section': 'line_follower_node',
         'group': '双层闭环刹车（平方根减速包络 + 阻尼反拖零倒车）',
         'desc': '与电池电压前馈及 1 参摩擦自适应联动；闭环阻尼按实时 odom 速度反拖并触底零速截断，杜绝倒车过冲',
-        'default_open': True,
+        'default_open': False,
+        'advanced': True,
         'items': [
             ('enable_sqrt_brake_envelope', '启用平方根物理减速包络', 'bool', 0, 1, 1,
              '进入黄线预减速区后按 v=√(2·a_eff·Δd) 连续平顺收敛至停点；关闭回退线性斜坡'),
@@ -93,7 +94,8 @@ BRAKE_SPEED_SCHEMA_GROUPS = [
         'section': 'line_follower_node',
         'group': '畅通直道物理包络提速（Clear-Path 自适应巡航与斜率限幅）',
         'desc': '仅在无障碍/小曲率/居中直道段平滑提速，并受 BEV 安全弯速帽与非对称加减速斜率约束',
-        'default_open': True,
+        'default_open': False,
+        'advanced': True,
         'items': [
             ('enable_clear_path_speed', '启用畅通直道物理包络提速', 'bool', 0, 1, 1,
              '开：畅通直道平滑提速至 clear_straight_speed，遇弯/障立即受 BEV 弯速帽回落'),
@@ -104,56 +106,6 @@ BRAKE_SPEED_SCHEMA_GROUPS = [
             ('max_decel_mps2', '最大平滑减速度 (m/s²)', 'float', 0.8, 4.0, 0.1,
              '入弯与遇障减速的减速度斜率上限（非对称快降慢升，默认 2.00 m/s²）'),
         ],
-    },
-]
-
-SPEED_BRAKE_PRESETS = [
-    {
-        'id': 'run1_safe',
-        'label': 'Run 1 稳健完赛（0.70 巡航 / 0.34 过弯）',
-        'desc': '与 finals_fork / finals_roundabout 稳健档一致的实车参数组',
-        'values': {
-            'line_follower_node': dict(
-                BRAKE_SPEED_DEFAULTS,
-                target_speed=0.70,
-                bev_max_lat_accel_mps2=0.34,
-                enable_clear_path_speed=True,
-                clear_straight_speed=0.72,
-                max_accel_mps2=1.20,
-                max_decel_mps2=2.60,
-            ),
-        },
-    },
-    {
-        'id': 'run2_fast',
-        'label': 'Run 2 提速冲刺（0.80 巡航 / 0.44 过弯 / 0.84 直道）',
-        'desc': '与 finals_fork_fast 激进档一致的冲榜参数组',
-        'values': {
-            'line_follower_node': {
-                'target_speed': 0.80,
-                'bev_max_lat_accel_mps2': 0.44,
-                'enable_sqrt_brake_envelope': True,
-                'enable_closed_loop_brake': True,
-                'brake_damping_gain': 0.85,
-                'brake_zero_cutoff_mps': 0.04,
-                'enable_clear_path_speed': True,
-                'clear_straight_speed': 0.84,
-                'max_accel_mps2': 1.40,
-                'max_decel_mps2': 2.60,
-            },
-        },
-    },
-    {
-        'id': 'legacy_compat',
-        'label': '保守滑停（关闭双层刹车与直道提速）',
-        'desc': '回退到线性斜坡黄线减速与恒定 target_speed 巡航',
-        'values': {
-            'line_follower_node': {
-                'enable_sqrt_brake_envelope': False,
-                'enable_closed_loop_brake': False,
-                'enable_clear_path_speed': False,
-            },
-        },
     },
 ]
 
@@ -1839,6 +1791,9 @@ def load_params(map_name):
                 item_obj['min'] = lo
                 item_obj['max'] = hi
                 item_obj['step'] = step
+            card_meta = getattr(params_schema, 'SWITCH_CARD_META', {}).get(key)
+            if card_meta:
+                item_obj['card'] = dict(card_meta)
             items.append(item_obj)
         if items:
             grp = {
@@ -1849,6 +1804,10 @@ def load_params(map_name):
             }
             if g.get('desc'):
                 grp['desc'] = g['desc']
+            if g.get('kind'):
+                grp['kind'] = g['kind']
+            if 'advanced' in g:
+                grp['advanced'] = bool(g['advanced'])
             if 'default_open' in g:
                 grp['default_open'] = bool(g['default_open'])
             groups.append(grp)
@@ -1856,7 +1815,6 @@ def load_params(map_name):
         'map': map_name,
         'tiers': params_schema.TIERS,
         'groups': groups,
-        'presets': SPEED_BRAKE_PRESETS,
     }
 
 
@@ -1935,15 +1893,6 @@ def save_params(map_name, values):
     """values: {section: {key: value}} -> (ok, msg)"""
     ok, msg, _ = save_params_with_sections(map_name, values)
     return ok, msg
-
-
-def apply_preset(map_name, preset_id):
-    """按预置档位（run1_safe / run2_fast / legacy_compat）安全批量写入参数。"""
-    target = next((p for p in SPEED_BRAKE_PRESETS if p['id'] == str(preset_id or '').strip()), None)
-    if target is None:
-        valid = [p['id'] for p in SPEED_BRAKE_PRESETS]
-        return False, f'未知预设 {preset_id}（可选: {valid}）'
-    return save_params(map_name, target['values'])
 
 
 # ---------------------------------------------------------------- HTTP
@@ -2033,13 +1982,6 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(
                     {'ok': ok, 'msg': msg, 'changed_sections': changed_sections},
                     200 if ok else 400)
-
-            if path == '/api/params/preset':
-                if self._is_running():
-                    return self._err(423, '已发车，参数锁定（赛规禁止赛中调车）')
-                body = self._body()
-                ok, msg = apply_preset(_resolve_map_name(body.get('map')), body.get('preset'))
-                return self._json({'ok': ok, 'msg': msg}, 200 if ok else 400)
 
             if path == '/api/wifi/connect':
                 body = self._body()

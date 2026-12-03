@@ -154,11 +154,15 @@ set -u
 
 export RDK_RUN_DIR="$RUN_DIR"
 export RDK_STATE_DIR="$STATE"
+if [[ -z "${FASTRTPS_DEFAULT_PROFILES_FILE:-}" && -f "$TOOLS/config/fastdds_shm_4mb.xml" ]]; then
+  export FASTRTPS_DEFAULT_PROFILES_FILE="$TOOLS/config/fastdds_shm_4mb.xml"
+fi
 
 log "工作区   : $WS"
 log "参数文件 : $PARAMS_FILE"
 log "日志目录 : $RUN_DIR"
 log "面板端口 : ${PORT_HINT:-auto}"
+[[ -n "${FASTRTPS_DEFAULT_PROFILES_FILE:-}" ]] && log "FastDDS  : $FASTRTPS_DEFAULT_PROFILES_FILE"
 
 # ---------------------------------------------------------------- 进程表
 NAMES=(base camera yolo follow start panel safety collector)

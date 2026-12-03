@@ -199,6 +199,7 @@ void BevDwaPlanner::reset(double now_sec, const VehiclePose2D & start_pose)
   last_speed_cmd_ = 0.0;
   stall_accum_sec_ = 0.0;
   lost_accum_sec_ = 0.0;
+  last_frame_open_road_ = false;
   escape_active_ = false;
   escape_elapsed_sec_ = 0.0;
   escape_clear_frames_ = 0;
@@ -623,6 +624,7 @@ void BevDwaPlanner::notify_yellow_stop_triggered(double now_sec)
   last_speed_cmd_ = 0.0;
   stall_accum_sec_ = 0.0;
   lost_accum_sec_ = 0.0;
+  last_frame_open_road_ = false;
   escape_active_ = false;
   escape_clear_frames_ = 0;
   escape_locked_rev_kappa_ = 0.0;
@@ -1353,10 +1355,12 @@ double BevDwaPlanner::compute_pose_step_dt(const VehiclePose2D & pose, double no
     if (use_odom_fallback) {
       dx_prev = pose.linear_v * dt;
       dy_prev = 0.0;
-    } else if (last_speed_cmd_ > 0.08 && !escape_active_ && stall_accum_sec_ < 0.25 &&
+    } else if (last_speed_cmd_ > 0.08 && !escape_active_ &&
+      ((config_.enable_odom_freeze_fallback && last_frame_open_road_) || stall_accum_sec_ < 0.25) &&
       dx_prev < 0.20 * last_speed_cmd_ * dt)
     {
       // Safeguard against transient 1-3 frame wheel-encoder freezes while rolling freely
+      // (or sustained open-road odom freezes when enable_odom_freeze_fallback is true)
       dx_prev = 0.85 * last_speed_cmd_ * dt;
     }
     frame_ds_ = dx_prev;
@@ -2052,7 +2056,10 @@ bool BevDwaPlanner::try_pre_collision_obs_realign(
       } else if (imminent_slot->y_lat_m < -0.03 && gap_l >= 0.16 && gap_l >= gap_r) {
         desired_pass = +1;
       }
-    } else if (config_.enable_curve_cone_tactical_reverse || config_.enable_sharp_curve_agile_steer) {
+    } else if (config_.enable_curve_cone_tactical_reverse ||
+      config_.enable_sharp_curve_agile_steer ||
+      config_.enable_concentric_curve_mode)
+    {
       if (edge_res.valid && !edge_res.centerline.empty()) {
         const EdgeCenterPoint * best_cp = &edge_res.centerline.front();
         double best_dd = 1e9;
@@ -2080,7 +2087,8 @@ bool BevDwaPlanner::try_pre_collision_obs_realign(
         }
         const double gap_l = eff_y_l - (imminent_slot->y_lat_m + imminent_slot->half_w_m);
         const double gap_r = (imminent_slot->y_lat_m - imminent_slot->half_w_m) - eff_y_r;
-        const bool agile_only = !config_.enable_curve_cone_tactical_reverse && config_.enable_sharp_curve_agile_steer;
+        const bool agile_only = !config_.enable_curve_cone_tactical_reverse &&
+          (config_.enable_sharp_curve_agile_steer || config_.enable_concentric_curve_mode);
         if (agile_only) {
           if (std::abs(bend_k) <= 0.55 && curve_mem_age_sec_ <= 0.80 && std::abs(curve_mem_k_) >= 0.65) {
             bend_k = curve_mem_k_;
@@ -2203,7 +2211,11 @@ bool BevDwaPlanner::try_anti_stall_escape(
     escape_recovery_arc_m_ = 0.0;
   }
 
-  if (pose.valid && last_speed_cmd_ > 0.06 && std::abs(pose.linear_v) < 0.02) {
+  last_frame_open_road_ = (!edge_lost && corridor_len_m >= 0.45 && !has_near_blocking_obs);
+
+  if (pose.valid && last_speed_cmd_ > 0.06 && std::abs(pose.linear_v) < 0.02 &&
+    !(config_.enable_odom_freeze_fallback && last_frame_open_road_))
+  {
     stall_accum_sec_ += dt;
   } else {
     stall_accum_sec_ = std::max(0.0, stall_accum_sec_ - 2.0 * dt);
@@ -2452,7 +2464,9 @@ BevDwaPlanResult BevDwaPlanner::step_edge_arc(
 
   // Robustness-first priority: line-following + obstacle avoidance ALWAYS win over near/overlapping bonus digits!
   bool apply_digit_this_frame = allow_digit_track && !locked_digits.empty();
-  if (apply_digit_this_frame && res.has_near_obstacle) {
+  if (apply_digit_this_frame && res.has_no_entry_near) {
+    apply_digit_this_frame = false;
+  } else if (apply_digit_this_frame && res.has_near_obstacle) {
     const double d_dig = locked_digits[0].d_bumper_m;
     const double y_dig = locked_digits[0].y_lat_m;
     const double d_obs_lo = edge_res.nearest_obs_d_min_m;
@@ -2479,32 +2493,51 @@ BevDwaPlanResult BevDwaPlanner::step_edge_arc(
     clamp_d(prev_kappa_, -k_right, k_left);
 
   const bool in_fork_s_curve = (phase_ == TopologyPhase::FORK_S_CURVE);
-  const bool sharp_curve_agile = config_.enable_sharp_curve_agile_steer &&
+  const bool sharp_curve_agile = !config_.enable_concentric_curve_mode &&
+    config_.enable_sharp_curve_agile_steer &&
     (std::max(std::abs(clean_k_near), std::abs(clean_k_far)) >= 1.05);
   double Ld = clamp_d(
     config_.pp_lookahead_base_m + config_.pp_lookahead_speed_gain * std::max(0.0, v_meas),
     config_.pp_lookahead_min_m, config_.pp_lookahead_max_m);
-  if (res.has_near_obstacle || std::abs(clean_k_near) > 1.55) {
-    Ld = std::min(Ld, 0.22);
-  } else if (std::abs(clean_k_near) > 0.85) {
-    Ld = std::min(Ld, 0.25);
-  }
-  if (sharp_curve_agile && !in_fork_s_curve && !fork_digit_capture_active_ &&
-    (!res.has_near_obstacle || edge_res.nearest_obs_d_min_m > 0.30))
-  {
-    const bool agile_inflection = (clean_k_near * clean_k_far < -0.35);
-    const bool agile_exit_str =
-      (std::abs(clean_k_near) > 1.05) && (std::abs(clean_k_far) < 0.50 * std::abs(clean_k_near));
-    if (agile_inflection || agile_exit_str) {
-      Ld = std::max(config_.pp_lookahead_min_m, std::min(Ld, 0.19));
+  if (config_.enable_concentric_curve_mode) {
+    if (res.has_no_entry_near) {
+      Ld = std::min(Ld, 0.19);
+    } else if (res.has_near_obstacle && edge_res.nearest_obs_d_min_m < 0.38) {
+      Ld = std::min(Ld, 0.21);
+    } else if (std::abs(clean_k_near) > 1.65) {
+      Ld = std::min(Ld, 0.22);
     }
-  }
-  if (in_fork_s_curve && !res.has_near_obstacle) {
-    const bool s_inflection = (clean_k_near * clean_k_far < -0.35);
-    const bool s_exit_straight =
-      (std::abs(clean_k_near) > 1.05) && (std::abs(clean_k_far) < 0.50 * std::abs(clean_k_near));
-    if (s_inflection || s_exit_straight) {
-      Ld = std::max(config_.pp_lookahead_min_m, std::min(Ld, 0.19));
+    if (!fork_digit_capture_active_ && !res.has_near_obstacle) {
+      const bool c_inflection = (clean_k_near * clean_k_far < -0.35);
+      const bool c_exit_str =
+        (std::abs(clean_k_near) > 1.05) && (std::abs(clean_k_far) < 0.50 * std::abs(clean_k_near));
+      if (c_inflection || c_exit_str) {
+        Ld = std::max(config_.pp_lookahead_min_m, std::min(Ld, 0.20));
+      }
+    }
+  } else {
+    if (res.has_near_obstacle || std::abs(clean_k_near) > 1.55) {
+      Ld = std::min(Ld, 0.22);
+    } else if (std::abs(clean_k_near) > 0.85) {
+      Ld = std::min(Ld, 0.25);
+    }
+    if (sharp_curve_agile && !in_fork_s_curve && !fork_digit_capture_active_ &&
+      (!res.has_near_obstacle || edge_res.nearest_obs_d_min_m > 0.30))
+    {
+      const bool agile_inflection = (clean_k_near * clean_k_far < -0.35);
+      const bool agile_exit_str =
+        (std::abs(clean_k_near) > 1.05) && (std::abs(clean_k_far) < 0.50 * std::abs(clean_k_near));
+      if (agile_inflection || agile_exit_str) {
+        Ld = std::max(config_.pp_lookahead_min_m, std::min(Ld, 0.19));
+      }
+    }
+    if (in_fork_s_curve && !res.has_near_obstacle) {
+      const bool s_inflection = (clean_k_near * clean_k_far < -0.35);
+      const bool s_exit_straight =
+        (std::abs(clean_k_near) > 1.05) && (std::abs(clean_k_far) < 0.50 * std::abs(clean_k_near));
+      if (s_inflection || s_exit_straight) {
+        Ld = std::max(config_.pp_lookahead_min_m, std::min(Ld, 0.19));
+      }
     }
   }
 
@@ -2616,8 +2649,10 @@ BevDwaPlanResult BevDwaPlanner::step_edge_arc(
 
   // Strictly isolated FORK_S_CURVE Late-Apex / rear-axle off-tracking outward bias:
   // delays apex turn-in so the rear wheel stays cleanly off the inside black border & exit tape.
+  // Skipped when enable_concentric_curve_mode is active (global concentric expansion handles it).
   const double offtrack_k_thresh = 0.75;
-  if ((in_fork_s_curve || sharp_curve_agile) && edge_res.valid && has_target && !res.has_near_obstacle &&
+  if (!config_.enable_concentric_curve_mode &&
+    (in_fork_s_curve || sharp_curve_agile) && edge_res.valid && has_target && !res.has_near_obstacle &&
     hud_hit_digit == 0 && !fork_digit_capture_active_ && std::abs(clean_k_near) > offtrack_k_thresh)
   {
     const double hairpin_fade = in_fork_s_curve ?
@@ -2695,7 +2730,10 @@ BevDwaPlanResult BevDwaPlanner::step_edge_arc(
     if (inside_drift > 0.015 && k_psi_term * k_ref > 0.0) {
       k_psi_term = 0.0;
     }
-    if (!res.has_near_obstacle && hud_hit_digit == 0 && !fork_digit_capture_active_ &&
+    const bool allow_ff_with_cone = config_.enable_concentric_curve_mode &&
+      !res.has_no_entry_near && (std::abs(k_ref) >= 0.55);
+    if ((!res.has_near_obstacle || allow_ff_with_cone) &&
+      hud_hit_digit == 0 && !fork_digit_capture_active_ &&
       (k_ref * k_pp >= -0.05) && (std::abs(k_ref) > std::abs(k_pp)))
     {
       const double k_excess = (k_ref >= 0.0) ?
@@ -2703,8 +2741,10 @@ BevDwaPlanResult BevDwaPlanner::step_edge_arc(
         (k_ref - std::min(0.0, k_pp));
       const double base_ff = clamp_d(config_.pp_curv_ff_gain, 0.0, 0.90);
       const double tight_t = clamp_d((std::abs(k_ref) - 1.50) / 0.50, 0.0, 1.0);
-      const double ff_gain = std::max(base_ff, 0.85 * tight_t);
-      k_far_lead = lead_scale * ff_gain * k_excess;
+      const double tight_cap = config_.enable_concentric_curve_mode ? 0.78 : 0.85;
+      const double ff_gain = std::max(base_ff, tight_cap * tight_t);
+      const double obs_ff_scale = (res.has_near_obstacle && allow_ff_with_cone) ? 0.35 : 1.0;
+      k_far_lead = obs_ff_scale * lead_scale * ff_gain * k_excess;
       const double psi_same = (k_psi_term * k_ref > 0.0) ? k_psi_term : 0.0;
       const double sum_k = k_pp + k_far_lead + psi_same;
       if (k_ref >= 0.0 && sum_k > k_ref) {
