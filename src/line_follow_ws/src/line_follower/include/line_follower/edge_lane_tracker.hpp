@@ -75,6 +75,7 @@ struct EdgeLaneConfig
   double cone_min_intrusion_m{0.03};
   bool enable_curve_cone_inner_guard{false};
   bool enable_shadow_edge_guard{false};
+  bool enable_edge_geo_straightener{true};
   bool enable_concentric_curve_mode{false};
   double curve_expand_gain{0.030};
   double curve_expand_max_m{0.040};

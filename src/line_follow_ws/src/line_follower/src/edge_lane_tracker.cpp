@@ -56,6 +56,105 @@ double poly_branch_heading_rad(const std::vector<MetricPt> & poly)
   return std::atan2(dy, dx);
 }
 
+struct QuadPolyFit
+{
+  bool valid{false};
+  double d0{0.0};
+  double a{0.0};
+  double b{0.0};
+  double c{0.0};
+  double rms_m{0.0};
+  double max_res_m{0.0};
+
+  double eval(double d) const
+  {
+    const double x = d - d0;
+    return a + b * x + c * x * x;
+  }
+};
+
+QuadPolyFit fit_huber_quadratic(
+  const std::vector<MetricPt> & pts,
+  double delta_m = 0.015,
+  int iters = 3)
+{
+  QuadPolyFit out{};
+  if (pts.size() < 6U || (pts.back().d - pts.front().d) < 0.25) {
+    return out;
+  }
+  out.d0 = 0.5 * (pts.front().d + pts.back().d);
+  std::vector<double> w(pts.size(), 1.0);
+
+  for (int it = 0; it < std::max(1, iters); ++it) {
+    double M[3][4] = {{0.0}};
+    for (size_t i = 0; i < pts.size(); ++i) {
+      const double x = pts[i].d - out.d0;
+      const double x2 = x * x;
+      const double wi = w[i];
+      const double row[3] = {1.0, x, x2};
+      for (int r = 0; r < 3; ++r) {
+        for (int c = 0; c < 3; ++c) {
+          M[r][c] += wi * row[r] * row[c];
+        }
+        M[r][3] += wi * row[r] * pts[i].y;
+      }
+    }
+    for (int col = 0; col < 3; ++col) {
+      int piv = col;
+      double best_abs = std::abs(M[col][col]);
+      for (int r = col + 1; r < 3; ++r) {
+        if (std::abs(M[r][col]) > best_abs) {
+          best_abs = std::abs(M[r][col]);
+          piv = r;
+        }
+      }
+      if (best_abs < 1e-12) {
+        return QuadPolyFit{};
+      }
+      if (piv != col) {
+        for (int k = col; k < 4; ++k) {
+          std::swap(M[col][k], M[piv][k]);
+        }
+      }
+      const double inv = 1.0 / M[col][col];
+      for (int k = col; k < 4; ++k) {
+        M[col][k] *= inv;
+      }
+      for (int r = 0; r < 3; ++r) {
+        if (r == col) {
+          continue;
+        }
+        const double f = M[r][col];
+        for (int k = col; k < 4; ++k) {
+          M[r][k] -= f * M[col][k];
+        }
+      }
+    }
+    out.a = M[0][3];
+    out.b = M[1][3];
+    out.c = M[2][3];
+    out.valid = std::isfinite(out.a) && std::isfinite(out.b) && std::isfinite(out.c);
+    if (!out.valid) {
+      return QuadPolyFit{};
+    }
+    for (size_t i = 0; i < pts.size(); ++i) {
+      const double r_abs = std::abs(pts[i].y - out.eval(pts[i].d));
+      w[i] = (r_abs <= delta_m) ? 1.0 : (delta_m / std::max(r_abs, 1e-6));
+    }
+  }
+
+  double sq_sum = 0.0;
+  double max_res = 0.0;
+  for (const auto & p : pts) {
+    const double r_abs = std::abs(p.y - out.eval(p.d));
+    sq_sum += r_abs * r_abs;
+    max_res = std::max(max_res, r_abs);
+  }
+  out.rms_m = std::sqrt(sq_sum / static_cast<double>(pts.size()));
+  out.max_res_m = max_res;
+  return out;
+}
+
 enum PxClass : uint8_t
 {
   PX_ROAD = 0,
@@ -71,6 +170,8 @@ struct RowScanInfo
   int u_r{0};
   bool left_valid{false};
   bool right_valid{false};
+  bool left_red_occ{false};
+  bool right_red_occ{false};
 };
 
 inline bool point_in_boxes(int x, int y, const std::vector<EdgeImgBox> & boxes, int pad = 0)
@@ -1010,7 +1111,12 @@ EdgeLaneResult EdgeLaneTracker::track(
           break;
         }
         int lum2 = 0;
-        if (classify_px(nxt2, v, lum2) != PX_ROAD) {
+        const PxClass cls2 = classify_px(nxt2, v, lum2);
+        if (cls2 == PX_WALL_RED) {
+          cur = nxt;
+          continue;
+        }
+        if (cls2 != PX_ROAD) {
           if (cfg_.enable_shadow_edge_guard &&
             lum >= std::max(54, dark_thresh - 26) &&
             !confirm_true_outer_wall(nxt))
@@ -1100,8 +1206,30 @@ EdgeLaneResult EdgeLaneTracker::track(
           }
         }
 
+        auto is_red_ramp = [&](int u0) -> bool {
+          for (int s = 1; s <= 2; ++s) {
+            const int ux = u0 + s * dir;
+            if (ux < 0 || ux >= img_w) {
+              break;
+            }
+            int rl = 0;
+            const PxClass rcls = classify_px(ux, v, rl);
+            if (rcls == PX_WALL_RED) {
+              return true;
+            }
+            if (rcls == PX_WALL_BLUE) {
+              break;
+            }
+          }
+          return false;
+        };
+
         // Gradient drop check (White -> Black tape transition even in dim/bright spots)
         if (!nxt_yellow && (inner_avg - lum) >= cfg_.edge_grad_thresh && lum < grad_luma_cap) {
+          if (is_red_ramp(nxt)) {
+            cur = nxt;
+            continue;
+          }
           const int nxt2 = nxt + dir;
           int lum2 = lum;
           if (nxt2 >= 0 && nxt2 < img_w) {
@@ -1127,7 +1255,7 @@ EdgeLaneResult EdgeLaneTracker::track(
 
         // Anti-glare Shield 2: glare-washed grey tape (lum 82..95) immediately followed by weak/strong blue
         const int glare_drop_thresh = std::max(14, cfg_.edge_grad_thresh - 10);
-        if (!nxt_yellow && (inner_avg - lum) >= glare_drop_thresh && lum < glare_luma_cap) {
+        if (!nxt_yellow && !is_red_ramp(nxt) && (inner_avg - lum) >= glare_drop_thresh && lum < glare_luma_cap) {
           int blue_peek = 0;
           for (int s = 3; s <= 10; ++s) {
             const int ux = nxt + s * dir;
@@ -1237,6 +1365,12 @@ EdgeLaneResult EdgeLaneTracker::track(
   int prev_ur = img_w - 1;
   int prev_umid = seed_u;
   bool has_prev_row = false;
+  int prev_valid_ul = -1;
+  int prev_valid_ur = -1;
+  int prev_valid_ul_idx = -1;
+  int prev_valid_ur_idx = -1;
+  bool prev_hr_l = false;
+  bool prev_hr_r = false;
   int consec_invalid = 0;
   int top_v = seed_v;
 
@@ -1378,19 +1512,49 @@ EdgeLaneResult EdgeLaneTracker::track(
       res.row_u_max[static_cast<size_t>(v + 1)] = static_cast<int16_t>(u_r);
     }
 
-    // Outlier jump guard: suppress single-step horizontal wall hooks (> 28px inward or outward)
+    // Outlier jump guard: suppress single-step horizontal wall hooks (> 28px inward or outward),
+    // while allowing smooth re-entry after a border red-cone occlusion gap.
     bool lv_clean = lv;
     bool rv_clean = rv;
+    const int cur_row_idx = static_cast<int>(rows.size());
     if (has_prev_row) {
-      if (lv_clean && std::abs(u_l - prev_ul) > 28) {
-        lv_clean = false;
+      if (lv_clean) {
+        if (prev_hr_l) {
+          if (prev_valid_ul >= 0) {
+            const int step_span = std::max(1, cur_row_idx - prev_valid_ul_idx);
+            if (std::abs(u_l - prev_valid_ul) > 28 * step_span) {
+              lv_clean = false;
+            }
+          }
+        } else if (std::abs(u_l - prev_ul) > 28) {
+          lv_clean = false;
+        }
       }
-      if (rv_clean && std::abs(u_r - prev_ur) > 28) {
-        rv_clean = false;
+      if (rv_clean) {
+        if (prev_hr_r) {
+          if (prev_valid_ur >= 0) {
+            const int step_span = std::max(1, cur_row_idx - prev_valid_ur_idx);
+            if (std::abs(u_r - prev_valid_ur) > 28 * step_span) {
+              rv_clean = false;
+            }
+          }
+        } else if (std::abs(u_r - prev_ur) > 28) {
+          rv_clean = false;
+        }
       }
     }
 
-    rows.push_back(RowScanInfo{v, u_l, u_r, lv_clean, rv_clean});
+    rows.push_back(RowScanInfo{v, u_l, u_r, lv_clean, rv_clean, hr_l, hr_r});
+    if (lv_clean) {
+      prev_valid_ul = u_l;
+      prev_valid_ul_idx = cur_row_idx;
+    }
+    if (rv_clean) {
+      prev_valid_ur = u_r;
+      prev_valid_ur_idx = cur_row_idx;
+    }
+    prev_hr_l = hr_l;
+    prev_hr_r = hr_r;
 
     // Next-row tracking seed: follow visible edges smoothly
     if (lv_clean && rv_clean) {
@@ -1471,6 +1635,60 @@ EdgeLaneResult EdgeLaneTracker::track(
     }
   }
 
+  // 2a) Red-cone border occlusion bridge: when a 3D border red cone occludes a contiguous band
+  //     of an outer track wall, bridge between the true unoccluded edges below and above the cone
+  //     (0% effect when no red cone touches the border; never pulls walls inward on deep cones).
+  {
+    auto bridge_side = [&](bool is_left) {
+      const size_t nr = rows.size();
+      size_t i = 0;
+      while (i < nr) {
+        const bool occ = is_left ? rows[i].left_red_occ : rows[i].right_red_occ;
+        if (!occ) {
+          ++i;
+          continue;
+        }
+        const size_t run_start = i;
+        while (i < nr && (is_left ? rows[i].left_red_occ : rows[i].right_red_occ)) {
+          ++i;
+        }
+        const size_t run_end = i;  // exclusive
+        const size_t gap_rows = run_end - run_start;
+        if (run_start == 0U || run_end >= nr || gap_rows == 0U || gap_rows > 24U) {
+          continue;
+        }
+        const size_t a = run_start - 1U;
+        const size_t b = run_end;
+        const bool a_ok = is_left ? (rows[a].left_valid && !rows[a].left_red_occ)
+                                  : (rows[a].right_valid && !rows[a].right_red_occ);
+        const bool b_ok = is_left ? (rows[b].left_valid && !rows[b].left_red_occ)
+                                  : (rows[b].right_valid && !rows[b].right_red_occ);
+        if (!a_ok || !b_ok) {
+          continue;
+        }
+        const int ua = is_left ? rows[a].u_l : rows[a].u_r;
+        const int ub = is_left ? rows[b].u_l : rows[b].u_r;
+        const int span = static_cast<int>(b - a);
+        if (std::abs(ub - ua) > 28 * span) {
+          continue;
+        }
+        for (size_t k = run_start; k < run_end; ++k) {
+          const double t = static_cast<double>(k - a) / static_cast<double>(span);
+          const int uk = clamp_i(static_cast<int>(std::round(ua + t * (ub - ua))), 0, img_w - 1);
+          if (is_left) {
+            rows[k].u_l = uk;
+            rows[k].left_valid = true;
+          } else {
+            rows[k].u_r = uk;
+            rows[k].right_valid = true;
+          }
+        }
+      }
+    };
+    bridge_side(true);
+    bridge_side(false);
+  }
+
   // 2b) Image-space 5-tap smoothing of crawled edges to kill 1px staircase quantization
   //     before ground projection (prevents perspective amplification at far d).
   {
@@ -1534,6 +1752,7 @@ EdgeLaneResult EdgeLaneTracker::track(
   width_samples.reserve(rows.size());
   far_width_samples.reserve(rows.size());
   double max_d_seen = 0.0;
+  const double max_abs_y = (branch_bias != 0) ? 1.20 : 0.85;
 
   for (const auto & row : rows) {
     double dl = 0.0, yl = 0.0, dr = 0.0, yr = 0.0;
@@ -1541,7 +1760,7 @@ EdgeLaneResult EdgeLaneTracker::track(
     if (row.left_valid &&
       projector.pixel_to_ground(static_cast<double>(row.u_l), static_cast<double>(row.v), dl, yl))
     {
-      if (dl >= cfg_.min_d_m && dl <= cfg_.max_d_m && std::abs(yl) <= 0.85) {
+      if (dl >= cfg_.min_d_m && dl <= cfg_.max_d_m && std::abs(yl) <= max_abs_y) {
         ok_l = true;
         raw_left_samples.push_back(EdgeSample{MetricPt{dl, yl, 0.0}, EdgeImgPoint{row.u_l, row.v}});
         max_d_seen = std::max(max_d_seen, dl);
@@ -1550,7 +1769,7 @@ EdgeLaneResult EdgeLaneTracker::track(
     if (row.right_valid &&
       projector.pixel_to_ground(static_cast<double>(row.u_r), static_cast<double>(row.v), dr, yr))
     {
-      if (dr >= cfg_.min_d_m && dr <= cfg_.max_d_m && std::abs(yr) <= 0.85) {
+      if (dr >= cfg_.min_d_m && dr <= cfg_.max_d_m && std::abs(yr) <= max_abs_y) {
         ok_r = true;
         raw_right_samples.push_back(EdgeSample{MetricPt{dr, yr, 0.0}, EdgeImgPoint{row.u_r, row.v}});
         max_d_seen = std::max(max_d_seen, dr);
@@ -1707,6 +1926,51 @@ EdgeLaneResult EdgeLaneTracker::track(
     const std::vector<MetricPt> & partner = use_left_backbone ? from_right : from_left;
 
     raw_center.reserve(backbone.size());
+    bool tilt_toward_backbone = false;
+    bool tilt_toward_partner = false;
+    const bool b_is_left = use_left_backbone;
+    const bool p_is_left = !use_left_backbone;
+    QuadPolyFit fit_b{}, fit_p{};
+    if (cfg_.enable_edge_geo_straightener && branch_bias == 0 && !force_right_t_turn &&
+      backbone.size() >= 6U && partner.size() >= 6U)
+    {
+      fit_b = fit_huber_quadratic(backbone, 0.015, 3);
+      fit_p = fit_huber_quadratic(partner, 0.015, 3);
+      auto max_inward_dev = [](
+        const std::vector<MetricPt> & bad, bool bad_is_left,
+        const QuadPolyFit & clean_fit, double d_lo, double d_hi) -> double
+      {
+        double max_inw = 0.0;
+        for (const auto & pt : bad) {
+          if (pt.d >= d_lo && pt.d <= d_hi) {
+            const double inw = bad_is_left ? (clean_fit.eval(pt.d) - pt.y) : (pt.y - clean_fit.eval(pt.d));
+            max_inw = std::max(max_inw, inw);
+          }
+        }
+        return max_inw;
+      };
+      if (fit_b.valid && fit_p.valid) {
+        const double inw_p = max_inward_dev(partner, p_is_left, fit_b, backbone.front().d, backbone.back().d);
+        const double inw_b = max_inward_dev(backbone, b_is_left, fit_p, partner.front().d, partner.back().d);
+        const bool b_clean =
+          (fit_b.rms_m < 0.012 && fit_b.max_res_m < 0.022 && std::abs(2.0 * fit_b.c) < 1.25);
+        const bool p_clean =
+          (fit_p.rms_m < 0.012 && fit_p.max_res_m < 0.022 && std::abs(2.0 * fit_p.c) < 1.25);
+        const bool p_bad =
+          (fit_p.max_res_m >= 0.025 || fit_p.rms_m >= 0.015 ||
+           (inw_p >= 0.025 && (std::abs(2.0 * fit_p.c) > std::abs(2.0 * fit_b.c) + 0.30 ||
+                               fit_p.max_res_m > fit_b.max_res_m + 0.008)));
+        const bool b_bad =
+          (fit_b.max_res_m >= 0.025 || fit_b.rms_m >= 0.015 ||
+           (inw_b >= 0.025 && (std::abs(2.0 * fit_b.c) > std::abs(2.0 * fit_p.c) + 0.30 ||
+                               fit_b.max_res_m > fit_p.max_res_m + 0.008)));
+        if (b_clean && p_bad && !b_bad) {
+          tilt_toward_backbone = true;
+        } else if (p_clean && b_bad && !p_bad) {
+          tilt_toward_partner = true;
+        }
+      }
+    }
     bool diverged = false;
     for (const auto & bp : backbone) {
       if (!diverged) {
@@ -1722,9 +1986,29 @@ EdgeLaneResult EdgeLaneTracker::track(
           }
         }
         if (best_d2 <= 0.10 * 0.10) {
+          double wb = 0.5;
+          if (tilt_toward_backbone) {
+            const double rp_inw = std::max(
+              0.0,
+              p_is_left ? (fit_b.eval(partner[best_j].d) - partner[best_j].y) :
+                          (partner[best_j].y - fit_b.eval(partner[best_j].d)));
+            const double rp_self = std::abs(partner[best_j].y - fit_p.eval(partner[best_j].d));
+            const double sev = clamp_d(
+              (std::max(rp_inw, std::max(rp_self, fit_p.rms_m)) - 0.010) / 0.035, 0.0, 1.0);
+            wb = clamp_d(0.5 + 0.40 * sev, 0.5, 0.90);
+          } else if (tilt_toward_partner) {
+            const double rb_inw = std::max(
+              0.0,
+              b_is_left ? (fit_p.eval(bp.d) - bp.y) : (bp.y - fit_p.eval(bp.d)));
+            const double rb_self = std::abs(bp.y - fit_b.eval(bp.d));
+            const double sev = clamp_d(
+              (std::max(rb_inw, std::max(rb_self, fit_b.rms_m)) - 0.010) / 0.035, 0.0, 1.0);
+            const double wp = clamp_d(0.5 + 0.40 * sev, 0.5, 0.90);
+            wb = 1.0 - wp;
+          }
           raw_center.push_back(MetricPt{
-            0.5 * (bp.d + partner[best_j].d),
-            0.5 * (bp.y + partner[best_j].y),
+            wb * bp.d + (1.0 - wb) * partner[best_j].d,
+            wb * bp.y + (1.0 - wb) * partner[best_j].y,
             0.0});
         } else {
           diverged = true;
@@ -1771,9 +2055,27 @@ EdgeLaneResult EdgeLaneTracker::track(
     }
   }
 
-  const std::vector<MetricPt> center_sm = resample_and_smooth_polyline(raw_center, 0.025, 4);
+  std::vector<MetricPt> center_sm = resample_and_smooth_polyline(raw_center, 0.025, 4);
   if (center_sm.size() < 2U) {
     return res;
+  }
+
+  if (cfg_.enable_edge_geo_straightener && center_sm.size() >= 8U &&
+    branch_bias == 0 && !force_right_t_turn)
+  {
+    const QuadPolyFit cfit = fit_huber_quadratic(center_sm, 0.015, 3);
+    if (cfit.valid && std::abs(2.0 * cfit.c) < 1.15 &&
+      (cfit.max_res_m >= 0.025 || cfit.rms_m >= 0.014))
+    {
+      for (auto & cp : center_sm) {
+        const double y_fit = cfit.eval(cp.d);
+        const double r_i = std::abs(cp.y - y_fit);
+        if (r_i > 0.018) {
+          const double alpha = clamp_d((r_i - 0.018) / 0.040, 0.0, 0.72);
+          cp.y = (1.0 - alpha) * cp.y + alpha * y_fit;
+        }
+      }
+    }
   }
 
   res.valid = true;

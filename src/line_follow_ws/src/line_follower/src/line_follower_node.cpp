@@ -366,6 +366,7 @@ void LineFollowerNode::declare_parameters()
   this->declare_parameter("edge_glare_max_width_excess_m", 0.12);
   this->declare_parameter("edge_glare_row_jump_px", 45);
   this->declare_parameter("enable_shadow_edge_guard", false);
+  this->declare_parameter("enable_edge_geo_straightener", true);
   this->declare_parameter("cone_bypass_wall_margin_m", 0.032);
   this->declare_parameter("cone_curve_inside_bias_m", 0.08);
   this->declare_parameter("cone_bypass_lead_in_m", 0.42);
@@ -404,7 +405,7 @@ void LineFollowerNode::declare_parameters()
   this->declare_parameter("forward_memory_ttl_sec", 0.40);
   this->declare_parameter("digit_approach_speed_mps", 0.20);
   this->declare_parameter("enable_anti_stall_escape", true);
-  this->declare_parameter("enable_odom_freeze_fallback", false);
+  this->declare_parameter("enable_odom_freeze_fallback", true);
   this->declare_parameter("stall_detect_sec", 1.0);
   this->declare_parameter("lost_escape_sec", 0.85);
   this->declare_parameter("escape_reverse_speed_mps", 0.22);
@@ -884,6 +885,8 @@ void LineFollowerNode::sync_runtime_parameters()
     this->get_parameter("enable_curve_cone_inner_guard").as_bool();
   edge_cfg.enable_shadow_edge_guard =
     this->get_parameter("enable_shadow_edge_guard").as_bool();
+  edge_cfg.enable_edge_geo_straightener =
+    this->get_parameter("enable_edge_geo_straightener").as_bool();
   edge_cfg.enable_concentric_curve_mode = concentric_curve_mode;
   edge_cfg.curve_expand_gain = this->get_parameter("curve_expand_gain").as_double();
   edge_cfg.curve_expand_max_m = this->get_parameter("curve_expand_max_m").as_double();
@@ -1007,7 +1010,7 @@ void LineFollowerNode::log_effective_parameters() const
     "enable_curve_cone_inner_guard=%d enable_sharp_curve_agile_steer=%d "
     "enable_concentric_curve_mode=%d curve_expand_gain=%.3f curve_expand_max_m=%.3f "
     "curve_cone_ignore_margin_m=%.3f "
-    "enable_shadow_edge_guard=%d enable_odom_freeze_fallback=%d "
+    "enable_shadow_edge_guard=%d enable_edge_geo_straightener=%d enable_odom_freeze_fallback=%d "
     "edge_glare_b_minus_r=%d edge_glare_b_minus_g=%d "
     "cone_bypass_wall_margin_m=%.4f cone_curve_inside_bias_m=%.3f "
     "cone_bypass_lead_in_m=%.3f cone_bypass_hold_after_m=%.3f cone_min_intrusion_m=%.4f "
@@ -1023,7 +1026,8 @@ void LineFollowerNode::log_effective_parameters() const
     ecfg.enable_curve_cone_inner_guard ? 1 : 0, bevcfg.enable_sharp_curve_agile_steer ? 1 : 0,
     ecfg.enable_concentric_curve_mode ? 1 : 0, ecfg.curve_expand_gain, ecfg.curve_expand_max_m,
     ecfg.curve_cone_ignore_margin_m,
-    ecfg.enable_shadow_edge_guard ? 1 : 0, bevcfg.enable_odom_freeze_fallback ? 1 : 0,
+    ecfg.enable_shadow_edge_guard ? 1 : 0, ecfg.enable_edge_geo_straightener ? 1 : 0,
+    bevcfg.enable_odom_freeze_fallback ? 1 : 0,
     ecfg.glare_blue_b_minus_r, ecfg.glare_blue_b_minus_g,
     ecfg.cone_bypass_wall_margin_m, ecfg.cone_curve_inside_bias_m,
     ecfg.cone_bypass_lead_in_m, ecfg.cone_bypass_hold_after_m, ecfg.cone_min_intrusion_m,

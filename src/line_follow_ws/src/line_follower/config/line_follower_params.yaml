@@ -40,6 +40,7 @@ line_follower_node:
     edge_glare_max_width_excess_m: 0.12
     edge_glare_row_jump_px: 45
     enable_shadow_edge_guard: false
+    enable_edge_geo_straightener: true
     cone_bypass_wall_margin_m: 0.036
     cone_curve_inside_bias_m: 0.08
     cone_bypass_lead_in_m: 0.32
@@ -74,7 +75,7 @@ line_follower_node:
     # Task6: shorter TTL for the forward (non-blind) BEV cells to kill rotation-memory saw-tooth.
     forward_memory_ttl_sec: 0.40
     enable_anti_stall_escape: true
-    enable_odom_freeze_fallback: false
+    enable_odom_freeze_fallback: true
     stall_detect_sec: 1.0
     lost_escape_sec: 0.85
     escape_reverse_speed_mps: 0.22
@@ -169,9 +170,9 @@ line_follower_node:
     finish_force_dist_m: 11.5
     finish_min_cum_yaw_rad: 0.0
     yellow_pre_brake_dist_m: 0.95
-    yellow_creep_speed_mps: 0.24
+    yellow_creep_speed_mps: 0.22
     yellow_final_ramp_dist_m: 0.35
-    yellow_final_creep_speed_mps: 0.18
+    yellow_final_creep_speed_mps: 0.20
     yellow_brake_decel_mps2: 1.8
     voltage_decel_slope: 0.0
     yellow_control_latency_s: 0.10

@@ -200,6 +200,7 @@ void BevDwaPlanner::reset(double now_sec, const VehiclePose2D & start_pose)
   stall_accum_sec_ = 0.0;
   lost_accum_sec_ = 0.0;
   last_frame_open_road_ = false;
+  odom_freeze_accum_sec_ = 0.0;
   escape_active_ = false;
   escape_elapsed_sec_ = 0.0;
   escape_clear_frames_ = 0;
@@ -266,6 +267,9 @@ void BevDwaPlanner::clear_fork_votes()
   fork_digit_d_m_ = 0.0;
   fork_digit_y_m_ = 0.0;
   fork_digit_arc_start_ = 0.0;
+  fork_digit_init_d_m_ = 0.0;
+  fork_digit_cmd_dist_m_ = 0.0;
+  fork_digit_elapsed_sec_ = 0.0;
   last_fork_vote_arc_m_ = -1e9;
 }
 
@@ -609,6 +613,9 @@ int BevDwaPlanner::finalize_fork_decision()
       fork_digit_d_m_ = dig_d;
       fork_digit_y_m_ = dig_y;
       fork_digit_arc_start_ = phase_arc_m_;
+      fork_digit_init_d_m_ = dig_d;
+      fork_digit_cmd_dist_m_ = 0.0;
+      fork_digit_elapsed_sec_ = 0.0;
     }
   }
 
@@ -625,6 +632,7 @@ void BevDwaPlanner::notify_yellow_stop_triggered(double now_sec)
   stall_accum_sec_ = 0.0;
   lost_accum_sec_ = 0.0;
   last_frame_open_road_ = false;
+  odom_freeze_accum_sec_ = 0.0;
   escape_active_ = false;
   escape_clear_frames_ = 0;
   escape_locked_rev_kappa_ = 0.0;
@@ -1356,11 +1364,12 @@ double BevDwaPlanner::compute_pose_step_dt(const VehiclePose2D & pose, double no
       dx_prev = pose.linear_v * dt;
       dy_prev = 0.0;
     } else if (last_speed_cmd_ > 0.08 && !escape_active_ &&
-      ((config_.enable_odom_freeze_fallback && last_frame_open_road_) || stall_accum_sec_ < 0.25) &&
+      ((config_.enable_odom_freeze_fallback && last_frame_open_road_ && odom_freeze_accum_sec_ <= 2.50) ||
+       stall_accum_sec_ < 0.25) &&
       dx_prev < 0.20 * last_speed_cmd_ * dt)
     {
       // Safeguard against transient 1-3 frame wheel-encoder freezes while rolling freely
-      // (or sustained open-road odom freezes when enable_odom_freeze_fallback is true)
+      // (or timed <=2.5s open-road odom freezes when enable_odom_freeze_fallback is true)
       dx_prev = 0.85 * last_speed_cmd_ * dt;
     }
     frame_ds_ = dx_prev;
@@ -2158,6 +2167,8 @@ bool BevDwaPlanner::try_anti_stall_escape(
   io_res.escape_retries_used = escape_retries_used_;
   if (!config_.enable_anti_stall_escape || yellow_ahead) {
     lost_accum_sec_ = 0.0;
+    stall_accum_sec_ = 0.0;
+    odom_freeze_accum_sec_ = 0.0;
     return false;
   }
   auto compute_rev_kappa = [&]() -> double {
@@ -2186,6 +2197,7 @@ bool BevDwaPlanner::try_anti_stall_escape(
       escape_locked_rev_kappa_ = 0.0;
       stall_accum_sec_ = 0.0;
       lost_accum_sec_ = 0.0;
+      odom_freeze_accum_sec_ = 0.0;
       last_speed_cmd_ = 0.0;
       return false;
     }
@@ -2212,10 +2224,17 @@ bool BevDwaPlanner::try_anti_stall_escape(
   }
 
   last_frame_open_road_ = (!edge_lost && corridor_len_m >= 0.45 && !has_near_blocking_obs);
+  const bool odom_stalled_tick =
+    pose.valid && (last_speed_cmd_ > 0.06) && (std::abs(pose.linear_v) < 0.02);
+  if (odom_stalled_tick && config_.enable_odom_freeze_fallback && last_frame_open_road_) {
+    odom_freeze_accum_sec_ += dt;
+  } else {
+    odom_freeze_accum_sec_ = std::max(0.0, odom_freeze_accum_sec_ - 2.0 * dt);
+  }
+  const bool freeze_shield_active =
+    config_.enable_odom_freeze_fallback && last_frame_open_road_ && (odom_freeze_accum_sec_ <= 2.50);
 
-  if (pose.valid && last_speed_cmd_ > 0.06 && std::abs(pose.linear_v) < 0.02 &&
-    !(config_.enable_odom_freeze_fallback && last_frame_open_road_))
-  {
+  if (odom_stalled_tick && !freeze_shield_active) {
     stall_accum_sec_ += dt;
   } else {
     stall_accum_sec_ = std::max(0.0, stall_accum_sec_ - 2.0 * dt);
@@ -2368,6 +2387,7 @@ BevDwaPlanResult BevDwaPlanner::step_edge_arc(
     last_speed_cmd_ = 0.0;
     stall_accum_sec_ = 0.0;
     lost_accum_sec_ = 0.0;
+    odom_freeze_accum_sec_ = 0.0;
     escape_active_ = false;
     escape_clear_frames_ = 0;
     obs_realign_active_ = false;
@@ -2380,8 +2400,13 @@ BevDwaPlanResult BevDwaPlanner::step_edge_arc(
 
   // Rear-axle dead-reckon and refresh Stage-1 Fork/RB Digit Capture (if active)
   if (fork_digit_capture_active_) {
+    const double ds_cmd_step = std::max(0.0, last_speed_cmd_) * dt;
+    const double ds_dig =
+      (frame_ds_ < 0.25 * ds_cmd_step && last_speed_cmd_ > 0.08) ? (0.85 * ds_cmd_step) : frame_ds_;
+    fork_digit_cmd_dist_m_ += 0.85 * ds_cmd_step;
+    fork_digit_elapsed_sec_ += dt;
     propagate_rear_axle_pt(
-      fork_digit_d_m_, fork_digit_y_m_, L_r, frame_ds_, frame_dlat_, frame_dyaw_);
+      fork_digit_d_m_, fork_digit_y_m_, L_r, ds_dig, frame_dlat_, frame_dyaw_);
     for (const auto & gd : comp_digits) {
       if (gd.type == SemanticObjectType::BONUS_DIGIT && gd.digit == fork_digit_id_ &&
         gd.confidence >= config_.digit_min_conf)
@@ -2400,8 +2425,11 @@ BevDwaPlanResult BevDwaPlanner::step_edge_arc(
       ((edge_res.nearest_obs_d_min_m < 0.55) ||
        (edge_res.nearest_obs_d_min_m < std::max(0.20, fork_digit_d_m_ + config_.obs_digit_sep_m)));
     const bool rolled_past = (fork_digit_d_m_ <= -config_.fork_digit_overshoot_m);
+    const bool cmd_rolled_past =
+      (fork_digit_cmd_dist_m_ >= fork_digit_init_d_m_ + config_.fork_digit_overshoot_m + 0.04);
     const bool max_arc_reached =
       ((phase_arc_m_ - fork_digit_arc_start_) >= config_.fork_digit_max_dist_m);
+    const bool timeout_reached = (fork_digit_elapsed_sec_ >= 1.65);
     const bool is_rb_phase =
       (phase_ == TopologyPhase::RB1_ACTIVE) || (phase_ == TopologyPhase::RB2_ACTIVE);
     // In roundabout throats, the blue island ahead makes straight_free_len_m naturally short:
@@ -2409,7 +2437,9 @@ BevDwaPlanResult BevDwaPlanner::step_edge_arc(
     const bool throat_closing = is_rb_phase ?
       (straight_free_len_m < 0.12 && fork_digit_d_m_ < -0.02) :
       (straight_free_len_m < 0.24 && fork_digit_d_m_ > 0.14);
-    if (rolled_past || max_arc_reached || throat_closing || obs_blocks_fork_digit) {
+    if (rolled_past || cmd_rolled_past || max_arc_reached || timeout_reached ||
+      throat_closing || obs_blocks_fork_digit)
+    {
       fork_digit_capture_active_ = false;
     }
   }
@@ -2474,8 +2504,15 @@ BevDwaPlanResult BevDwaPlanner::step_edge_arc(
       apply_digit_this_frame = false;
     }
   }
-  if (apply_digit_this_frame && !fork_digit_capture_active_ && std::abs(clean_k_near) > 0.55) {
-    apply_digit_this_frame = false;
+  const double near_lat_err_m = edge_res.valid ? edge_res.lat_err_m : 0.0;
+  if (apply_digit_this_frame && !fork_digit_capture_active_) {
+    const double d_dig_gate = locked_digits[0].d_bumper_m;
+    const bool far_bend_digit = (d_dig_gate > 0.55 && std::abs(clean_k_far) > 0.95);
+    if (std::abs(clean_k_near) > 0.55 || std::abs(near_lat_err_m) > 0.12 ||
+      std::abs(visual_yaw_rad) > 0.35 || far_bend_digit)
+    {
+      apply_digit_this_frame = false;
+    }
   }
   if (apply_digit_this_frame && !fork_digit_capture_active_ && yellow_close) {
     const double d_dig = locked_digits[0].d_bumper_m;
@@ -2764,7 +2801,7 @@ BevDwaPlanResult BevDwaPlanner::step_edge_arc(
     fork_digit_capture_active_ && committed_branch_ != 0 && !res.has_near_obstacle)
   {
     if (fork_digit_d_m_ > 0.04) {
-      kappa_cmd = clamp_d(kappa_cmd, -1.35, 1.35);
+      kappa_cmd = clamp_d(kappa_cmd, -1.65, 1.65);
     } else if (fork_digit_d_m_ <= -0.04 && std::abs(kappa_cmd) < 0.90) {
       const double nom_rb_kappa = (committed_branch_ < 0) ? +1.25 : -1.25;
       kappa_cmd = 0.55 * kappa_cmd + 0.45 * nom_rb_kappa;
@@ -2856,7 +2893,7 @@ BevDwaPlanResult BevDwaPlanner::step_edge_arc(
   const bool near_blocking_obs =
     res.has_near_obstacle && (edge_res.nearest_obs_d_min_m < 0.30);
   const bool yellow_close_escape =
-    yellow_ahead && (!yellow_dist_valid || yellow_d_bumper_m < 0.32);
+    yellow_ahead && (!yellow_dist_valid || yellow_d_bumper_m < 0.65);
   if (try_anti_stall_escape(
       pose, dt, yellow_close_escape, !has_hard, corridor_len_m, kappa_star, "edge_escape_rev", res,
       escape_compass_valid, compass_goal_err, near_blocking_obs))

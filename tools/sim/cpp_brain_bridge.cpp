@@ -263,6 +263,7 @@ struct BrainInstance
   double edge_glare_max_width_excess_m{0.12};
   int edge_glare_row_jump_px{45};
   bool enable_shadow_edge_guard{false};
+  bool enable_edge_geo_straightener{true};
   double cone_bypass_wall_margin_m{0.032};
   double cone_curve_inside_bias_m{0.08};
   double cone_bypass_lead_in_m{0.28};
@@ -411,7 +412,7 @@ struct BrainInstance
   double curve_cone_tactical_rev_dist_m{0.06};
   bool enable_curve_cone_inner_guard{false};
   bool enable_sharp_curve_agile_steer{false};
-  bool enable_odom_freeze_fallback{false};
+  bool enable_odom_freeze_fallback{true};
   bool enable_concentric_curve_mode{false};
   double curve_expand_gain{0.030};
   double curve_expand_max_m{0.040};
@@ -730,6 +731,7 @@ struct BrainInstance
     edge_cfg.cone_min_intrusion_m = cone_min_intrusion_m;
     edge_cfg.enable_curve_cone_inner_guard = enable_curve_cone_inner_guard;
     edge_cfg.enable_shadow_edge_guard = enable_shadow_edge_guard;
+    edge_cfg.enable_edge_geo_straightener = enable_edge_geo_straightener;
     edge_cfg.enable_concentric_curve_mode = enable_concentric_curve_mode;
     edge_cfg.curve_expand_gain = curve_expand_gain;
     edge_cfg.curve_expand_max_m = curve_expand_max_m;
@@ -2423,6 +2425,8 @@ BRAIN_API int32_t brain_set_param_bool(void * handle, const char * name, int32_t
     inst->enable_sharp_curve_agile_steer = b;
   } else if (k == "enable_shadow_edge_guard") {
     inst->enable_shadow_edge_guard = b;
+  } else if (k == "enable_edge_geo_straightener") {
+    inst->enable_edge_geo_straightener = b;
   } else if (k == "enable_odom_freeze_fallback") {
     inst->enable_odom_freeze_fallback = b;
   } else if (k == "enable_concentric_curve_mode") {

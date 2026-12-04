@@ -890,6 +890,7 @@ class TestPanelAndTelemetry(unittest.TestCase):
         expected_switches = [
             "enable_concentric_curve_mode",
             "enable_obs_realign_reverse",
+            "enable_edge_geo_straightener",
             "enable_shadow_edge_guard",
             "enable_odom_freeze_fallback",
             "enable_curve_cone_tactical_reverse",
@@ -958,8 +959,9 @@ class TestPanelAndTelemetry(unittest.TestCase):
 
             self.assertTrue(by_key["enable_concentric_curve_mode"]["value"])
             self.assertTrue(by_key["enable_obs_realign_reverse"]["value"])
+            self.assertTrue(by_key["enable_edge_geo_straightener"]["value"])
             self.assertFalse(by_key["enable_shadow_edge_guard"]["value"])
-            self.assertFalse(by_key["enable_odom_freeze_fallback"]["value"])
+            self.assertTrue(by_key["enable_odom_freeze_fallback"]["value"])
             self.assertFalse(by_key["enable_curve_cone_tactical_reverse"]["value"])
             self.assertEqual(by_key["edge_glare_blue_b_minus_r"]["value"], 24)
             self.assertEqual(by_key["edge_glare_blue_b_minus_g"]["value"], 12)

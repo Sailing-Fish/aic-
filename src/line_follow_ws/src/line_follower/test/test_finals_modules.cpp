@@ -3285,6 +3285,286 @@ void test_edge_lane_tracker_and_arc_solver()
   }
 }
 
+void test_geometric_glare_straightening()
+{
+  using namespace line_follower;
+  GroundProjectorConfig pcfg{};
+  pcfg.use_homography = false;
+  pcfg.cam_height_m = 0.11;
+  pcfg.cam_pitch_deg = 12.5;
+  pcfg.focal_px = 325.0;
+  pcfg.cx = 320.0;
+  pcfg.cy = 240.0;
+  pcfg.front_overhang_m = 0.06;
+  GroundProjector proj(pcfg);
+
+  const int W = 640;
+  const int H = 480;
+  std::vector<uint8_t> bulge_img(static_cast<size_t>(W * H * 3), 0);
+  for (int v = 0; v < H; ++v) {
+    for (int u = 0; u < W; ++u) {
+      double d = 0.0, y = 0.0;
+      uint8_t b = 205, g = 205, r = 205;
+      if (proj.pixel_to_ground(static_cast<double>(u), static_cast<double>(v), d, y)) {
+        if (d >= 0.01 && d <= 1.5) {
+          double y_left_edge = +0.215;
+          if (d >= 0.22 && d <= 0.56) {
+            const double ph = std::sin(3.14159265358979 * (d - 0.22) / 0.34);
+            y_left_edge -= 0.065 * ph;  // single-side glare/crease indentation up to 6.5 cm
+          }
+          if (y >= -0.215 && y <= y_left_edge) {
+            b = 225; g = 225; r = 225;
+          } else if (y >= -0.245 && y <= y_left_edge + 0.030) {
+            b = 25; g = 25; r = 25;
+          } else if (std::abs(y) <= 0.42) {
+            b = 175; g = 55; r = 20;
+          }
+        }
+      }
+      const size_t idx = static_cast<size_t>((v * W + u) * 3);
+      bulge_img[idx + 0] = b;
+      bulge_img[idx + 1] = g;
+      bulge_img[idx + 2] = r;
+    }
+  }
+
+  EdgeLaneConfig cfg_off{};
+  cfg_off.enable_edge_geo_straightener = false;
+  EdgeLaneConfig cfg_on = cfg_off;
+  cfg_on.enable_edge_geo_straightener = true;
+  EdgeLaneTracker trk_off(cfg_off);
+  EdgeLaneTracker trk_on(cfg_on);
+  const auto res_off = trk_off.track(
+    bulge_img.data(), W, H, W * 3, proj, {}, EdgeYellowCue{}, {}, 0, false, 0.033);
+  const auto res_on = trk_on.track(
+    bulge_img.data(), W, H, W * 3, proj, {}, EdgeYellowCue{}, {}, 0, false, 0.033);
+  CHECK(res_off.valid && res_on.valid);
+
+  auto max_abs_y = [](const std::vector<EdgeCenterPoint> & cl) {
+    double m = 0.0;
+    for (const auto & pt : cl) {
+      if (pt.d_m >= 0.16 && pt.d_m <= 0.68) {
+        m = std::max(m, std::abs(pt.y_m));
+      }
+    }
+    return m;
+  };
+  const double err_off = max_abs_y(res_off.centerline);
+  const double err_on = max_abs_y(res_on.centerline);
+  CHECK(err_off > 0.020);
+  CHECK(err_on < err_off - 0.006);
+
+  // Border red cone sitting on the outer wall of a right bend keeps outer metric edge continuous past cone
+  const double R_bc = 0.70;
+  std::vector<uint8_t> border_cone_img(static_cast<size_t>(W * H * 3), 0);
+  for (int v = 0; v < H; ++v) {
+    for (int u = 0; u < W; ++u) {
+      double d = 0.0, y = 0.0;
+      uint8_t b = 205, g = 205, r = 205;
+      if (proj.pixel_to_ground(static_cast<double>(u), static_cast<double>(v), d, y)) {
+        if (d >= 0.01 && d <= 1.5) {
+          const double radial = std::hypot(d, y + R_bc) - R_bc;
+          // Border cone spans outer-left curved band d in [0.30, 0.44] (and tall 3D height occluding left border)
+          if (d >= 0.30 && d <= 0.44 && radial >= 0.12 && radial <= 0.235) {
+            b = 20; g = 25; r = 220;
+          } else if (std::abs(radial) <= 0.215) {
+            b = 225; g = 225; r = 225;
+          } else if (std::abs(radial) <= 0.245) {
+            b = 25; g = 25; r = 25;
+          } else if (std::abs(radial) <= 0.42) {
+            b = 175; g = 55; r = 20;
+          }
+        }
+      }
+      const size_t idx = static_cast<size_t>((v * W + u) * 3);
+      border_cone_img[idx + 0] = b;
+      border_cone_img[idx + 1] = g;
+      border_cone_img[idx + 2] = r;
+    }
+  }
+  trk_on.reset();
+  const auto res_bc = trk_on.track(
+    border_cone_img.data(), W, H, W * 3, proj, {}, EdgeYellowCue{}, {}, 0, false, 0.033);
+  CHECK(res_bc.valid);
+  CHECK(res_bc.measured_lane_width_m < 0.50);
+  CHECK(res_bc.left_metric.size() >= 8U);
+}
+
+void test_geometric_regularizer_clean_road_noop()
+{
+  using namespace line_follower;
+  GroundProjectorConfig pcfg{};
+  pcfg.use_homography = false;
+  pcfg.cam_height_m = 0.11;
+  pcfg.cam_pitch_deg = 12.5;
+  pcfg.focal_px = 325.0;
+  pcfg.cx = 320.0;
+  pcfg.cy = 240.0;
+  pcfg.front_overhang_m = 0.06;
+  GroundProjector proj(pcfg);
+
+  const int W = 640;
+  const int H = 480;
+  for (double k_bend : {0.0, 1.40}) {
+    std::vector<uint8_t> clean_img(static_cast<size_t>(W * H * 3), 0);
+    for (int v = 0; v < H; ++v) {
+      for (int u = 0; u < W; ++u) {
+        double d = 0.0, y = 0.0;
+        uint8_t b = 205, g = 205, r = 205;
+        if (proj.pixel_to_ground(static_cast<double>(u), static_cast<double>(v), d, y)) {
+          if (d >= 0.01 && d <= 1.5) {
+            const double dy = (std::abs(k_bend) < 1e-6) ?
+              std::abs(y) :
+              std::abs(std::hypot(d, y - 1.0 / k_bend) - std::abs(1.0 / k_bend));
+            if (dy <= 0.215) {
+              b = 225; g = 225; r = 225;
+            } else if (dy <= 0.245) {
+              b = 25; g = 25; r = 25;
+            } else if (dy <= 0.42) {
+              b = 175; g = 55; r = 20;
+            }
+          }
+        }
+        const size_t idx = static_cast<size_t>((v * W + u) * 3);
+        clean_img[idx + 0] = b;
+        clean_img[idx + 1] = g;
+        clean_img[idx + 2] = r;
+      }
+    }
+    EdgeLaneConfig c_off{};
+    c_off.enable_edge_geo_straightener = false;
+    EdgeLaneConfig c_on = c_off;
+    c_on.enable_edge_geo_straightener = true;
+    EdgeLaneTracker trk_off(c_off);
+    EdgeLaneTracker trk_on(c_on);
+    const auto r_off = trk_off.track(
+      clean_img.data(), W, H, W * 3, proj, {}, EdgeYellowCue{}, {}, 0, false, 0.033);
+    const auto r_on = trk_on.track(
+      clean_img.data(), W, H, W * 3, proj, {}, EdgeYellowCue{}, {}, 0, false, 0.033);
+    CHECK(r_off.valid && r_on.valid);
+    CHECK(r_off.centerline.size() == r_on.centerline.size());
+    for (size_t i = 0; i < r_off.centerline.size(); ++i) {
+      CHECK(std::abs(r_on.centerline[i].y_m - r_off.centerline[i].y_m) < 1e-9);
+    }
+  }
+}
+
+void test_fork_digit_exits_under_frozen_odom()
+{
+  using namespace line_follower;
+  BevDwaConfig cfg{};
+  cfg.track_mode = "roundabout";
+  cfg.steering_controller_mode = "edge_arc";
+  cfg.fork_min_votes = 2;
+  cfg.enable_fork_digit_capture = true;
+  cfg.enable_odom_freeze_fallback = true;
+  cfg.fork_digit_overshoot_m = 0.05;
+  cfg.fork_digit_max_dist_m = 0.70;
+  cfg.cruise_speed_mps = 0.42;
+
+  BevDwaPlanner pl(cfg);
+  pl.reset(0.0, VehiclePose2D{true, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0});
+  GroundDetection rb_l{SemanticObjectType::BONUS_DIGIT, 2, 0.90, 0.35, +0.11, 0.04, 0.04, 1, 0.05};
+  GroundDetection rb_r{SemanticObjectType::BONUS_DIGIT, 7, 0.92, 0.35, -0.11, 0.04, 0.04, 2, 0.05};
+  pl.update_fork_votes({rb_l, rb_r}, true);
+  pl.update_fork_votes({rb_l, rb_r}, true);
+  CHECK(pl.finalize_fork_decision() == +1);
+
+  line_follower::EdgeLaneResult rb_road{};
+  rb_road.valid = true;
+  rb_road.measured_lane_width_m = 0.56;
+  rb_road.far_lane_width_m = 0.64;
+  rb_road.straight_free_len_m = 0.40;
+  for (double d = 0.04; d <= 0.75; d += 0.025) {
+    rb_road.centerline.push_back(line_follower::EdgeCenterPoint{
+      d - 0.04, d, 0.0, 0.28, -0.28, 0.22, -0.22});
+    rb_road.corridor_slices.push_back(line_follower::BevCorridorSlice{
+      d, -0.28, 0.28, -0.22, 0.22, 0.0, true});
+  }
+
+  bool saw_active = false;
+  bool exited_cleanly = false;
+  double exit_t = 99.0;
+  const VehiclePose2D frozen_pose{true, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+  for (int step = 1; step <= 40; ++step) {
+    const double t = 0.05 * step;
+    pl.begin_edge_frame(frozen_pose, t);
+    const auto out = pl.step_edge_arc(
+      rb_road, false, false, frozen_pose, {}, false, false, 0.0, 1e9, false, t);
+    if (out.fork_digit_capture_active) {
+      saw_active = true;
+    } else if (saw_active && !exited_cleanly) {
+      exited_cleanly = true;
+      exit_t = t;
+      break;
+    }
+  }
+  CHECK(saw_active);
+  CHECK(exited_cleanly);
+  CHECK(exit_t <= 1.70);
+}
+
+void test_launch_yellow_approach_no_false_escape()
+{
+  using namespace line_follower;
+  BevDwaConfig cfg{};
+  cfg.track_mode = "roundabout";
+  cfg.steering_controller_mode = "edge_arc";
+  cfg.enable_anti_stall_escape = true;
+  cfg.enable_odom_freeze_fallback = true;
+  cfg.stall_detect_sec = 0.60;
+  cfg.cruise_speed_mps = 0.40;
+
+  line_follower::EdgeLaneResult open_road{};
+  open_road.valid = true;
+  open_road.measured_lane_width_m = 0.44;
+  open_road.far_lane_width_m = 0.44;
+  open_road.straight_free_len_m = 0.85;
+  for (double d = 0.04; d <= 0.86; d += 0.025) {
+    open_road.centerline.push_back(line_follower::EdgeCenterPoint{
+      d - 0.04, d, 0.0, 0.22, -0.22, 0.19, -0.19});
+    open_road.corridor_slices.push_back(line_follower::BevCorridorSlice{
+      d, -0.22, 0.22, -0.19, 0.19, 0.0, true});
+  }
+
+  BevDwaPlanner pl(cfg);
+  const VehiclePose2D frozen_pose{true, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+  pl.reset(0.0, frozen_pose);
+
+  // 1) Launch approaching Y1 at 0.50m for 1.40s with frozen /odom -> must NOT trigger reverse escape
+  bool saw_yellow_escape = false;
+  for (int step = 1; step <= 28; ++step) {
+    const double t = 0.05 * step;
+    pl.begin_edge_frame(frozen_pose, t);
+    const auto out = pl.step_edge_arc(
+      open_road, false, false, frozen_pose, {}, true, true, 0.50, 1e9, false, t);
+    if (out.escape_active) {
+      saw_yellow_escape = true;
+    }
+  }
+  CHECK(!saw_yellow_escape);
+
+  // 2) Open road without yellow: suppressed within 2.5s cap, then triggers genuine escape by 4.0s
+  bool saw_early_escape = false;
+  bool saw_late_escape = false;
+  for (int step = 29; step <= 108; ++step) {
+    const double t = 0.05 * step;
+    pl.begin_edge_frame(frozen_pose, t);
+    const auto out = pl.step_edge_arc(
+      open_road, false, false, frozen_pose, {}, false, false, 0.0, 1e9, false, t);
+    const double open_elapsed = t - 1.40;
+    if (open_elapsed <= 2.30 && out.escape_active) {
+      saw_early_escape = true;
+    }
+    if (open_elapsed > 2.50 && out.escape_active) {
+      saw_late_escape = true;
+      break;
+    }
+  }
+  CHECK(!saw_early_escape);
+  CHECK(saw_late_escape);
+}
+
 }  // namespace
 
 int main()
@@ -3301,6 +3581,10 @@ int main()
   test_dual_layer_brake_and_safe_speed_ceiling();
   test_clear_path_adaptive_speed_and_asymmetric_slew();
   test_edge_lane_tracker_and_arc_solver();
+  test_geometric_glare_straightening();
+  test_geometric_regularizer_clean_road_noop();
+  test_fork_digit_exits_under_frozen_odom();
+  test_launch_yellow_approach_no_false_escape();
   std::cout << "ALL_FINALS_CPP_TESTS_PASSED" << std::endl;
   return 0;
 }

@@ -199,7 +199,7 @@ struct BevDwaConfig
 
   // Anti-stall / lost-line Level-3 escape
   bool enable_anti_stall_escape{true};
-  bool enable_odom_freeze_fallback{false};
+  bool enable_odom_freeze_fallback{true};
   double stall_detect_sec{1.0};
   double lost_escape_sec{0.85};
   double escape_reverse_speed_mps{0.22};
@@ -606,6 +606,9 @@ private:
   double fork_digit_d_m_{0.0};
   double fork_digit_y_m_{0.0};
   double fork_digit_arc_start_{0.0};
+  double fork_digit_init_d_m_{0.0};
+  double fork_digit_cmd_dist_m_{0.0};
+  double fork_digit_elapsed_sec_{0.0};
   double last_fork_vote_arc_m_{-1e9};
   // Task6: require a genuine left+right separated dual branch for >=3 frames before auto-split
   int split_dual_branch_frames_{0};
@@ -617,6 +620,7 @@ private:
   double stall_accum_sec_{0.0};
   double lost_accum_sec_{0.0};
   bool last_frame_open_road_{false};
+  double odom_freeze_accum_sec_{0.0};
   bool escape_active_{false};
   double escape_elapsed_sec_{0.0};
   int escape_clear_frames_{0};

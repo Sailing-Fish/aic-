@@ -54,6 +54,7 @@ line_follower_node:
     edge_glare_max_width_excess_m: 0.12
     edge_glare_row_jump_px: 45
     enable_shadow_edge_guard: false
+    enable_edge_geo_straightener: true
     cone_bypass_wall_margin_m: 0.032
     cone_curve_inside_bias_m: 0.08
     cone_bypass_lead_in_m: 0.42
@@ -87,7 +88,7 @@ line_follower_node:
     bev_rollout_horizon_m: 0.85
     forward_memory_ttl_sec: 0.40
     enable_anti_stall_escape: true
-    enable_odom_freeze_fallback: false
+    enable_odom_freeze_fallback: true
     stall_detect_sec: 1.0
     lost_escape_sec: 0.85
     escape_reverse_speed_mps: 0.22
@@ -185,9 +186,9 @@ line_follower_node:
     finish_force_dist_m: 12.0
     finish_min_cum_yaw_rad: 2.2
     yellow_pre_brake_dist_m: 0.95
-    yellow_creep_speed_mps: 0.18
+    yellow_creep_speed_mps: 0.22
     yellow_final_ramp_dist_m: 0.35
-    yellow_final_creep_speed_mps: 0.18
+    yellow_final_creep_speed_mps: 0.20
     yellow_brake_decel_mps2: 1.45
     voltage_decel_slope: 0.0
     yellow_control_latency_s: 0.09
@@ -244,7 +245,7 @@ line_follower_node:
     digit_max_kappa: 1.75
     obs_digit_sep_m: 0.15
     enable_fork_digit_capture: true
-    fork_digit_overshoot_m: 0.07
+    fork_digit_overshoot_m: 0.05
     fork_digit_max_dist_m: 0.58
     fork_digit_max_shift_m: 0.095
     yellow_digit_gate_dist_m: 0.42
